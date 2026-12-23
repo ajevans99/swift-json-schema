@@ -262,6 +262,20 @@ struct JSONParser {
   /// Moves the children above `base` into a new array.
   private static func makeArray(values: inout [JSONValue], base: Int) -> JSONValue {
     let count = values.count - base
+    // Short arrays, such as coordinate pairs, are common enough for a literal to pay off.
+    switch count {
+    case 1:
+      return .array([values.removeLast()])
+    case 2:
+      let second = values.removeLast()
+      return .array([values.removeLast(), second])
+    case 3:
+      let third = values.removeLast()
+      let second = values.removeLast()
+      return .array([values.removeLast(), second, third])
+    default:
+      break
+    }
     var array: [JSONValue] = []
     array.reserveCapacity(count)
     values.withUnsafeMutableBufferPointer { source in
