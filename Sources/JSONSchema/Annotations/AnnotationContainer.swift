@@ -120,15 +120,15 @@ package struct AnnotationContainer {
     at instanceLocation: JSONPointer,
     adjacentTo context: KeywordContext
   ) -> Annotation<K>? {
-    let location = context.location.dropLast().appending(.key(keyword.name))
     let source = SourceKey(
       annotation: AnnotationKey(
         keywordType: ObjectIdentifier(keyword),
         keyword: keyword.name,
         instanceLocation: instanceLocation
       ),
-      location: context.absoluteKeywordLocation(for: location).map(SourceKey.Location.absolute)
-        ?? .relative(location)
+      location: context.absoluteSiblingKeywordLocation(named: keyword.name)
+        .map(SourceKey.Location.absolute)
+        ?? .relative(context.siblingLocation(named: keyword.name))
     )
     return storage[source] as? Annotation<K>
   }

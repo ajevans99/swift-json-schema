@@ -6,12 +6,12 @@ import Foundation
 public final class Context: Sendable {
   private var lockedDialect: LockIsolated<Dialect> { storage.dialect }
   var dialect: Dialect {
-    get { lockedDialect.withLock { $0 } }
-    set { lockedDialect.withLock { $0 = newValue } }
+    get { lockedDialect.read { $0 } }
+    set { lockedDialect.mutate { $0 = newValue } }
   }
 
   var rootRawSchema: JSONValue? {
-    registry.withLock { $0.rootRawSchema }
+    registry.read { $0.rootRawSchema }
   }
 
   /// Identifies where a `$id` lives: which document and what JSON pointer inside it.
@@ -21,31 +21,35 @@ public final class Context: Sendable {
   }
 
   var identifierRegistry: [URL: IdentifierLocation] {
-    registry.withLock { $0.identifiers }
+    registry.read { $0.identifiers }
   }
 
   /// Cache of every raw schema document we've loaded, keyed by canonical document URL.
   var documentCache: [URL: SchemaDocument] {
-    registry.withLock { $0.documents }
+    registry.read { $0.documents }
   }
 
   /// Per-document map of `$dynamicAnchor` names to their location and base URI.
   var documentDynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] {
-    registry.withLock { $0.dynamicAnchors }
+    registry.read { $0.dynamicAnchors }
   }
 
   private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
   var remoteSchemaStorage: [String: JSONValue] {
-    get { lockedRemoteSchemaStorage.withLock { $0 } }
-    set { lockedRemoteSchemaStorage.withLock { $0 = newValue } }
+    get { lockedRemoteSchemaStorage.read { $0 } }
+    set { lockedRemoteSchemaStorage.mutate { $0 = newValue } }
   }
 
   var schemaCache: [String: Schema] {
-    registry.withLock { $0.schemas }
+    registry.read { $0.schemas }
   }
 
   var anchors: [URL: JSONPointer] {
-    registry.withLock { $0.anchors }
+    registry.read { $0.anchors }
+  }
+
+  var dynamicAnchorVersion: Int {
+    registry.read { $0.dynamicAnchorVersion }
   }
 
   typealias DynamicScope = [String: (document: URL, pointer: JSONPointer, baseURI: URL)]
@@ -98,8 +102,8 @@ public final class Context: Sendable {
     storage.formats
   }
   var formatValidators: [String: any FormatValidator] {
-    get { lockedFormatValidators.withLock { $0 } }
-    set { lockedFormatValidators.withLock { $0 = newValue } }
+    get { lockedFormatValidators.read { $0 } }
+    set { lockedFormatValidators.mutate { $0 = newValue } }
   }
 
   /// Set of active vocabularies that should be applied when creating schemas.
@@ -123,6 +127,8 @@ public final class Context: Sendable {
     var identifiers: [URL: IdentifierLocation] = [:]
     var documents: [URL: SchemaDocument] = [:]
     var dynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] = [:]
+    /// Increments whenever a dynamic anchor is registered, invalidating memoized resource scopes.
+    var dynamicAnchorVersion = 0
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
     var anchors: [URL: JSONPointer] = [:]
@@ -168,16 +174,16 @@ public final class Context: Sendable {
   }
 
   func referenceTarget(for key: URL) -> Schema? {
-    registry.withLock { $0.referenceTargets[key] }
+    registry.read { $0.referenceTargets[key] }
   }
 
   func cacheReferenceTarget(_ schema: Schema, for key: URL) {
     let cached = schema.cached(in: self)
-    registry.withLock { $0.referenceTargets[key] = cached }
+    registry.mutate { $0.referenceTargets[key] = cached }
   }
 
   func registerDocument(_ rawSchema: JSONValue, at url: URL) {
-    registry.withLock {
+    registry.mutate {
       if $0.rootRawSchema == nil { $0.rootRawSchema = rawSchema }
       if $0.documents[url] == nil {
         $0.documents[url] = SchemaDocument(url: url, rawSchema: rawSchema)
@@ -187,7 +193,7 @@ public final class Context: Sendable {
 
   func registerIdentifier(_ url: URL, location: IdentifierLocation) {
     let resourceURL = url.withoutFragment ?? url
-    registry.withLock {
+    registry.mutate {
       guard $0.identifiers[url] == nil else { return }
       $0.identifiers[url] = location
       if $0.documents[resourceURL] == nil, let document = $0.documents[location.document] {
@@ -200,23 +206,24 @@ public final class Context: Sendable {
   }
 
   func registerAnchor(_ url: URL, at location: JSONPointer) {
-    registry.withLock {
+    registry.mutate {
       if $0.anchors[url] == nil { $0.anchors[url] = location }
     }
   }
 
   func registerDynamicAnchor(_ name: String, at location: JSONPointer, baseURI: URL) {
     let document = baseURI.withoutFragment ?? baseURI
-    registry.withLock {
+    registry.mutate {
       if $0.dynamicAnchors[document]?[name] == nil {
         $0.dynamicAnchors[document, default: [:]][name] = (location, baseURI)
+        $0.dynamicAnchorVersion += 1
       }
     }
   }
 
   func cacheSchema(_ schema: Schema, at uri: String) {
     let cached = schema.cached(in: self)
-    registry.withLock { $0.schemas[uri] = cached }
+    registry.mutate { $0.schemas[uri] = cached }
   }
 
   public init(

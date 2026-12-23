@@ -10,6 +10,15 @@ package struct SchemaEvaluation: Sendable {
   @TaskLocal package static var referenceKeyword: String?
   @TaskLocal private static var recorder: Recorder?
 
+  /// The reference keyword is only observable by an active recorder.
+  static func withReferenceKeyword<Result>(
+    _ keyword: String,
+    operation: () -> Result
+  ) -> Result {
+    guard recorder != nil else { return operation() }
+    return $referenceKeyword.withValue(keyword, operation: operation)
+  }
+
   static func withoutRecording<Result>(_ operation: () -> Result) -> Result {
     $recorder.withValue(nil) {
       $referenceKeyword.withValue(nil, operation: operation)
@@ -52,10 +61,10 @@ package struct SchemaEvaluation: Sendable {
       schema: schema.rawSchema,
       instance: instance,
       result: result,
-      children: children.evaluations.withLock { $0 },
+      children: children.evaluations.read { $0 },
       reference: reference
     )
-    recorder.evaluations.withLock { $0.append(evaluation) }
+    recorder.evaluations.mutate { $0.append(evaluation) }
     return result
   }
 
@@ -70,7 +79,7 @@ package struct SchemaEvaluation: Sendable {
       schema: schema.rawSchema,
       instance: instance,
       result: result,
-      children: recorder.evaluations.withLock { $0 },
+      children: recorder.evaluations.read { $0 },
       reference: nil
     )
   }
