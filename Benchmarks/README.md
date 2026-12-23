@@ -291,7 +291,7 @@ each change below targets one measured hotspot without changing behavior.
 | `JSONValue` | String `==`/`hash` went through `unicodeScalars` and a scalar array | Compared and hashed by UTF-8 bytes. UTF-8 is a one-to-one encoding of the scalar sequence, so equality keeps its scalar-exact semantics (`"ä"` is still not `"a\u{308}"`). |
 | Validation | 30–50% of time rebuilt absolute-location `URL`s through `URLComponents` | Locations are memoized per schema object, and shared by keywords with the same base URI. |
 | Validation | Keyword dispatch did up to ten protocol casts per keyword per validation | Dispatch is classified once per schema object (`KeywordPlan`). |
-| Validation | Registry reads copied the whole registry; writes copied every dictionary | In-place `read`/`mutate` accessors, and striped locks for per-schema caches. |
+| Validation | Registry reads copied the whole registry; writes copied every dictionary | Reads borrow the registry and writes mutate it in place, behind one `Sendable` lock primitive (`OSAllocatedUnfairLock`, or `Mutex` off Darwin) that needs no `@unchecked`. Per-schema caches are `Sendable` value types over the same primitive. |
 | Validation | `$ref` allocated a `Context` per evaluation; `$dynamicRef` recompiled its target per evaluation | Non-escaping references use the borrowed target; dynamic targets are compiled once per anchor and cached in the registry. |
 | Validation | Every ancestor re-hashed every descendant annotation key (URL and pointer), and every result copied all annotations | Keys are hashed once and shared as immutable objects, records live in a copy-on-write array so results share them, and aggregates update with a single lookup. |
 
