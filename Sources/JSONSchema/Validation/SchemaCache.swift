@@ -85,14 +85,11 @@ struct KeywordPlanCache: Sendable {
 /// the lock and published first-wins, so a cache is a single allocation and never holds a lock
 /// while calling out. Keywords reference this cache, so it must never reference keywords.
 struct SchemaCache: Sendable {
-  private struct Entry: Sendable {
-    let name: String
-    let location: URL?
-  }
-
+  /// Locations are keyed by keyword name so lookups stay constant-time for schemas with very
+  /// many unknown keywords. A cached `nil` is a result, not a miss.
   private struct State: Sendable {
-    var keywordLocations: [Entry] = []
-    var errorLocations: [Entry] = []
+    var keywordLocations: [String: URL?] = [:]
+    var errorLocations: [String: URL?] = [:]
     var selfLocation: URL??
     var anchorScope: (version: Int, scope: Context.DynamicScope)?
   }
@@ -100,32 +97,24 @@ struct SchemaCache: Sendable {
   private let state = LockIsolated(State())
 
   func keywordLocation(named name: String, compute: () -> URL?) -> URL? {
-    if let cached = state.read({ $0.keywordLocations.first { $0.name == name } }) {
-      return cached.location
-    }
+    if let cached = state.read({ $0.keywordLocations[name] }) { return cached }
 
     let location = compute()
     return state.withLock { state in
-      if let existing = state.keywordLocations.first(where: { $0.name == name }) {
-        return existing.location
-      }
-      state.keywordLocations.append(Entry(name: name, location: location))
+      if let existing = state.keywordLocations[name] { return existing }
+      state.keywordLocations.updateValue(location, forKey: name)
       return location
     }
   }
 
   /// Locations attached to errors are derived from the full pointer, not the resource root.
   func errorLocation(named name: String, compute: () -> URL?) -> URL? {
-    if let cached = state.read({ $0.errorLocations.first { $0.name == name } }) {
-      return cached.location
-    }
+    if let cached = state.read({ $0.errorLocations[name] }) { return cached }
 
     let location = compute()
     return state.withLock { state in
-      if let existing = state.errorLocations.first(where: { $0.name == name }) {
-        return existing.location
-      }
-      state.errorLocations.append(Entry(name: name, location: location))
+      if let existing = state.errorLocations[name] { return existing }
+      state.errorLocations.updateValue(location, forKey: name)
       return location
     }
   }

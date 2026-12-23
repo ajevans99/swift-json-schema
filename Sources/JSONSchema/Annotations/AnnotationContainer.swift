@@ -1,12 +1,12 @@
 import Foundation
 import OrderedCollections
 
-package struct AnnotationContainer {
+package struct AnnotationContainer: Sendable {
   /// Keys are hashed once, when created. Annotations are re-inserted into every
   /// ancestor container, and hashing a URL and a pointer each time dominated validation.
   /// They are immutable reference types because copying a key into each ancestor's tables
   /// would otherwise retain every field.
-  final class AnnotationKey: Hashable {
+  final class AnnotationKey: Hashable, Sendable {
     let keywordType: ObjectIdentifier
     let keyword: KeywordIdentifier
     let instanceLocation: JSONPointer
@@ -34,7 +34,7 @@ package struct AnnotationContainer {
     }
   }
 
-  private final class SourceKey: Hashable {
+  private final class SourceKey: Hashable, Sendable {
     enum Location: Hashable {
       case absolute(URL)
       case relative(JSONPointer)
