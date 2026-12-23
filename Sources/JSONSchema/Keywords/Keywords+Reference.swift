@@ -222,6 +222,15 @@ struct ReferenceResolver {
       if isBookended {
         for scope in context.dynamicScopes {
           if let entry = scope[fragment] {
+            // Dynamic targets are compiled once per anchor, not once per evaluation.
+            let key = Context.DynamicTargetKey(
+              document: entry.document,
+              pointer: entry.pointer,
+              baseURI: entry.baseURI
+            )
+            if let cached = context.dynamicTarget(for: key) {
+              return escaping ? cached.retainingContext() : cached
+            }
             guard let document = context.documentCache[entry.document],
               let raw = document.value(at: entry.pointer)
             else {
@@ -233,6 +242,7 @@ struct ReferenceResolver {
               context: context,
               baseURI: entry.baseURI
             )
+            context.cacheDynamicTarget(target, for: key)
             return escaping ? target.retainingContext() : target
           }
         }

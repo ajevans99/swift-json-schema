@@ -122,6 +122,13 @@ public final class Context: Sendable {
     return Self.$vocabularyScopes.withValue(scopes, operation: operation)
   }
 
+  /// Identifies a schema compiled for a dynamic anchor found in a dynamic scope.
+  struct DynamicTargetKey: Hashable, Sendable {
+    let document: URL
+    let pointer: JSONPointer
+    let baseURI: URL
+  }
+
   private struct Registry: Sendable {
     var rootRawSchema: JSONValue?
     var identifiers: [URL: IdentifierLocation] = [:]
@@ -131,6 +138,7 @@ public final class Context: Sendable {
     var dynamicAnchorVersion = 0
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
+    var dynamicTargets: [DynamicTargetKey: Schema] = [:]
     var anchors: [URL: JSONPointer] = [:]
   }
 
@@ -180,6 +188,15 @@ public final class Context: Sendable {
   func cacheReferenceTarget(_ schema: Schema, for key: URL) {
     let cached = schema.cached(in: self)
     registry.mutate { $0.referenceTargets[key] = cached }
+  }
+
+  func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
+    registry.read { $0.dynamicTargets[key] }
+  }
+
+  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) {
+    let cached = schema.cached(in: self)
+    registry.mutate { $0.dynamicTargets[key] = cached }
   }
 
   func registerDocument(_ rawSchema: JSONValue, at url: URL) {
