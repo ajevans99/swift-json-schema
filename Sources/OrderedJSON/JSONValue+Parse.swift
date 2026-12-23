@@ -219,10 +219,10 @@ struct JSONParser {
         switch consume container {
         case .object(var dict, let key):
           // Reinsert duplicates so the last occurrence wins on position too.
-          if dict[key] != nil {
+          if dict.updateValue(value, forKey: key) != nil {
             dict.removeValue(forKey: key)
+            dict[key] = value
           }
-          dict[key] = value
           switch peek() {
           case Self.comma:
             index += 1
@@ -277,26 +277,28 @@ struct JSONParser {
   // MARK: - Literals
 
   mutating func parseNull() throws -> JSONValue {
-    try matchLiteral([0x6E, 0x75, 0x6C, 0x6C], name: "null")
+    try matchLiteral("null")
     return .null
   }
 
   mutating func parseBool() throws -> JSONValue {
     guard peek() == Self.lowerT else {
-      try matchLiteral([0x66, 0x61, 0x6C, 0x73, 0x65], name: "false")
+      try matchLiteral("false")
       return .boolean(false)
     }
-    try matchLiteral([0x74, 0x72, 0x75, 0x65], name: "true")
+    try matchLiteral("true")
     return .boolean(true)
   }
 
-  private mutating func matchLiteral(_ literal: [UInt8], name: String) throws {
-    guard index + literal.count <= bytes.count else {
-      throw error("Unexpected end of input while reading literal '\(name)'")
+  private mutating func matchLiteral(_ literal: StaticString) throws {
+    let count = literal.utf8CodeUnitCount
+    guard index + count <= bytes.count else {
+      throw error("Unexpected end of input while reading literal '\(literal)'")
     }
-    for byte in literal {
-      if bytes[index] != byte {
-        throw error("Invalid literal — expected '\(name)'")
+    let expected = literal.utf8Start
+    for offset in 0 ..< count {
+      if bytes[index] != expected[offset] {
+        throw error("Invalid literal — expected '\(literal)'")
       }
       index += 1
     }
@@ -306,27 +308,115 @@ struct JSONParser {
 
   /// Parses a JSON string starting at the leading quote. Returns the decoded
   /// Swift string with all escape sequences resolved.
+  ///
+  /// Strings made only of well-formed UTF-8 without escapes are the common case
+  /// and are copied from the input in one step. Anything else continues in a
+  /// byte buffer, where escapes and (leniently accepted) overlong sequences are
+  /// re-encoded canonically.
   mutating func parseString() throws -> String {
     try expect(Self.quote)
-    var scalars: [Unicode.Scalar] = []
-    while index < bytes.count {
+    let start = index
+    var end = scanPlainRun(from: start)
+    if end < bytes.count, bytes[end] == Self.quote {
+      index = end + 1
+      return String(decoding: UnsafeBufferPointer(rebasing: bytes[start ..< end]), as: UTF8.self)
+    }
+
+    var buffer: [UInt8] = []
+    buffer.reserveCapacity(end - start + 32)
+    buffer.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[start ..< end]))
+    index = end
+    while true {
+      guard index < bytes.count else {
+        throw error("Unterminated string")
+      }
       let b = bytes[index]
       switch b {
       case Self.quote:
         index += 1
-        return String(String.UnicodeScalarView(scalars))
+        return String(decoding: buffer, as: UTF8.self)
       case Self.backslash:
         index += 1
-        try parseEscape(into: &scalars)
+        try parseEscape(into: &buffer)
       case 0x00 ... 0x1F:
         throw error("Unescaped control character (0x\(String(b, radix: 16))) in string")
       default:
-        // Decode a UTF-8 scalar starting at bytes[index].
-        let scalar = try decodeUTF8Scalar()
-        scalars.append(scalar)
+        // Only lead bytes of sequences that need the lenient decoder stop a run.
+        Self.appendUTF8(try decodeUTF8Scalar(), to: &buffer)
       }
+      end = scanPlainRun(from: index)
+      buffer.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[index ..< end]))
+      index = end
     }
-    throw error("Unterminated string")
+  }
+
+  /// Returns the offset of the first byte at or after `offset` that cannot be
+  /// copied verbatim into a string: a quote, a backslash, a control character,
+  /// or the start of anything other than a well-formed UTF-8 sequence.
+  private func scanPlainRun(from offset: Int) -> Int {
+    let count = bytes.count
+    var i = offset
+    while i < count {
+      let b = bytes[i]
+      if b < 0x80 {
+        if b == Self.quote || b == Self.backslash || b < 0x20 { return i }
+        i += 1
+        continue
+      }
+      guard let length = wellFormedSequenceLength(at: i) else { return i }
+      i += length
+    }
+    return i
+  }
+
+  /// The length of the well-formed (shortest form, no surrogates, at most
+  /// U+10FFFF) UTF-8 sequence that starts at a non-ASCII byte, or `nil`.
+  private func wellFormedSequenceLength(at i: Int) -> Int? {
+    let count = bytes.count
+    let lead = bytes[i]
+    if lead < 0xC2 { return nil }
+    if lead < 0xE0 {
+      guard i + 1 < count, bytes[i + 1] & 0xC0 == 0x80 else { return nil }
+      return 2
+    }
+    if lead < 0xF0 {
+      guard i + 2 < count else { return nil }
+      let b1 = bytes[i + 1]
+      let lower: UInt8 = lead == 0xE0 ? 0xA0 : 0x80
+      let upper: UInt8 = lead == 0xED ? 0x9F : 0xBF
+      guard b1 >= lower, b1 <= upper, bytes[i + 2] & 0xC0 == 0x80 else { return nil }
+      return 3
+    }
+    if lead < 0xF5 {
+      guard i + 3 < count else { return nil }
+      let b1 = bytes[i + 1]
+      let lower: UInt8 = lead == 0xF0 ? 0x90 : 0x80
+      let upper: UInt8 = lead == 0xF4 ? 0x8F : 0xBF
+      guard b1 >= lower, b1 <= upper, bytes[i + 2] & 0xC0 == 0x80, bytes[i + 3] & 0xC0 == 0x80
+      else { return nil }
+      return 4
+    }
+    return nil
+  }
+
+  private static func appendUTF8(_ scalar: Unicode.Scalar, to buffer: inout [UInt8]) {
+    let value = scalar.value
+    switch value {
+    case 0 ..< 0x80:
+      buffer.append(UInt8(truncatingIfNeeded: value))
+    case 0x80 ..< 0x800:
+      buffer.append(UInt8(truncatingIfNeeded: 0xC0 | (value >> 6)))
+      buffer.append(UInt8(truncatingIfNeeded: 0x80 | (value & 0x3F)))
+    case 0x800 ..< 0x10000:
+      buffer.append(UInt8(truncatingIfNeeded: 0xE0 | (value >> 12)))
+      buffer.append(UInt8(truncatingIfNeeded: 0x80 | ((value >> 6) & 0x3F)))
+      buffer.append(UInt8(truncatingIfNeeded: 0x80 | (value & 0x3F)))
+    default:
+      buffer.append(UInt8(truncatingIfNeeded: 0xF0 | (value >> 18)))
+      buffer.append(UInt8(truncatingIfNeeded: 0x80 | ((value >> 12) & 0x3F)))
+      buffer.append(UInt8(truncatingIfNeeded: 0x80 | ((value >> 6) & 0x3F)))
+      buffer.append(UInt8(truncatingIfNeeded: 0x80 | (value & 0x3F)))
+    }
   }
 
   /// Reads bytes for a single UTF-8 scalar starting at `bytes[index]`,
@@ -369,25 +459,24 @@ struct JSONParser {
     return scalar
   }
 
-  private mutating func parseEscape(into scalars: inout [Unicode.Scalar]) throws {
+  private mutating func parseEscape(into buffer: inout [UInt8]) throws {
     guard index < bytes.count else {
       throw error("Unexpected end of input after backslash")
     }
     let b = bytes[index]
     index += 1
     switch b {
-    case Self.quote: scalars.append(Unicode.Scalar(0x22))
-    case Self.backslash: scalars.append(Unicode.Scalar(0x5C))
+    case Self.quote: buffer.append(0x22)
+    case Self.backslash: buffer.append(0x5C)
     // Forward slash (`/`) — JSON spec lets implementations escape it.
-    case 0x2F: scalars.append(Unicode.Scalar(0x2F))
-    case Self.lowerB: scalars.append(Unicode.Scalar(0x08))
-    case Self.lowerF: scalars.append(Unicode.Scalar(0x0C))
-    case Self.lowerN: scalars.append(Unicode.Scalar(0x0A))
-    case Self.lowerR: scalars.append(Unicode.Scalar(0x0D))
-    case Self.lowerT: scalars.append(Unicode.Scalar(0x09))
+    case 0x2F: buffer.append(0x2F)
+    case Self.lowerB: buffer.append(0x08)
+    case Self.lowerF: buffer.append(0x0C)
+    case Self.lowerN: buffer.append(0x0A)
+    case Self.lowerR: buffer.append(0x0D)
+    case Self.lowerT: buffer.append(0x09)
     case Self.lowerU:
-      let scalar = try parseUnicodeEscape()
-      scalars.append(scalar)
+      Self.appendUTF8(try parseUnicodeEscape(), to: &buffer)
     default:
       throw error("Invalid escape character '\\\\(printable(b))'")
     }
