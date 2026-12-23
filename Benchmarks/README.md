@@ -278,6 +278,91 @@ The eight new enum cases intentionally have no invented CI thresholds. The
 existing baseline-coverage mechanism will request a full same-runner capture;
 local measurements must not be copied into the committed Linux thresholds.
 
+### Parser, serializer, and validation speedups
+
+Profiling (`sample`) of the existing suites showed where time actually went, and
+each change below targets one measured hotspot without changing behavior.
+
+| Area | Hotspot | Change |
+|------|---------|--------|
+| Parsing | 88% of Twitter parse time was spent building each string from a `[Unicode.Scalar]` array | Strings made only of well-formed UTF-8 without escapes are copied from the input in one step. Anything else continues in a byte buffer, still using the same decoder, so overlong-sequence leniency, error messages, and byte offsets are unchanged. |
+| Parsing | Objects rehashed as they grew; arrays reallocated as elements arrived | Children are collected on shared value/key stacks and each container is built once at its final size. Short arrays use literals. Object members are inserted with a single hash. |
+| Serialization | Output was appended to a `String` scalar by scalar | Output is written as UTF-8 bytes, copying runs that need no escaping. Compact and pretty formats are byte-identical. |
+| `JSONValue` | String `==`/`hash` went through `unicodeScalars` and a scalar array | Compared and hashed by UTF-8 bytes. UTF-8 is a one-to-one encoding of the scalar sequence, so equality keeps its scalar-exact semantics (`"ä"` is still not `"a\u{308}"`). |
+| Validation | 30–50% of time rebuilt absolute-location `URL`s through `URLComponents` | Locations are memoized per schema object, and shared by keywords with the same base URI. |
+| Validation | Keyword dispatch did up to ten protocol casts per keyword per validation | Dispatch is classified once per schema object (`KeywordPlan`). |
+| Validation | Registry reads copied the whole registry; writes copied every dictionary | In-place `read`/`mutate` accessors, and striped locks for per-schema caches. |
+| Validation | `$ref` allocated a `Context` per evaluation; `$dynamicRef` recompiled its target per evaluation | Non-escaping references use the borrowed target; dynamic targets are compiled once per anchor and cached in the registry. |
+| Validation | Every ancestor re-hashed every descendant annotation key (URL and pointer), and every result copied all annotations | Keys are hashed once and shared as immutable objects, records live in a copy-on-write array so results share them, and aggregates update with a single lookup. |
+
+Measured on an Apple M5 Max, macOS 27.3, Swift 6.4, release configuration,
+jemalloc, and `SWIFT_DETERMINISTIC_HASHING=1`, from this directory, with one
+wall-clock-only run per revision (`before-time-1` at `6c976ca`,
+`after-time-1` at the final revision):
+
+```bash
+export SWIFT_DETERMINISTIC_HASHING=1 JSONSCHEMA_BENCHMARK_CORPUS=required
+for target in OrderedJSONBenchmarks JSONSchemaBenchmarks; do
+  swift package --disable-automatic-resolution --allow-writing-to-package-directory benchmark \
+    baseline update after-time-1 --target "$target" --metric wallClock --no-progress
+done
+```
+
+| Case (p50) | Before | After | Change |
+|------------|-------:|------:|-------:|
+| parse Twitter | 20.1 ms | 1.55 ms | -92.3% |
+| parse CITM | 18.2 ms | 2.57 ms | -85.9% |
+| parse Canada | 10.4 ms | 8.08 ms | -22.2% |
+| parse users-array | 1257 µs | 88 µs | -93.0% |
+| serialize Canada | 4.37 ms | 1.32 ms | -69.8% |
+| serialize CITM | 4.91 ms | 0.73 ms | -85.1% |
+| serialize Twitter | 4.92 ms | 0.54 ms | -89.0% |
+| round-trip Twitter | 43.8 ms | 3.52 ms | -92.0% |
+| validate Poll | 380 µs | 50 µs | -86.8% |
+| validate OpenAPI fragment | 475 µs | 55 µs | -88.4% |
+| validate draft 2020-12 meta-schema | 6.16 ms | 0.67 ms | -89.2% |
+| validate OpenAPI 3.1 (100 operations), valid | 115.6 ms | 9.69 ms | -91.6% |
+| validate Overlay 1.0 (100 actions), valid | 4.00 ms | 0.77 ms | -80.8% |
+| validate combinator-heavy, valid | 92 µs | 17 µs | -81.5% |
+| validate reference-heavy, valid | 251 µs | 38 µs | -84.9% |
+| construct Poll | 310 µs | 143 µs | -53.9% |
+| construct OpenAPI 3.1 | 3.07 ms | 1.41 ms | -54.1% |
+
+Across all cases the median change is **-72.5%** for JSONSchema (103 cases) and
+**-3.6%** for OrderedJSON (64 cases), because the OrderedJSON target also times
+`JSONDecoder`, `JSONEncoder`, and `JSONSerialization`, which are unchanged. The
+OrderedJSON-native parse, serialize, and round-trip cases improved by 9% to 93%,
+with one exception: serializing the 8-byte `small` document went from 83 ns to
+125 ns, because the output is now built in a heap-allocated byte buffer instead
+of a small string. Canada improves least because its time is mostly spent
+allocating and freeing a `String` for each of its 111,126 number tokens.
+
+Allocation counts were captured separately (`--metric mallocCountTotal`),
+because enabling the allocation metric also inflates the timing of tiny,
+allocation-heavy cases. Against the original sources on the same machine:
+
+- JSONSchema (92 cases): median **-71.1%**. Construction is down 16% to 76% and
+  validation is down 79% to 88%. No case allocates more.
+- OrderedJSON-native parse and round-trip: down 25% to 99%, and serialize down
+  20% to 44%. Two cases rise by less than the existing tolerance:
+  `parse.deep-array` by one allocation (57 → 58) and `serialize.small` from 0
+  to 2.
+
+The committed Linux thresholds in `Baselines/` are unchanged: they are
+allocation ceilings, `Scripts/check-thresholds.sh` accepts deviations that are
+all improvements, and local macOS measurements must not be copied into them. The
+thresholds are now looser than the code requires; a `workflow_dispatch` run with
+`refresh_baselines` produces a same-runner artifact that tightens them.
+
+Correctness checks: all 842 Swift tests pass. Parser and serializer changes
+were additionally checked against the previous implementations with temporary
+differential fuzzing (not committed): about one million random byte sequences
+and structures for the parser, requiring the same values, error messages, and
+byte offsets, and 60,000 random values for the serializer across five option
+sets plus the real corpora, requiring byte-identical output. New unit tests
+cover the string fast path and its error offsets, lenient overlong sequences,
+and `JSONValue` string equality and hashing.
+
 ### Real-world JSONSchema corpus
 
 Two **unmodified production schemas**, published by the OpenAPI Initiative, are

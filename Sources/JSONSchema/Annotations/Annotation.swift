@@ -32,6 +32,24 @@ final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
   }
 }
 
+// Reflection prints a class as only its type name, so present the fields as a struct to keep
+// descriptions and dumps identical to what the value-type annotation produced.
+extension Annotation: CustomReflectable {
+  var customMirror: Mirror {
+    Mirror(
+      self,
+      children: [
+        "keyword": keyword,
+        "instanceLocation": instanceLocation,
+        "schemaLocation": schemaLocation,
+        "absoluteSchemaLocation": absoluteSchemaLocation as Any,
+        "value": value,
+      ],
+      displayStyle: .struct
+    )
+  }
+}
+
 public protocol AnyAnnotation: Sendable {
   var keyword: KeywordIdentifier { get }
   var instanceLocation: JSONPointer { get }
