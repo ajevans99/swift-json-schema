@@ -1,6 +1,8 @@
 import Foundation
 
-struct Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
+/// A class so that boxing it as an ``AnyAnnotation`` and copying it into every ancestor
+/// container costs a retain, rather than a copy of each field.
+final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
   let keyword: KeywordIdentifier
   let instanceLocation: JSONPointer
   let schemaLocation: JSONPointer

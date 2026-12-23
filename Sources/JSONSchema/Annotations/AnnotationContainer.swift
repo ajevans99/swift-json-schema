@@ -218,8 +218,22 @@ package struct AnnotationContainer {
       aggregates = other.aggregates
       return
     }
+    reserveCapacity(adding: other.records.count)
     for (source, record) in zip(other.sources, other.records) {
       insert(record, source: source)
+    }
+  }
+
+  /// Grows geometrically, because `reserveCapacity` alone would reallocate on every merge.
+  private mutating func reserveCapacity(adding count: Int) {
+    let needed = records.count + count
+    if records.capacity < needed {
+      let capacity = max(needed, records.capacity * 2)
+      records.reserveCapacity(capacity)
+      sources.reserveCapacity(capacity)
+    }
+    if positions.capacity < needed {
+      positions.reserveCapacity(max(needed, positions.capacity * 2))
     }
   }
 }
