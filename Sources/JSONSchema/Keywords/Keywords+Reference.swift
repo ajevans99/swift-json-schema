@@ -192,7 +192,7 @@ struct ReferenceResolver {
     guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
-    state.mutate { $0.referenceURL = refURL }
+    state.withLock { $0.referenceURL = refURL }
     return refURL
   }
 
@@ -254,31 +254,35 @@ struct ReferenceResolver {
 
   private func initialTarget(for refURL: URL, escaping: Bool) throws -> Schema {
     if let target = state.read({ $0.target }) {
-      switch target {
-      case .local(let key):
-        let local = context.referenceTarget(for: key)!
-        return escaping ? local.retainingContext() : local
-      case .external(let schema):
-        return schema
-      }
+      return schema(resolving: target, escaping: escaping)
     }
-    return try state.withLock { state in
-      switch state.target {
-      case .local(let key):
-        let local = context.referenceTarget(for: key)!
-        return escaping ? local.retainingContext() : local
-      case .external(let schema):
-        return schema
-      case nil:
-        let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
-        if fresh.context.sharesStorage(with: context) {
-          context.cacheReferenceTarget(fresh, for: refURL)
-          state.target = .local(refURL)
-        } else {
-          state.target = .external(fresh)
-        }
-        return escaping ? fresh.retainingContext() : fresh
-      }
+
+    // Compile outside the lock, which must never be held while building a schema graph. Racing
+    // resolvers may each compile; the first target published wins and all callers agree on it.
+    let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
+    let isLocal = fresh.context.sharesStorage(with: context)
+    if isLocal {
+      context.cacheReferenceTarget(fresh, for: refURL)
+    }
+    let target: InitialTarget = isLocal ? .local(refURL) : .external(fresh)
+    let published = state.withLock { (state) -> InitialTarget? in
+      if let existing = state.target { return existing }
+      state.target = target
+      return nil
+    }
+    if let published {
+      return schema(resolving: published, escaping: escaping)
+    }
+    return escaping ? fresh.retainingContext() : fresh
+  }
+
+  private func schema(resolving target: InitialTarget, escaping: Bool) -> Schema {
+    switch target {
+    case .local(let key):
+      let local = context.referenceTarget(for: key)!
+      return escaping ? local.retainingContext() : local
+    case .external(let schema):
+      return schema
     }
   }
 

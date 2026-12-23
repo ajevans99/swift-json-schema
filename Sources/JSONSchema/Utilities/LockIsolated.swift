@@ -1,55 +1,61 @@
-import Foundation
+#if canImport(Darwin)
+  import os
+#else
+  import Synchronization
+#endif
 
-/// A thread-safe wrapper that uses a lock to protect access to a mutable value.
+/// A value that may be read and mutated from any thread, one thread at a time.
 ///
-/// This type provides a simple way to make a value safe to access from multiple threads
-/// by wrapping it in a lock. Access to the value is controlled through the `withLock` method.
-final class LockIsolated<Value>: @unchecked Sendable {
-  private var value: Value
-  private let lock = NSRecursiveLock()
-
-  init(_ value: @autoclosure @Sendable () throws -> Value) rethrows {
-    self.value = try value()
-  }
-
-  /// Mutates a copy of the value, so `operation` may safely re-enter this lock.
-  ///
-  /// Copying defeats copy-on-write uniqueness. Prefer ``mutate(_:)`` for leaf operations.
-  func withLock<T: Sendable>(
-    _ operation: @Sendable (inout Value) throws -> T
-  ) rethrows -> T {
-    lock.lock()
-    defer { lock.unlock() }
-    var value = self.value
-    defer { self.value = value }
-    return try operation(&value)
-  }
-
-  /// Reads the value without copying it back. `operation` may re-enter this lock.
-  func read<T>(_ operation: (Value) throws -> T) rethrows -> T {
-    lock.lock()
-    defer { lock.unlock() }
-    return try operation(value)
-  }
-
-  /// Mutates the value in place, keeping its storage uniquely referenced.
-  ///
-  /// `operation` must not re-enter this lock, because that would overlap the exclusive access.
-  func mutate<T>(_ operation: (inout Value) throws -> T) rethrows -> T {
-    lock.lock()
-    defer { lock.unlock() }
-    return try operation(&value)
-  }
-}
-
-/// A fixed set of locks shared by objects that only need to guard tiny critical sections.
+/// This is the package's only primitive for shared mutable state. It is `Sendable` without any
+/// `@unchecked` annotation of its own: Darwin builds wrap `OSAllocatedUnfairLock`, which is
+/// available back to the package's minimum deployment targets, and other platforms wrap
+/// `Synchronization.Mutex`. The lock and the value share one allocation, so a `LockIsolated`
+/// costs a single heap object however many types hold it.
 ///
-/// This avoids allocating a lock per object. Critical sections must not take another striped lock.
-enum StripedLock {
-  private static let locks: [NSLock] = (0 ..< 64).map { _ in NSLock() }
+/// The lock is not recursive. The closure passed to ``withLock(_:)`` must not touch this
+/// `LockIsolated` again, and should not call into code that might. Keep critical sections to
+/// the state itself and do any slow or re-entrant work, such as compiling a schema, outside
+/// the lock, publishing the result afterwards.
+package struct LockIsolated<Value: Sendable>: Sendable {
+  #if canImport(Darwin)
+    private let lock: OSAllocatedUnfairLock<Value>
 
-  static func lock(for object: AnyObject) -> NSLock {
-    let address = UInt(bitPattern: ObjectIdentifier(object).hashValue)
-    return locks[Int((address >> 4) % UInt(locks.count))]
+    package init(_ value: Value) {
+      // The checked initializer only accepts `sending` values; `Value` is already `Sendable`.
+      lock = OSAllocatedUnfairLock(uncheckedState: value)
+    }
+
+    package func withLock<Result: Sendable, Failure: Error>(
+      _ body: (inout Value) throws(Failure) -> Result
+    ) throws(Failure) -> Result {
+      // The checked `withLock` demands a `@Sendable` closure, which would forbid capturing
+      // the caller's locals even though the closure never outlives this call.
+      let result: Swift.Result<Result, Failure> = lock.withLockUnchecked { value in
+        Swift.Result { () throws(Failure) -> Result in try body(&value) }
+      }
+      return try result.get()
+    }
+  #else
+    private final class Storage: Sendable {
+      let mutex: Mutex<Value>
+      init(_ value: Value) { mutex = Mutex(value) }
+    }
+
+    private let storage: Storage
+
+    package init(_ value: Value) { storage = Storage(value) }
+
+    package func withLock<Result: Sendable, Failure: Error>(
+      _ body: (inout Value) throws(Failure) -> Result
+    ) throws(Failure) -> Result {
+      try storage.mutex.withLock { (value: inout sending Value) throws(Failure) -> sending Result in
+        try body(&value)
+      }
+    }
+  #endif
+
+  /// Reads the state in place, without copying it out of the lock.
+  package func read<Result: Sendable>(_ body: (borrowing Value) -> Result) -> Result {
+    withLock { body($0) }
   }
 }

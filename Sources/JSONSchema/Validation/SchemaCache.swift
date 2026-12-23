@@ -2,7 +2,7 @@ import Foundation
 
 /// How an ``ObjectSchema`` evaluates one of its keywords, decided once instead of by dynamic
 /// casts on every validation.
-enum KeywordInvocation {
+enum KeywordInvocation: Sendable {
   case condition(Keywords.If)
   case then(Keywords.Then)
   case otherwise(Keywords.Else)
@@ -16,12 +16,12 @@ enum KeywordInvocation {
   case ignored
 }
 
-struct KeywordStep {
+struct KeywordStep: Sendable {
   let name: String
   let invocation: KeywordInvocation
 }
 
-struct KeywordPlan {
+struct KeywordPlan: Sendable {
   let steps: [KeywordStep]
   let minContainsIsZero: Bool
 
@@ -62,24 +62,18 @@ struct KeywordPlan {
 /// The plan strongly references the schema's keywords, and every keyword references its
 /// ``SchemaCache``. Keeping the plan in a separate object owned only by the schema avoids a
 /// retain cycle through that cache.
-final class KeywordPlanCache: @unchecked Sendable {
-  private var plan: KeywordPlan?
+struct KeywordPlanCache: Sendable {
+  private let plan = LockIsolated<KeywordPlan?>(nil)
 
+  /// Racing callers may each compute a plan; the first one stored wins.
   func keywordPlan(compute: () -> KeywordPlan) -> KeywordPlan {
-    let lock = StripedLock.lock(for: self)
-    lock.lock()
-    if let plan {
-      lock.unlock()
-      return plan
-    }
-    lock.unlock()
-
+    if let stored = plan.read({ $0 }) { return stored }
     let computed = compute()
-    lock.lock()
-    if plan == nil { plan = computed }
-    let result = plan ?? computed
-    lock.unlock()
-    return result
+    return plan.withLock { stored in
+      if let stored { return stored }
+      stored = computed
+      return computed
+    }
   }
 }
 
@@ -87,68 +81,64 @@ final class KeywordPlanCache: @unchecked Sendable {
 ///
 /// Absolute locations are built through `URLComponents`, which would dominate validation if
 /// repeated for every instance. They cannot change after construction, so they are computed on
-/// first use and shared by all keywords that have the same base URI. Critical sections are tiny
-/// and use shared striped locks, so a cache costs one allocation. Keywords reference this cache,
-/// so it must never reference keywords.
-final class SchemaCache: @unchecked Sendable {
-  private var keywordLocations: [(name: String, location: URL?)] = []
-  private var errorLocations: [(name: String, location: URL?)] = []
-  private var selfLocation: URL??
-  private var anchorScope: (version: Int, scope: Context.DynamicScope)?
+/// first use and shared by all keywords that have the same base URI. Values are computed outside
+/// the lock and published first-wins, so a cache is a single allocation and never holds a lock
+/// while calling out. Keywords reference this cache, so it must never reference keywords.
+struct SchemaCache: Sendable {
+  private struct Entry: Sendable {
+    let name: String
+    let location: URL?
+  }
 
-  private var lock: NSLock { StripedLock.lock(for: self) }
+  private struct State: Sendable {
+    var keywordLocations: [Entry] = []
+    var errorLocations: [Entry] = []
+    var selfLocation: URL??
+    var anchorScope: (version: Int, scope: Context.DynamicScope)?
+  }
+
+  private let state = LockIsolated(State())
 
   func keywordLocation(named name: String, compute: () -> URL?) -> URL? {
-    let lock = self.lock
-    lock.lock()
-    for entry in keywordLocations where entry.name == name {
-      lock.unlock()
-      return entry.location
+    if let cached = state.read({ $0.keywordLocations.first { $0.name == name } }) {
+      return cached.location
     }
-    lock.unlock()
 
     let location = compute()
-    lock.lock()
-    if !keywordLocations.contains(where: { $0.name == name }) {
-      keywordLocations.append((name, location))
+    return state.withLock { state in
+      if let existing = state.keywordLocations.first(where: { $0.name == name }) {
+        return existing.location
+      }
+      state.keywordLocations.append(Entry(name: name, location: location))
+      return location
     }
-    lock.unlock()
-    return location
   }
 
   /// Locations attached to errors are derived from the full pointer, not the resource root.
   func errorLocation(named name: String, compute: () -> URL?) -> URL? {
-    let lock = self.lock
-    lock.lock()
-    for entry in errorLocations where entry.name == name {
-      lock.unlock()
-      return entry.location
+    if let cached = state.read({ $0.errorLocations.first { $0.name == name } }) {
+      return cached.location
     }
-    lock.unlock()
 
     let location = compute()
-    lock.lock()
-    if !errorLocations.contains(where: { $0.name == name }) {
-      errorLocations.append((name, location))
+    return state.withLock { state in
+      if let existing = state.errorLocations.first(where: { $0.name == name }) {
+        return existing.location
+      }
+      state.errorLocations.append(Entry(name: name, location: location))
+      return location
     }
-    lock.unlock()
-    return location
   }
 
   func selfLocation(compute: () -> URL?) -> URL? {
-    let lock = self.lock
-    lock.lock()
-    if let cached = selfLocation {
-      lock.unlock()
-      return cached
-    }
-    lock.unlock()
+    if let cached = state.read({ $0.selfLocation }) { return cached }
 
     let location = compute()
-    lock.lock()
-    if selfLocation == nil { selfLocation = .some(location) }
-    lock.unlock()
-    return location
+    return state.withLock { state in
+      if let existing = state.selfLocation { return existing }
+      state.selfLocation = .some(location)
+      return location
+    }
   }
 
   /// The dynamic anchors of this schema's resource, recomputed only when new anchors register.
@@ -156,18 +146,12 @@ final class SchemaCache: @unchecked Sendable {
     version: Int,
     compute: () -> Context.DynamicScope
   ) -> Context.DynamicScope {
-    let lock = self.lock
-    lock.lock()
-    if let anchorScope, anchorScope.version == version {
-      lock.unlock()
-      return anchorScope.scope
+    if let cached = state.read({ $0.anchorScope }), cached.version == version {
+      return cached.scope
     }
-    lock.unlock()
 
     let scope = compute()
-    lock.lock()
-    anchorScope = (version, scope)
-    lock.unlock()
+    state.withLock { $0.anchorScope = (version, scope) }
     return scope
   }
 }

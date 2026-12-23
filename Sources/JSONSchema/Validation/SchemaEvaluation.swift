@@ -64,7 +64,7 @@ package struct SchemaEvaluation: Sendable {
       children: children.evaluations.read { $0 },
       reference: reference
     )
-    recorder.evaluations.mutate { $0.append(evaluation) }
+    recorder.evaluations.withLock { $0.append(evaluation) }
     return result
   }
 

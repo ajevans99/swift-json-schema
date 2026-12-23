@@ -7,7 +7,7 @@ public final class Context: Sendable {
   private var lockedDialect: LockIsolated<Dialect> { storage.dialect }
   var dialect: Dialect {
     get { lockedDialect.read { $0 } }
-    set { lockedDialect.mutate { $0 = newValue } }
+    set { lockedDialect.withLock { $0 = newValue } }
   }
 
   var rootRawSchema: JSONValue? {
@@ -37,7 +37,7 @@ public final class Context: Sendable {
   private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
   var remoteSchemaStorage: [String: JSONValue] {
     get { lockedRemoteSchemaStorage.read { $0 } }
-    set { lockedRemoteSchemaStorage.mutate { $0 = newValue } }
+    set { lockedRemoteSchemaStorage.withLock { $0 = newValue } }
   }
 
   var schemaCache: [String: Schema] {
@@ -103,7 +103,7 @@ public final class Context: Sendable {
   }
   var formatValidators: [String: any FormatValidator] {
     get { lockedFormatValidators.read { $0 } }
-    set { lockedFormatValidators.mutate { $0 = newValue } }
+    set { lockedFormatValidators.withLock { $0 = newValue } }
   }
 
   /// Set of active vocabularies that should be applied when creating schemas.
@@ -187,7 +187,7 @@ public final class Context: Sendable {
 
   func cacheReferenceTarget(_ schema: Schema, for key: URL) {
     let cached = schema.cached(in: self)
-    registry.mutate { $0.referenceTargets[key] = cached }
+    registry.withLock { $0.referenceTargets[key] = cached }
   }
 
   func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
@@ -196,11 +196,11 @@ public final class Context: Sendable {
 
   func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) {
     let cached = schema.cached(in: self)
-    registry.mutate { $0.dynamicTargets[key] = cached }
+    registry.withLock { $0.dynamicTargets[key] = cached }
   }
 
   func registerDocument(_ rawSchema: JSONValue, at url: URL) {
-    registry.mutate {
+    registry.withLock {
       if $0.rootRawSchema == nil { $0.rootRawSchema = rawSchema }
       if $0.documents[url] == nil {
         $0.documents[url] = SchemaDocument(url: url, rawSchema: rawSchema)
@@ -210,7 +210,7 @@ public final class Context: Sendable {
 
   func registerIdentifier(_ url: URL, location: IdentifierLocation) {
     let resourceURL = url.withoutFragment ?? url
-    registry.mutate {
+    registry.withLock {
       guard $0.identifiers[url] == nil else { return }
       $0.identifiers[url] = location
       if $0.documents[resourceURL] == nil, let document = $0.documents[location.document] {
@@ -223,14 +223,14 @@ public final class Context: Sendable {
   }
 
   func registerAnchor(_ url: URL, at location: JSONPointer) {
-    registry.mutate {
+    registry.withLock {
       if $0.anchors[url] == nil { $0.anchors[url] = location }
     }
   }
 
   func registerDynamicAnchor(_ name: String, at location: JSONPointer, baseURI: URL) {
     let document = baseURI.withoutFragment ?? baseURI
-    registry.mutate {
+    registry.withLock {
       if $0.dynamicAnchors[document]?[name] == nil {
         $0.dynamicAnchors[document, default: [:]][name] = (location, baseURI)
         $0.dynamicAnchorVersion += 1
@@ -240,7 +240,7 @@ public final class Context: Sendable {
 
   func cacheSchema(_ schema: Schema, at uri: String) {
     let cached = schema.cached(in: self)
-    registry.mutate { $0.schemas[uri] = cached }
+    registry.withLock { $0.schemas[uri] = cached }
   }
 
   public init(
