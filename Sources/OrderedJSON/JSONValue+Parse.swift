@@ -91,9 +91,12 @@ struct JSONParser {
   /// The limit bounds that stack even for adversarially deep input.
   static let maxDepth: Int = 256
 
-  private enum Container {
-    case object(OrderedDictionary<String, JSONValue>, key: String)
-    case array([JSONValue])
+  /// An open object or array. Its completed children are the entries of the
+  /// parser's value stack at and above `base`; an object has one pending key
+  /// on the key stack for each of them.
+  private struct Frame {
+    let base: Int
+    let isObject: Bool
   }
 
   // MARK: ASCII / control byte constants
@@ -173,7 +176,12 @@ struct JSONParser {
   // MARK: - Dispatch
 
   mutating func parseValue() throws -> JSONValue {
-    var stack: [Container] = []
+    var frames: [Frame] = []
+    // Completed children of all open containers. Collecting them here lets each
+    // container be created once with its exact size, instead of growing (and, for
+    // objects, rehashing) as members arrive.
+    var values: [JSONValue] = []
+    var keys: [String] = []
     while true {
       skipWhitespace()
       guard let b = peek() else {
@@ -184,21 +192,21 @@ struct JSONParser {
       case Self.openBrace, Self.openBracket:
         index += 1
         // Report depth errors just after the opening delimiter, as before.
-        guard stack.count < Self.maxDepth else {
+        guard frames.count < Self.maxDepth else {
           throw error("Maximum nesting depth (\(Self.maxDepth)) exceeded")
         }
         skipWhitespace()
         if b == Self.openBrace {
           guard peek() == Self.closeBrace else {
-            let key = try parseObjectKey()
-            stack.append(.object([:], key: key))
+            keys.append(try parseObjectKey())
+            frames.append(Frame(base: values.count, isObject: true))
             continue
           }
           index += 1
           value = .object([:])
         } else {
           guard peek() == Self.closeBracket else {
-            stack.append(.array([]))
+            frames.append(Frame(base: values.count, isObject: false))
             continue
           }
           index += 1
@@ -214,51 +222,86 @@ struct JSONParser {
 
       // A completed child is attached to its parent; closed parents become
       // the next child to attach, without recursively returning through them.
-      while let container = stack.popLast() {
+      while let frame = frames.last {
+        values.append(value)
         skipWhitespace()
-        switch consume container {
-        case .object(var dict, let key):
-          // Reinsert duplicates so the last occurrence wins on position too.
-          if dict.updateValue(value, forKey: key) != nil {
-            dict.removeValue(forKey: key)
-            dict[key] = value
+        let closer = frame.isObject ? Self.closeBrace : Self.closeBracket
+        switch peek() {
+        case Self.comma:
+          index += 1
+          if frame.isObject {
+            keys.append(try parseObjectKey())
           }
-          switch peek() {
-          case Self.comma:
-            index += 1
-            let nextKey = try parseObjectKey()
-            stack.append(.object(dict, key: nextKey))
-          case Self.closeBrace:
-            index += 1
-            value = .object(dict)
-            continue
-          case nil:
-            throw error("Unexpected end of input inside object")
-          default:
-            throw error("Expected ',' or '}' in object")
-          }
-        case .array(var array):
-          array.append(value)
-          switch peek() {
-          case Self.comma:
-            index += 1
-            stack.append(.array(array))
-          case Self.closeBracket:
-            index += 1
-            value = .array(array)
-            continue
-          case nil:
-            throw error("Unexpected end of input inside array")
-          default:
-            throw error("Expected ',' or ']' in array")
-          }
+          break
+        case closer:
+          index += 1
+          frames.removeLast()
+          value =
+            frame.isObject
+            ? Self.makeObject(values: &values, keys: &keys, base: frame.base)
+            : Self.makeArray(values: &values, base: frame.base)
+          continue
+        case nil:
+          throw error(
+            frame.isObject
+              ? "Unexpected end of input inside object" : "Unexpected end of input inside array"
+          )
+        default:
+          throw error(
+            frame.isObject ? "Expected ',' or '}' in object" : "Expected ',' or ']' in array"
+          )
         }
         break
       }
-      if stack.isEmpty {
+      if frames.isEmpty {
         return value
       }
     }
+  }
+
+  /// Moves the children above `base` into a new array.
+  private static func makeArray(values: inout [JSONValue], base: Int) -> JSONValue {
+    let count = values.count - base
+    var array: [JSONValue] = []
+    array.reserveCapacity(count)
+    values.withUnsafeMutableBufferPointer { source in
+      for offset in 0 ..< count {
+        var value = JSONValue.null
+        swap(&value, &source[base + offset])
+        array.append(value)
+      }
+    }
+    values.removeLast(count)
+    return .array(array)
+  }
+
+  /// Moves the children above `base`, with the keys pending for them, into a
+  /// new object. When a key repeats, the last occurrence wins on position too.
+  private static func makeObject(
+    values: inout [JSONValue],
+    keys: inout [String],
+    base: Int
+  ) -> JSONValue {
+    let count = values.count - base
+    let keyBase = keys.count - count
+    var object = OrderedDictionary<String, JSONValue>(minimumCapacity: count)
+    values.withUnsafeMutableBufferPointer { values in
+      keys.withUnsafeMutableBufferPointer { keys in
+        for offset in 0 ..< count {
+          var key = ""
+          var value = JSONValue.null
+          swap(&key, &keys[keyBase + offset])
+          swap(&value, &values[base + offset])
+          if object.updateValue(value, forKey: key) != nil {
+            object.removeValue(forKey: key)
+            object[key] = value
+          }
+        }
+      }
+    }
+    values.removeLast(count)
+    keys.removeLast(count)
+    return .object(object)
   }
 
   // MARK: - Structure
@@ -573,14 +616,7 @@ struct JSONParser {
       while let b = peek(), b >= Self.zero, b <= Self.nine { index += 1 }
     }
 
-    let length = index - start
-    let str = String(
-      unsafeUninitializedCapacity: length,
-      initializingUTF8With: { buffer in
-        for i in 0 ..< length { buffer[i] = bytes[start + i] }
-        return length
-      }
-    )
+    let str = String(decoding: UnsafeBufferPointer(rebasing: bytes[start ..< index]), as: UTF8.self)
     return .numberLiteral(JSONNumberLiteral(validatedLiteral: str))
   }
 
