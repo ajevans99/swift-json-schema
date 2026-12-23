@@ -310,43 +310,47 @@ done
 
 | Case (p50) | Before | After | Change |
 |------------|-------:|------:|-------:|
-| parse Twitter | 20.1 ms | 1.55 ms | -92.3% |
-| parse CITM | 18.2 ms | 2.57 ms | -85.9% |
-| parse Canada | 10.4 ms | 8.08 ms | -22.2% |
-| parse users-array | 1257 µs | 88 µs | -93.0% |
-| serialize Canada | 4.37 ms | 1.32 ms | -69.8% |
-| serialize CITM | 4.91 ms | 0.73 ms | -85.1% |
-| serialize Twitter | 4.92 ms | 0.54 ms | -89.0% |
-| round-trip Twitter | 43.8 ms | 3.52 ms | -92.0% |
-| validate Poll | 380 µs | 50 µs | -86.8% |
-| validate OpenAPI fragment | 475 µs | 55 µs | -88.4% |
-| validate draft 2020-12 meta-schema | 6.16 ms | 0.67 ms | -89.2% |
-| validate OpenAPI 3.1 (100 operations), valid | 115.6 ms | 9.69 ms | -91.6% |
-| validate Overlay 1.0 (100 actions), valid | 4.00 ms | 0.77 ms | -80.8% |
-| validate combinator-heavy, valid | 92 µs | 17 µs | -81.5% |
-| validate reference-heavy, valid | 251 µs | 38 µs | -84.9% |
-| construct Poll | 310 µs | 143 µs | -53.9% |
-| construct OpenAPI 3.1 | 3.07 ms | 1.41 ms | -54.1% |
+| parse Twitter | 20.7 ms | 1.51 ms | -92.7% |
+| parse CITM | 19.8 ms | 2.60 ms | -86.8% |
+| parse Canada | 11.1 ms | 8.21 ms | -26.0% |
+| parse users-array | 1.30 ms | 90 µs | -93.1% |
+| serialize Canada | 4.05 ms | 1.59 ms | -60.7% |
+| serialize CITM | 4.68 ms | 0.77 ms | -83.5% |
+| serialize Twitter | 4.90 ms | 0.60 ms | -87.8% |
+| round-trip Twitter | 45.7 ms | 3.69 ms | -91.9% |
+| validate Poll | 348 µs | 50 µs | -85.6% |
+| validate OpenAPI fragment | 404 µs | 56 µs | -86.1% |
+| validate draft 2020-12 meta-schema | 6.03 ms | 0.68 ms | -88.7% |
+| validate OpenAPI 3.1 (100 operations), valid | 55.0 ms | 9.88 ms | -82.0% |
+| validate Overlay 1.0 (100 actions), valid | 3.39 ms | 0.71 ms | -79.1% |
+| validate combinator-heavy, valid | 84 µs | 17 µs | -79.8% |
+| validate reference-heavy, valid | 247 µs | 39 µs | -84.2% |
+| construct Poll | 308 µs | 145 µs | -52.9% |
+| construct OpenAPI 3.1 | 3.06 ms | 1.40 ms | -54.1% |
 
-Across all cases the median change is **-72.5%** for JSONSchema (103 cases) and
-**-3.6%** for OrderedJSON (64 cases), because the OrderedJSON target also times
-`JSONDecoder`, `JSONEncoder`, and `JSONSerialization`, which are unchanged. The
-OrderedJSON-native parse, serialize, and round-trip cases improved by 9% to 93%,
-with one exception: serializing the 8-byte `small` document went from 83 ns to
-125 ns, because the output is now built in a heap-allocated byte buffer instead
-of a small string. Canada improves least because its time is mostly spent
-allocating and freeing a `String` for each of its 111,126 number tokens.
+Across all cases the median change is **-72.1%** for JSONSchema (104 cases).
+For OrderedJSON, the 24 parse, serialize, and round-trip cases of the new
+implementation have a median of **-85.5%**. The target also times 40 unchanged
+`JSONDecoder`, `JSONEncoder`, and `JSONSerialization` controls: their median
+moved -1.1%, but individual controls ranged from -11% to +31%
+(`JSONEncoder` is the noisiest), which is the noise to expect from a single run.
+The OrderedJSON-native cases improved by 12% to 93%, with one exception:
+serializing the 8-byte `small` document went from 83 ns to 125 ns, because the
+output is now built in a heap-allocated byte buffer instead of a small string.
+Canada improves least because its time is mostly spent allocating and freeing a
+`String` for each of its 111,126 number tokens.
 
 Allocation counts were captured separately (`--metric mallocCountTotal`),
 because enabling the allocation metric also inflates the timing of tiny,
 allocation-heavy cases. Against the original sources on the same machine:
 
-- JSONSchema (92 cases): median **-71.1%**. Construction is down 16% to 76% and
-  validation is down 79% to 88%. No case allocates more.
+- JSONSchema (104 cases): median **-73.3%**. Construction is down 17% to 78%,
+  validation 58% to 100% (the enum first/last-match cases no longer allocate),
+  and output formats 51% to 89%. No case allocates more.
 - OrderedJSON-native parse and round-trip: down 25% to 99%, and serialize down
-  20% to 44%. Two cases rise by less than the existing tolerance:
-  `parse.deep-array` by one allocation (57 → 58) and `serialize.small` from 0
-  to 2.
+  20% to 44%. Three cases rise by less than the existing tolerance:
+  `parse.deep-array` and `roundtrip.deep-array` by one allocation each
+  (57 → 58 and 119 → 120) and `serialize.small` from 0 to 2.
 
 The committed Linux thresholds in `Baselines/` are unchanged: they are
 allocation ceilings, `Scripts/check-thresholds.sh` accepts deviations that are
@@ -354,7 +358,7 @@ all improvements, and local macOS measurements must not be copied into them. The
 thresholds are now looser than the code requires; a `workflow_dispatch` run with
 `refresh_baselines` produces a same-runner artifact that tightens them.
 
-Correctness checks: all 842 Swift tests pass. Parser and serializer changes
+Correctness checks: all 843 Swift tests pass, also under ThreadSanitizer. Parser and serializer changes
 were additionally checked against the previous implementations with temporary
 differential fuzzing (not committed): about one million random byte sequences
 and structures for the parser, requiring the same values, error messages, and
