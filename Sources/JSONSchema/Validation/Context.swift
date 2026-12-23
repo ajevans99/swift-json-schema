@@ -4,10 +4,9 @@ import Foundation
 ///
 /// Dynamic scopes are local to each evaluation, not shared by concurrent callers.
 public final class Context: Sendable {
-  private var lockedDialect: LockIsolated<Dialect> { storage.dialect }
   var dialect: Dialect {
-    get { lockedDialect.read { $0 } }
-    set { lockedDialect.withLock { $0 = newValue } }
+    get { registry.read { $0.dialect } }
+    set { registry.withLock { $0.dialect = newValue } }
   }
 
   var rootRawSchema: JSONValue? {
@@ -130,6 +129,7 @@ public final class Context: Sendable {
   }
 
   private struct Registry: Sendable {
+    var dialect: Dialect
     var rootRawSchema: JSONValue?
     var identifiers: [URL: IdentifierLocation] = [:]
     var documents: [URL: SchemaDocument] = [:]
@@ -146,13 +146,12 @@ public final class Context: Sendable {
   /// can own those graphs without a back edge. Every escaping reference target
   /// is promoted to an owning context before it is returned.
   private final class Storage: Sendable {
-    let registry = LockIsolated(Registry())
-    let dialect: LockIsolated<Dialect>
+    let registry: LockIsolated<Registry>
     let remotes: LockIsolated<[String: JSONValue]>
     let formats: LockIsolated<[String: any FormatValidator]>
 
     init(dialect: Dialect, remotes: [String: JSONValue], formats: [any FormatValidator]) {
-      self.dialect = LockIsolated(dialect)
+      self.registry = LockIsolated(Registry(dialect: dialect))
       self.remotes = LockIsolated(remotes)
       self.formats = LockIsolated(
         Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })

@@ -16,6 +16,9 @@
 /// `LockIsolated` again, and should not call into code that might. Keep critical sections to
 /// the state itself and do any slow or re-entrant work, such as compiling a schema, outside
 /// the lock, publishing the result afterwards.
+///
+/// Do not guard a zero-size `Value`, such as a single-case enum: it has nothing to protect, and
+/// its storage shares an address with the lock word, which ThreadSanitizer reports as a race.
 package struct LockIsolated<Value: Sendable>: Sendable {
   #if canImport(Darwin)
     private let lock: OSAllocatedUnfairLock<Value>
