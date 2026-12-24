@@ -1,6 +1,8 @@
 import Foundation
 
-struct Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
+/// A class so that boxing it as an ``AnyAnnotation`` and copying it into every ancestor
+/// container costs a retain, rather than a copy of each field.
+final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
   let keyword: KeywordIdentifier
   let instanceLocation: JSONPointer
   let schemaLocation: JSONPointer
@@ -27,6 +29,24 @@ struct Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
     self.schemaLocation = keyword.context.location
     self.absoluteSchemaLocation = keyword.context.absoluteKeywordLocation()
     self.value = value
+  }
+}
+
+// Reflection prints a class as only its type name, so present the fields as a struct to keep
+// descriptions and dumps identical to what the value-type annotation produced.
+extension Annotation: CustomReflectable {
+  var customMirror: Mirror {
+    Mirror(
+      self,
+      children: [
+        "keyword": keyword,
+        "instanceLocation": instanceLocation,
+        "schemaLocation": schemaLocation,
+        "absoluteSchemaLocation": absoluteSchemaLocation as Any,
+        "value": value,
+      ],
+      displayStyle: .struct
+    )
   }
 }
 

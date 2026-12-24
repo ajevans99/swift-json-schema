@@ -171,6 +171,7 @@ package struct BooleanSchema: ValidatableSchema {
   let location: JSONPointer
   let context: Context
   let documentURL: URL
+  private let cache = SchemaCache()
 
   package init(
     schemaValue: Bool,
@@ -185,7 +186,9 @@ package struct BooleanSchema: ValidatableSchema {
   }
 
   package func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
-    let absoluteLocation = self.location.absoluteLocation(relativeTo: documentURL)
+    let absoluteLocation = cache.selfLocation {
+      self.location.absoluteLocation(relativeTo: documentURL)
+    }
     return ValidationResult(
       valid: schemaValue,
       keywordLocation: self.location,
@@ -216,12 +219,15 @@ package struct ObjectSchema: ValidatableSchema {
   let context: Context
   let keywords: [any Keyword]
   private let unknownKeywords: [String]
+  /// Whether a keyword applies another schema to the same instance, as every step of a
+  /// reference loop must.
+  let appliesInPlace: Bool
   let uri: URL?
   let documentURL: URL
   /// Name and base URI for any `$dynamicAnchor` declared on this schema.
   let dynamicAnchorInfo: (name: String, baseURI: URL)?
-  private let selfAbsoluteLocation: URL?
-  private let resourceURL: URL
+  private let cache: SchemaCache
+  private let planCache = KeywordPlanCache()
 
   package init(
     schemaValue: [String: JSONValue],
@@ -234,7 +240,7 @@ package struct ObjectSchema: ValidatableSchema {
     self.location = location
     self.context = context
     self.documentURL = documentURL
-    let (processedURI, keywords, dynamicAnchorInfo) = try Self.collectKeywords(
+    let (processedURI, keywords, dynamicAnchorInfo, cache) = try Self.collectKeywords(
       from: schemaValue,
       location: location,
       context: context,
@@ -242,12 +248,23 @@ package struct ObjectSchema: ValidatableSchema {
     )
     self.keywords = keywords
     let knownKeywords = Set(keywords.map { type(of: $0).name })
+    self.appliesInPlace = !knownKeywords.isDisjoint(with: Self.inPlaceKeywords)
     self.unknownKeywords = schemaValue.keys.filter { !knownKeywords.contains($0) }.sorted()
     self.uri = processedURI
     self.dynamicAnchorInfo = dynamicAnchorInfo
-    self.selfAbsoluteLocation = location.absoluteLocation(relativeTo: processedURI ?? documentURL)
-    self.resourceURL = processedURI?.withoutFragment ?? documentURL
+    self.cache = cache
   }
+
+  private static let inPlaceKeywords: Set<String> = [
+    Keywords.Reference.name,
+    Keywords.DynamicReference.name,
+    Keywords.AllOf.name,
+    Keywords.AnyOf.name,
+    Keywords.OneOf.name,
+    Keywords.Not.name,
+    Keywords.If.name,
+    Keywords.DependentSchemas.name,
+  ]
 
   private static func collectKeywords(
     from schemaValue: [String: JSONValue],
@@ -257,7 +274,8 @@ package struct ObjectSchema: ValidatableSchema {
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
     keywords: [any Keyword],
-    dynamicAnchorInfo: (name: String, baseURI: URL)?
+    dynamicAnchorInfo: (name: String, baseURI: URL)?,
+    cache: SchemaCache
   ) {
     var keywords = [any Keyword]()
     var processedURI = baseURI
@@ -265,6 +283,8 @@ package struct ObjectSchema: ValidatableSchema {
     var dynamicAnchorInfo: (name: String, baseURI: URL)? = nil
 
     var didProcessIdentiferKeyword = false
+    // Keywords created under the same base URI share memoized absolute locations.
+    var locations = SchemaCache()
 
     var activeVocabularies = context.activeVocabularies
 
@@ -273,7 +293,12 @@ package struct ObjectSchema: ValidatableSchema {
       let keywordLocation = location.appending(.key(Keywords.SchemaKeyword.name))
       let schemaKeyword = Keywords.SchemaKeyword(
         value: schemaKeywordValue,
-        context: .init(location: keywordLocation, context: context, uri: processedURI)
+        context: .init(
+          location: keywordLocation,
+          context: context,
+          uri: processedURI,
+          locations: locations
+        )
       )
       keywords.append(schemaKeyword)
 
@@ -287,7 +312,12 @@ package struct ObjectSchema: ValidatableSchema {
       let keywordLocation = location.appending(.key(Keywords.Vocabulary.name))
       let vocabulary = Keywords.Vocabulary(
         value: vocabularyValue,
-        context: .init(location: keywordLocation, context: context, uri: processedURI)
+        context: .init(
+          location: keywordLocation,
+          context: context,
+          uri: processedURI,
+          locations: locations
+        )
       )
       keywords.append(vocabulary)
 
@@ -315,7 +345,12 @@ package struct ObjectSchema: ValidatableSchema {
         let keywordLocation = location.appending(.key(keywordType.name))
         let keyword = keywordType.init(
           value: value,
-          context: .init(location: keywordLocation, context: context, uri: processedURI)
+          context: .init(
+            location: keywordLocation,
+            context: context,
+            uri: processedURI,
+            locations: locations
+          )
         )
         keywords.append(keyword)
 
@@ -325,6 +360,7 @@ package struct ObjectSchema: ValidatableSchema {
           if let id = identifier as? Keywords.Identifier {
             processedURI = id.processSubschema(baseURI: baseURI)
             didProcessIdentiferKeyword = true
+            locations = SchemaCache()
           }
           if let dynamic = identifier as? Keywords.DynamicAnchor, let name = dynamic.value.string {
             dynamicAnchorInfo = (name, processedURI)
@@ -340,7 +376,7 @@ package struct ObjectSchema: ValidatableSchema {
         )
       }
 
-      return (processedURI, keywords, dynamicAnchorInfo)
+      return (processedURI, keywords, dynamicAnchorInfo, locations)
     }
   }
 
@@ -369,12 +405,17 @@ package struct ObjectSchema: ValidatableSchema {
     // We deliberately do NOT fall back to a fragment-bearing `uri`, because
     // `documentDynamicAnchors` is keyed on resource URLs without fragments
     // and a fragment-bearing key would silently miss every anchor.
-    let resourceAnchors = context.documentDynamicAnchors[resourceURL] ?? [:]
-    var scopes: [Context.DynamicScope] = [
-      resourceAnchors.mapValues {
-        (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
-      }
-    ]
+    let resourceScope = cache.resourceAnchorScope(version: context.dynamicAnchorVersion) {
+      let resourceURL = uri?.withoutFragment ?? documentURL
+      return (context.documentDynamicAnchors[resourceURL] ?? [:])
+        .mapValues {
+          (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
+        }
+    }
+
+    // Empty scopes cannot satisfy a lookup, so they are not worth a frame.
+    var scopes: [Context.DynamicScope] = []
+    if !resourceScope.isEmpty { scopes.append(resourceScope) }
 
     if let dynamicAnchorInfo {
       // A schema-level `$dynamicAnchor` overrides the document entry while this schema validates.
@@ -387,6 +428,9 @@ package struct ObjectSchema: ValidatableSchema {
       ])
     }
 
+    guard !scopes.isEmpty else {
+      return validateKeywords(instance, at: location, annotations: &annotations)
+    }
     return context.withDynamicScopes(scopes) {
       validateKeywords(instance, at: location, annotations: &annotations)
     }
@@ -400,26 +444,24 @@ package struct ObjectSchema: ValidatableSchema {
     var errors: [ValidationError] = []
     var evaluationErrors: [ValidationError] = []
     var ifResult: Bool?
-    let minContainsIsZero = keywords.contains {
-      $0 is Keywords.MinContains && $0.value.exactInteger == 0
-    }
-    for keyword in keywords {
+    let plan = planCache.keywordPlan { KeywordPlan(keywords: keywords, schemaValue: schemaValue) }
+    for step in plan.steps {
       do throws(ValidationIssue) {
-        switch keyword {
-        case let condition as Keywords.If:
+        switch step.invocation {
+        case .condition(let condition):
           ifResult = try condition.evaluate(instance, at: location, using: &annotations)
-        case let then as Keywords.Then:
+        case .then(let then):
           try then.validate(instance, at: location, using: &annotations, condition: ifResult)
-        case let elseKeyword as Keywords.Else:
+        case .otherwise(let elseKeyword):
           try elseKeyword.validate(instance, at: location, using: &annotations, condition: ifResult)
-        case let contains as Keywords.Contains:
+        case .contains(let contains):
           try contains.validate(
             instance,
             at: location,
             using: &annotations,
-            minContainsIsZero: minContainsIsZero
+            minContainsIsZero: plan.minContainsIsZero
           )
-        case let reference as any ReferenceKeyword:
+        case .reference(let reference):
           try reference.validate(
             instance,
             at: location,
@@ -427,27 +469,24 @@ package struct ObjectSchema: ValidatableSchema {
             with: context,
             baseURI: uri
           )
-        case let applicator as any ApplicatorKeyword:
+        case .applicator(let applicator):
           try applicator.validate(instance, at: location, using: &annotations)
-        case let format as Keywords.Format:
+        case .format(let format):
           try format.validate(instance, at: location, using: annotations)
           annotations.insert(keyword: format, at: location, value: format.value)
-        case let assertion as any AssertionKeyword:
+        case .assertion(let assertion):
           try assertion.validate(instance, at: location, using: annotations)
-        case let metadata as any MetadataKeyword:
+        case .metadata(let metadata):
           metadata.recordAnnotation(at: location, using: &annotations)
-        case let content as any ContentKeyword:
-          if instance.string != nil,
-            !(content is Keywords.ContentSchema)
-              || schemaValue[Keywords.ContentMediaType.name] != nil
-          {
+        case .content(let content, let annotates):
+          if annotates, case .string = instance {
             annotations.insert(keyword: content, at: location, value: content.value)
           }
-        default:
+        case .ignored:
           continue
         }
       } catch {
-        let keywordName = type(of: keyword).name
+        let keywordName = step.name
         let validationError = error.makeValidationError(
           keyword: keywordName,
           keywordLocation: self.location.appending(.key(keywordName)),
@@ -468,7 +507,8 @@ package struct ObjectSchema: ValidatableSchema {
         context: .init(
           location: self.location.appending(.key(keyword)),
           context: context,
-          uri: baseURIForAbsoluteLocation()
+          uri: baseURIForAbsoluteLocation(),
+          locations: cache
         ),
         at: location,
         value: schemaValue[keyword]!
@@ -480,7 +520,9 @@ package struct ObjectSchema: ValidatableSchema {
     return ValidationResult(
       valid: errors.isEmpty,
       keywordLocation: self.location,
-      absoluteKeywordLocation: selfAbsoluteLocation,
+      absoluteKeywordLocation: cache.selfLocation {
+        self.location.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
+      },
       instanceLocation: location,
       errors: errors.isEmpty ? nil : errors,
       evaluationErrors: evaluationErrors.isEmpty ? nil : evaluationErrors,
@@ -497,8 +539,9 @@ package struct ObjectSchema: ValidatableSchema {
   }
 
   private func absoluteKeywordLocation(for keywordName: String) -> URL? {
-    let pointer = self.location.appending(.key(keywordName))
-    return absoluteKeywordLocation(forPointer: pointer)
+    cache.errorLocation(named: keywordName) {
+      absoluteKeywordLocation(forPointer: self.location.appending(.key(keywordName)))
+    }
   }
 
   private func absoluteKeywordLocation(forPointer pointer: JSONPointer) -> URL? {

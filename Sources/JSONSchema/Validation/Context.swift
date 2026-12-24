@@ -4,14 +4,13 @@ import Foundation
 ///
 /// Dynamic scopes are local to each evaluation, not shared by concurrent callers.
 public final class Context: Sendable {
-  private var lockedDialect: LockIsolated<Dialect> { storage.dialect }
   var dialect: Dialect {
-    get { lockedDialect.withLock { $0 } }
-    set { lockedDialect.withLock { $0 = newValue } }
+    get { registry.read { $0.dialect } }
+    set { registry.withLock { $0.dialect = newValue } }
   }
 
   var rootRawSchema: JSONValue? {
-    registry.withLock { $0.rootRawSchema }
+    registry.read { $0.rootRawSchema }
   }
 
   /// Identifies where a `$id` lives: which document and what JSON pointer inside it.
@@ -21,31 +20,35 @@ public final class Context: Sendable {
   }
 
   var identifierRegistry: [URL: IdentifierLocation] {
-    registry.withLock { $0.identifiers }
+    registry.read { $0.identifiers }
   }
 
   /// Cache of every raw schema document we've loaded, keyed by canonical document URL.
   var documentCache: [URL: SchemaDocument] {
-    registry.withLock { $0.documents }
+    registry.read { $0.documents }
   }
 
   /// Per-document map of `$dynamicAnchor` names to their location and base URI.
   var documentDynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] {
-    registry.withLock { $0.dynamicAnchors }
+    registry.read { $0.dynamicAnchors }
   }
 
   private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
   var remoteSchemaStorage: [String: JSONValue] {
-    get { lockedRemoteSchemaStorage.withLock { $0 } }
+    get { lockedRemoteSchemaStorage.read { $0 } }
     set { lockedRemoteSchemaStorage.withLock { $0 = newValue } }
   }
 
   var schemaCache: [String: Schema] {
-    registry.withLock { $0.schemas }
+    registry.read { $0.schemas }
   }
 
   var anchors: [URL: JSONPointer] {
-    registry.withLock { $0.anchors }
+    registry.read { $0.anchors }
+  }
+
+  var dynamicAnchorVersion: Int {
+    registry.read { $0.dynamicAnchorVersion }
   }
 
   typealias DynamicScope = [String: (document: URL, pointer: JSONPointer, baseURI: URL)]
@@ -90,11 +93,15 @@ public final class Context: Sendable {
 
   /// Runs `operation` with `target` recorded as an active reference, or returns `nil`
   /// if following it would repeat an evaluation that is still in progress.
+  ///
+  /// Targets that can't be part of a loop aren't recorded.
   static func followingReference<Result>(
     to target: Schema,
     at instanceLocation: JSONPointer,
     operation: () -> Result
   ) -> Result? {
+    guard (target.schema as? ObjectSchema)?.appliesInPlace == true else { return operation() }
+
     // Moving into an instance extends its location, so an equal location means the same value,
     // and the frames for that value are the innermost ones. Stopping at the first other location
     // keeps deeply recursive instances cheap.
@@ -161,7 +168,7 @@ public final class Context: Sendable {
     storage.formats
   }
   var formatValidators: [String: any FormatValidator] {
-    get { lockedFormatValidators.withLock { $0 } }
+    get { lockedFormatValidators.read { $0 } }
     set { lockedFormatValidators.withLock { $0 = newValue } }
   }
 
@@ -181,13 +188,24 @@ public final class Context: Sendable {
     return Self.$vocabularyScopes.withValue(scopes, operation: operation)
   }
 
+  /// Identifies a schema compiled for a dynamic anchor found in a dynamic scope.
+  struct DynamicTargetKey: Hashable, Sendable {
+    let document: URL
+    let pointer: JSONPointer
+    let baseURI: URL
+  }
+
   private struct Registry: Sendable {
+    var dialect: Dialect
     var rootRawSchema: JSONValue?
     var identifiers: [URL: IdentifierLocation] = [:]
     var documents: [URL: SchemaDocument] = [:]
     var dynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] = [:]
+    /// Increments whenever a dynamic anchor is registered, invalidating memoized resource scopes.
+    var dynamicAnchorVersion = 0
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
+    var dynamicTargets: [DynamicTargetKey: Schema] = [:]
     var anchors: [URL: JSONPointer] = [:]
   }
 
@@ -195,13 +213,12 @@ public final class Context: Sendable {
   /// can own those graphs without a back edge. Every escaping reference target
   /// is promoted to an owning context before it is returned.
   private final class Storage: Sendable {
-    let registry = LockIsolated(Registry())
-    let dialect: LockIsolated<Dialect>
+    let registry: LockIsolated<Registry>
     let remotes: LockIsolated<[String: JSONValue]>
     let formats: LockIsolated<[String: any FormatValidator]>
 
     init(dialect: Dialect, remotes: [String: JSONValue], formats: [any FormatValidator]) {
-      self.dialect = LockIsolated(dialect)
+      self.registry = LockIsolated(Registry(dialect: dialect))
       self.remotes = LockIsolated(remotes)
       self.formats = LockIsolated(
         Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
@@ -231,12 +248,21 @@ public final class Context: Sendable {
   }
 
   func referenceTarget(for key: URL) -> Schema? {
-    registry.withLock { $0.referenceTargets[key] }
+    registry.read { $0.referenceTargets[key] }
   }
 
   func cacheReferenceTarget(_ schema: Schema, for key: URL) {
     let cached = schema.cached(in: self)
     registry.withLock { $0.referenceTargets[key] = cached }
+  }
+
+  func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
+    registry.read { $0.dynamicTargets[key] }
+  }
+
+  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) {
+    let cached = schema.cached(in: self)
+    registry.withLock { $0.dynamicTargets[key] = cached }
   }
 
   func registerDocument(_ rawSchema: JSONValue, at url: URL) {
@@ -273,6 +299,7 @@ public final class Context: Sendable {
     registry.withLock {
       if $0.dynamicAnchors[document]?[name] == nil {
         $0.dynamicAnchors[document, default: [:]][name] = (location, baseURI)
+        $0.dynamicAnchorVersion += 1
       }
     }
   }
