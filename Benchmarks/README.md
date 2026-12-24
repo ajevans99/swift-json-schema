@@ -274,9 +274,11 @@ Use `after-*` names for the candidate. For isolated validation probes, add
 Filters match whole names, so a prefix-only expression can silently select no
 cases. Check the resulting case inventory, not just the command's exit status.
 
-The eight new enum cases intentionally have no invented CI thresholds. The
-existing baseline-coverage mechanism will request a full same-runner capture;
-local measurements must not be copied into the committed Linux thresholds.
+The eight new enum cases were intentionally merged without invented CI
+thresholds. Under the previous coverage gate, those missing files silently
+disabled allocation enforcement for every later run; see
+[Unenforced period after #202](#unenforced-period-after-202). Local
+measurements must not be copied into the committed Linux thresholds.
 
 ### Real-world JSONSchema corpus
 
@@ -427,9 +429,173 @@ them in `SchemaCorpus.load()`. Declare expected validity and meaningful leaf-err
 locations for invalid instances. Keep schema construction separate from the
 instance list, then run the full JSONSchema suite to exercise its preflight checks.
 
+New benchmarks have no committed threshold, so the pull request's
+**Package benchmarks** run fails with `missing` entries. Adopt that run's
+capture as described in [Updating thresholds](#updating-thresholds).
+
 ## Baselines and CI
 
-### Reference caching and precomputed locations
+### Enforcement
+
+Committed p90 allocation thresholds live in [`Baselines/`](./Baselines/), one
+`<target>.<benchmark>.p90.json` file per benchmark. The **Benchmarks** workflow
+runs for every pull request into `main`, every push to `main`, and on manual
+dispatch. It runs on `ubuntu-24.04` inside the `swift:6.3.3-noble` container with
+the full reference corpus, and its **Package benchmarks** job:
+
+1. discovers every benchmark and verifies the required PR-size corpus inventory.
+   Listing failures and empty or unrecognised listings fail the job without
+   capturing anything;
+2. captures exact `mallocCountTotal` p90 counts once, with
+   `thresholds update --metric mallocCountTotal`, into the ignored
+   `CapturedThresholds/` directory;
+3. writes a provenance `manifest.json` next to the capture and uploads both as
+   the `benchmark-thresholds` artifact, also when the comparison fails;
+4. requires every committed threshold to **equal** its measured count
+   (`benchmark_thresholds.py compare`); and
+5. writes informational wall-clock / CPU / malloc tables for both suites to the
+   job summary.
+
+Discovery, capture and the report all disable automatic dependency resolution.
+
+The comparison is exact in both directions. Any of these differences fails the
+job, and the job summary lists each one with exact counts, delta and ratio:
+
+| Status | Meaning |
+|:-------|:--------|
+| regression | The measured count is higher than the committed threshold. |
+| missing | A discovered benchmark has no committed threshold. |
+| orphaned | A committed threshold has no discovered benchmark. |
+| stale | The measured count is lower. The improvement must be committed so the gate tightens. |
+
+A missing threshold never disables the rest of the check: every benchmark that
+has a committed file is still compared.
+
+Exact equality relies on allocation counts being deterministic on the pinned
+runner. Across 17 hosted captures between 2026-11-04 and 2026-12-23, every
+pair of consecutive runs whose changes did not touch benchmarked code (six
+pairs) produced byte-identical counts for all 168 benchmarks. The first
+capture adopted under this gate also matched a six-week-older capture of the
+same library code byte for byte, across a runner image update. Capture and
+enforcement both select **only `mallocCountTotal`**, because collecting
+clock/CPU metrics also allocates. If a benchmark ever proves
+non-deterministic, fix the workload rather than adding tolerance.
+
+CI sets `SWIFT_DETERMINISTIC_HASHING=1` for the whole job.
+Random hash seeds change Foundation dictionary traversal and therefore the
+comparison/allocation work of `.sortedKeys`, even for identical source bytes.
+Fixed hashing makes that workload repeatable; it does not change library
+defaults or establish performance across arbitrary hash seeds. Set the same
+environment variable when reproducing allocation counts locally.
+
+Wall-clock and CPU values are informational on the shared GitHub-hosted runner.
+Calibration runs of the same commit varied far beyond a 10% timing tolerance,
+so a static timing gate would be flaky. Use the reported tables to spot trends,
+and reproduce suspected timing regressions on a dedicated machine with the
+local comparison workflow above. The `regressionThresholds` declared in the
+benchmark targets apply only to local `baseline compare` and `baseline check`
+commands; CI does not use them.
+
+The PR corpus has 168 benchmarks: 64 OrderedJSON, 74 JSONSchema workload
+cases (including the 8 enum cases) and 30 downloaded-schema cases. The
+workflow asserts Swift 6.3.3; the container pins the toolchain independently
+of hosted-runner image updates. Pull requests that target an intermediate
+stack branch don't trigger the workflow; dispatch it on that branch to get a
+capture.
+
+### Updating thresholds
+
+Thresholds change in the same pull request as the code that changes
+allocations. When **Package benchmarks** fails and every difference is
+intended:
+
+1. Wait for the run on the pull request's latest commit to finish.
+2. With that commit checked out and no newer local commits, run from the
+   repository root:
+
+   ```bash
+   python3 Benchmarks/Scripts/benchmark_thresholds.py adopt
+   ```
+
+3. Commit the `Benchmarks/Baselines` changes and push. The next run must pass.
+
+`adopt` finds the latest Benchmarks run for `HEAD` (or the run passed with
+`--run <id>`) and downloads its `benchmark-thresholds` artifact with `gh`. It
+refuses the artifact unless the manifest names this repository's
+`benchmarks.yml` workflow, `head_sha` equals `HEAD`, and the capture is
+complete, allocation-only, deterministic-hashing, PR-size and built with the
+pinned Swift version. It then makes `Baselines/` exactly equal to the capture:
+changed and new files are copied byte for byte and orphaned files are deleted.
+
+Do not edit counts by hand or copy local (for example macOS) measurements. The
+next CI run would fail, because the gate compares both directions against the
+runner.
+
+Accepted regressions go through the same flow, so they appear in the pull
+request diff. Explain each one in the pull request, as for the correctness
+costs recorded below. Improvements must be adopted too; otherwise the old
+ceiling stays loose enough to hide a later regression.
+
+Pull-request runs measure GitHub's merge of the PR into `main`. If two PRs that
+both change allocations merge one after the other, `main` can fail afterwards.
+Fix it with a follow-up PR that adopts its own run's capture.
+
+Run the offline gate, adoption, workflow and corpus tests from the repository root:
+
+```bash
+python3 Benchmarks/Scripts/test_benchmark_thresholds.py
+python3 Benchmarks/Scripts/test_schema_corpus.py
+```
+
+### Threshold history
+
+#### Re-enabled exact gate
+
+The first capture under the current gate, [run 51542379378](https://github.com/ajevans99/swift-json-schema/actions/runs/51542379378)
+at `c725d473d67ef5864a84ba1dbf1c18c3d8cbe3a3`, was adopted unmodified with
+`benchmark_thresholds.py adopt`. Its library sources are identical to `main`
+`6c976ca`. The refresh updated 116 thresholds, added the 8 enum thresholds,
+and left 44 unchanged. Of the updates, 25 are the regressions listed below.
+The other 91 are improvements that had been left as stale ceilings; for
+example, `construct.draft2020-12-schema` dropped from 6,501 to 1,254
+allocations. All 168 files are byte-for-byte identical to the capture from
+`main` [run 43309033059](https://github.com/ajevans99/swift-json-schema/actions/runs/43309033059)
+six weeks earlier, despite a runner image update (`20261111.370.1` to
+`20261129.29.1`).
+
+#### Unenforced period after #202
+
+[#202](https://github.com/ajevans99/swift-json-schema/pull/202) (merged
+2026-11-04) added the eight enum cases without committed thresholds. The
+previous coverage gate treated any missing file as incomplete coverage: it
+generated a capture artifact instead of checking, and the job still passed.
+Every later run, on `main` and on pull requests, skipped allocation enforcement
+until the current gate replaced it.
+
+During that period, 5 of the 10 merges changed allocation counts, with 330
+increases and 10 decreases. Compared with the committed thresholds, `main` at
+`6c976ca` had 25 JSONSchema regressions beyond the old 10% / 10-allocation
+tolerance:
+
+| Cases | Committed | Measured | First beyond tolerance |
+|:------|----------:|---------:|:-----------------------|
+| `output.draft2020-12-schema.{basic,detailed,verbose}` | 28,029 | 47,960 (1.71×) | [#227](https://github.com/ajevans99/swift-json-schema/pull/227) |
+| `validate.draft2020-12-schema`, `output.draft2020-12-schema.flag` | 26,627 | 37,288 (1.40×) | #227 |
+| `validate.draft2020-12-schema.invalid`, `output.draft2020-12-schema.invalid.flag` | 7,972 | 9,331 (1.17×) | #227 |
+| `output.openapi-fragment.{basic,detailed,verbose}` | 5,568 | 6,365 (1.14×) | [#229](https://github.com/ajevans99/swift-json-schema/pull/229) |
+| `construct.regex-heavy` | 657 | 741 (1.13×) | [#228](https://github.com/ajevans99/swift-json-schema/pull/228) |
+| `output.draft2020-12-schema.invalid.{basic,detailed}` | 9,299 / 12,403 | 10,081 / 12,547 | #227 |
+| `construct.{combinator-heavy,overlay-1.0,reference-heavy,openapi-fragment,poll}` | — | 1.02–1.05× | #227 |
+| `construct.openapi-3.1` | 33,399 | 34,166 (1.02×) | [#223](https://github.com/ajevans99/swift-json-schema/pull/223) |
+| Poll and openapi-fragment `validate`/`flag` cases (6) | — | 1.01–1.02× | #229 |
+
+These came from correctness changes (remote-schema caching, Draft 2020-12
+annotation conformance, reference ownership and keyword scope) and were never
+reviewed as allocation changes. The first refresh under the current gate,
+recorded above, accepts them as measured; it does not show that each cost is
+necessary.
+
+#### Reference caching and precomputed locations
 
 PR #207 trades additional one-time schema construction allocations for lower
 repeated validation costs. Eager absolute-location/resource URL construction and
@@ -460,7 +626,7 @@ meta-schema construction threshold, remain unchanged. Relative and absolute
 tolerances are unchanged. Construction-heavy consumers should account for this
 tradeoff rather than interpreting the warmed-validation gains as universal.
 
-### Numeric representation changes
+#### Numeric representation changes
 
 The lossless-number migration intentionally changes the numeric work in
 `parse.*.JSONDecoder`, `serialize.*.JSONEncoder.sortedKeys`, and
@@ -489,58 +655,11 @@ still constructs an independent Schema and Context per call. Its benchmark
 therefore continues to measure schema construction, without repeatedly reading
 and parsing the same bundled documents.
 
-### Enforcement
+#### Complete 160-file fixed-hash capture
 
-Committed p90 allocation thresholds live in [`Baselines/`](./Baselines/). Capture
-and enforcement both select **only `mallocCountTotal`** so instrumentation is
-identical; collecting clock/CPU metrics also allocates and is not an equivalent
-allocation baseline. CI runs
-both benchmark targets and the full reference corpus on `ubuntu-24.04` inside
-the `swift:6.3.3-noble` container, writes
-wall-clock / CPU / malloc tables to the GitHub Actions job summary, and checks
-malloc counts against the committed thresholds.
-
-Wall-clock and CPU values are informational on the shared GitHub-hosted runner.
-Calibration runs of the same commit varied far beyond the initial 10% timing
-tolerance, so treating static timing changes as a required check would be
-flaky. Use the reported tables to spot trends and reproduce suspected timing
-regressions on a dedicated runner. Allocation counts remain deterministic
-enough to enforce with the configured 10% relative and 10-allocation absolute
-tolerances.
-
-When a new benchmark has no committed baseline yet, CI generates a complete
-baseline artifact instead of performing a partial regression check. Commit the
-artifact from the pinned runner; the next run enforces it.
-
-CI sets `SWIFT_DETERMINISTIC_HASHING=1` for both capture and enforcement.
-Random hash seeds change Foundation dictionary traversal and therefore the
-comparison/allocation work of `.sortedKeys`, even for identical source bytes.
-Fixed hashing makes that workload repeatable; it does not change library
-defaults or establish performance across arbitrary hash seeds. Set the same
-environment variable when reproducing thresholds locally. Timing remains
-informational, including under fixed hashing.
-
-To intentionally refresh an already complete set, dispatch the **Benchmarks**
-workflow on the desired branch with `refresh_baselines=true`. This opt-in
-artifact-generation run is named **Capture benchmark baselines**, skips
-enforcement, and is not evidence of the **Package benchmarks** regression
-check passing. Commit the unmodified artifact, then run the default workflow
-(`refresh_baselines=false`) separately to enforce it. Pull-request runs use
-the default checking path.
-
-With complete coverage, JSONSchema reporting and enforcement also run when
-OrderedJSON fails, unless the workflow is cancelled. The job still fails for
-either suite's regression; this only preserves independent diagnostics.
-
-The committed PR corpus contains all **160 thresholds**: 64 OrderedJSON, 66 original
-JSONSchema workload cases, and 30 downloaded-schema cases. The workflow asserts
-Swift 6.3.3 and requires the fetched corpus and the small/medium PR subset.
-The container pins the toolchain independently of hosted-runner image updates;
-the version assertion remains a guard against accidental toolchain changes.
-The workflow currently targets PRs into `main`, so a
-draft targeting an intermediate stack branch may need an explicit workflow
-dispatch or later final-base run to obtain that artifact. Timing and throughput
-remain informational; the allocation-only guard is unchanged.
+These records predate the current gate. CI then enforced one-sided ceilings:
+it accepted any improvement and tolerated regressions up to 10% or 10
+allocations.
 
 The complete 160-file fixed-hash set was captured in [Ubuntu run 34720180704](https://github.com/ajevans99/swift-json-schema/actions/runs/34720180704)
 at checkout `18db13a0bfdfff529d8cdb25b67cee20bb552940` via an explicit
@@ -572,39 +691,3 @@ task-local scope state. That has a real allocation cost in meta-schema
 validation/output workloads; the correctness fix is retained, not classified
 as runner noise or a performance improvement. The refresh spans other source
 changes too, so it does not isolate or quantify the cost of #195 alone.
-
-Baseline generation is only allowed after successful benchmark discovery.
-Listing failures or empty/unrecognized listings fail CI without generating
-replacement thresholds. Discovery, generation, and checks all disable automatic
-dependency resolution. The coverage script exits with status 0 for complete
-coverage, 1 for missing baseline files, and 2 for discovery errors.
-
-Run the offline integrity, inventory, and CI regression cases from the repository root:
-
-```bash
-python3 Benchmarks/Scripts/test_schema_corpus.py
-python3 Benchmarks/Scripts/test_baseline_coverage.py
-```
-
-To refresh baselines on the same runner class after an intentional improvement, run:
-
-```bash
-cd Benchmarks
-export SWIFT_DETERMINISTIC_HASHING=1
-rm -rf Baselines
-swift package --disable-automatic-resolution --allow-writing-to-package-directory benchmark \
-  thresholds update --metric mallocCountTotal --path Baselines --no-progress
-```
-
-Capture thresholds with the same allocation-only metric selection used by
-enforcement. Enabling additional metrics during capture can change measurement
-overhead and therefore the allocation count; timing still appears in the
-separate informational report.
-
-package-benchmark reports improvements through a SwiftPM plugin error marker;
-the CI wrapper accepts only that marker. Regressions, missing baselines, and
-other plugin failures still fail the job.
-
-Benchmark numbers are runner-sensitive. Refresh committed baselines only from
-the pinned CI runner or a matching environment, and include the reason in the
-pull request.
