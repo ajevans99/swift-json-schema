@@ -688,12 +688,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let requiredKeys: [String]
+    private let requiredKeys: OrderedSet<String>
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.requiredKeys = value.array?.compactMap { $0.string } ?? []
+      self.requiredKeys = OrderedSet(value.array?.compactMap { $0.string } ?? [])
     }
 
     package func validate(
@@ -703,9 +703,12 @@ extension Keywords {
     ) throws(ValidationIssue) {
       guard let object = input.object else { return }
 
-      for key in requiredKeys where !object.keys.contains(key) {
-        throw ValidationIssue.missingRequiredProperty(key: key)
-      }
+      try throwMissingProperties(
+        requiredKeys
+          .filter { !object.keys.contains($0) }
+          .map { .missingRequiredProperty(key: $0) },
+        at: location
+      )
     }
   }
 
@@ -716,16 +719,16 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let dependencies: OrderedDictionary<String, [String]>
+    private let dependencies: OrderedDictionary<String, OrderedSet<String>>
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
       self.dependencies = OrderedDictionary(
         uniqueKeysWithValues: value.object?
-          .compactMap { (key, value) -> (String, [String])? in
+          .compactMap { (key, value) -> (String, OrderedSet<String>)? in
             guard let array = value.array?.compactMap({ $0.string }) else { return nil }
-            return (key, array)
+            return (key, OrderedSet(array))
           } ?? []
       )
     }
@@ -737,11 +740,37 @@ extension Keywords {
     ) throws(ValidationIssue) {
       guard let object = input.object else { return }
 
+      var issues: [ValidationIssue] = []
       for (key, dependentKeys) in dependencies where object.keys.contains(key) {
         for requiredKey in dependentKeys where !object.keys.contains(requiredKey) {
-          throw ValidationIssue.missingDependentProperty(key: requiredKey, dependentOn: key)
+          issues.append(.missingDependentProperty(key: requiredKey, dependentOn: key))
         }
       }
+      try throwMissingProperties(issues, at: location)
     }
+  }
+}
+
+extension Keyword {
+  /// Throws a single issue as it is, and several as one `keywordFailure` that the enclosing
+  /// schema reports as separate errors.
+  fileprivate func throwMissingProperties(
+    _ issues: [ValidationIssue],
+    at location: JSONPointer
+  ) throws(ValidationIssue) {
+    guard let first = issues.first else { return }
+    guard issues.count > 1 else { throw first }
+    let absoluteLocation = context.absoluteKeywordLocation()
+    throw .keywordFailure(
+      keyword: Self.name,
+      errors: issues.map {
+        $0.makeValidationError(
+          keyword: Self.name,
+          keywordLocation: context.location,
+          absoluteKeywordLocation: absoluteLocation,
+          instanceLocation: location
+        )
+      }
+    )
   }
 }

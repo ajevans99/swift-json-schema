@@ -448,15 +448,15 @@ package struct ObjectSchema: ValidatableSchema {
         }
       } catch {
         let keywordName = type(of: keyword).name
-        let validationError = error.makeValidationError(
+        let validationErrors = error.makeValidationErrors(
           keyword: keywordName,
           keywordLocation: self.location.appending(.key(keywordName)),
           absoluteKeywordLocation: absoluteKeywordLocation(for: keywordName),
           instanceLocation: location
         )
-        errors.append(validationError)
+        errors.append(contentsOf: validationErrors)
         if error.isEvaluationFailure {
-          evaluationErrors.append(validationError)
+          evaluationErrors.append(contentsOf: validationErrors)
           break
         }
       }

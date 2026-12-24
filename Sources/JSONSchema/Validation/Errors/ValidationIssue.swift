@@ -65,6 +65,37 @@ extension ValidationIssue {
     }
   }
 
+  /// One error for most issues, and one per property when several are missing.
+  func makeValidationErrors(
+    keyword: String,
+    keywordLocation: JSONPointer,
+    absoluteKeywordLocation: URL?,
+    instanceLocation: JSONPointer
+  ) -> [ValidationError] {
+    switch self {
+    case .keywordFailure(Keywords.Required.name, let errors),
+      .keywordFailure(Keywords.DependentRequired.name, let errors):
+      errors.map {
+        .init(
+          keyword: keyword,
+          message: $0.message,
+          keywordLocation: keywordLocation,
+          absoluteKeywordLocation: absoluteKeywordLocation,
+          instanceLocation: instanceLocation
+        )
+      }
+    default:
+      [
+        makeValidationError(
+          keyword: keyword,
+          keywordLocation: keywordLocation,
+          absoluteKeywordLocation: absoluteKeywordLocation,
+          instanceLocation: instanceLocation
+        )
+      ]
+    }
+  }
+
   func makeValidationError(
     keyword: String,
     keywordLocation: JSONPointer,
