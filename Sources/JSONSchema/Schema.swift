@@ -472,15 +472,31 @@ package struct ObjectSchema: ValidatableSchema {
         }
       } catch {
         let keywordName = step.name
-        let validationErrors = error.makeValidationErrors(
+        let keywordLocation = self.location.appending(.key(keywordName))
+        let absoluteKeywordLocation = absoluteKeywordLocation(for: keywordName)
+        if let messages = error.missingPropertyMessages {
+          for message in messages {
+            errors.append(
+              ValidationError(
+                keyword: keywordName,
+                message: message,
+                keywordLocation: keywordLocation,
+                absoluteKeywordLocation: absoluteKeywordLocation,
+                instanceLocation: location
+              )
+            )
+          }
+          continue
+        }
+        let validationError = error.makeValidationError(
           keyword: keywordName,
-          keywordLocation: self.location.appending(.key(keywordName)),
-          absoluteKeywordLocation: absoluteKeywordLocation(for: keywordName),
+          keywordLocation: keywordLocation,
+          absoluteKeywordLocation: absoluteKeywordLocation,
           instanceLocation: location
         )
-        errors.append(contentsOf: validationErrors)
+        errors.append(validationError)
         if error.isEvaluationFailure {
-          evaluationErrors.append(contentsOf: validationErrors)
+          evaluationErrors.append(validationError)
           break
         }
       }

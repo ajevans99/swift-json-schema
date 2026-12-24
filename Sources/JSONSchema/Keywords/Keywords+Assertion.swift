@@ -688,12 +688,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let requiredKeys: OrderedSet<String>
+    private let requiredKeys: [String]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.requiredKeys = OrderedSet(value.array?.compactMap { $0.string } ?? [])
+      self.requiredKeys = value.array?.compactMap { $0.string } ?? []
     }
 
     package func validate(
@@ -703,12 +703,11 @@ extension Keywords {
     ) throws(ValidationIssue) {
       guard let object = input.object else { return }
 
-      try throwMissingProperties(
-        requiredKeys
-          .filter { !object.keys.contains($0) }
-          .map { .missingRequiredProperty(key: $0) },
-        at: location
-      )
+      var issues: [ValidationIssue] = []
+      for key in requiredKeys where !object.keys.contains(key) {
+        issues.append(.missingRequiredProperty(key: key))
+      }
+      try throwMissingProperties(issues, at: location)
     }
   }
 
@@ -719,16 +718,16 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let dependencies: OrderedDictionary<String, OrderedSet<String>>
+    private let dependencies: OrderedDictionary<String, [String]>
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
       self.dependencies = OrderedDictionary(
         uniqueKeysWithValues: value.object?
-          .compactMap { (key, value) -> (String, OrderedSet<String>)? in
+          .compactMap { (key, value) -> (String, [String])? in
             guard let array = value.array?.compactMap({ $0.string }) else { return nil }
-            return (key, OrderedSet(array))
+            return (key, array)
           } ?? []
       )
     }
@@ -761,11 +760,14 @@ extension Keyword {
     guard let first = issues.first else { return }
     guard issues.count > 1 else { throw first }
     let absoluteLocation = context.absoluteKeywordLocation()
+    // A schema may list a name twice.
+    let messages = OrderedSet(issues.map(\.description))
     throw .keywordFailure(
       keyword: Self.name,
-      errors: issues.map {
-        $0.makeValidationError(
+      errors: messages.map {
+        ValidationError(
           keyword: Self.name,
+          message: $0,
           keywordLocation: context.location,
           absoluteKeywordLocation: absoluteLocation,
           instanceLocation: location

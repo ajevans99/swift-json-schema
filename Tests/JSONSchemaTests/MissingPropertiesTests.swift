@@ -32,6 +32,13 @@ struct MissingPropertiesTests {
     )
   }
 
+  @Test func aNameListedTwiceIsReportedOnce() throws {
+    let required = try Schema(instance: #"{"required":["b","b"]}"#)
+    #expect(required.validate([:]).errors?.map(\.message) == ["Required property 'b' is missing"])
+    let dependent = try Schema(instance: #"{"dependentRequired":{"a":["b","b"]}}"#)
+    #expect(dependent.validate(["a": 1]).errors?.count == 1)
+  }
+
   /// Every error for a keyword has the locations a single one would have.
   @Test func locationsMatchThoseOfASingleMissingProperty() throws {
     let schema = try Schema(
