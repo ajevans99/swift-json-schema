@@ -1,3 +1,4 @@
+import Foundation
 import OrderedCollections
 
 /// A JSON value.
@@ -31,6 +32,25 @@ public enum JSONValue: Hashable, Equatable, Sendable {
   case boolean(Bool)
   case null
 
+  private static func hashUTF8(of string: String, into hasher: inout Hasher) {
+    var string = string
+    string.withUTF8 { utf8 in
+      hasher.combine(utf8.count)
+      hasher.combine(bytes: UnsafeRawBufferPointer(utf8))
+    }
+  }
+
+  private static func hasEqualUTF8(_ lhs: String, _ rhs: String) -> Bool {
+    var lhs = lhs
+    var rhs = rhs
+    return lhs.withUTF8 { lhs in
+      rhs.withUTF8 { rhs in
+        lhs.count == rhs.count
+          && (lhs.count == 0 || memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0)
+      }
+    }
+  }
+
   public var primitive: JSONType {
     switch self {
     case .string: return .string
@@ -48,9 +68,9 @@ public enum JSONValue: Hashable, Equatable, Sendable {
       hasher.combine(0)
       // String equality (below) compares unicode scalars verbatim — *not*
       // Swift's canonical String equality — so the hash must use the same
-      // representation. Hashing the scalar array preserves the contract
-      // `lhs == rhs` ⇒ `lhs.hashValue == rhs.hashValue`.
-      hasher.combine(Array(value.unicodeScalars))
+      // representation. UTF-8 is a one-to-one encoding of the scalar sequence, so hashing
+      // its bytes preserves the contract `lhs == rhs` ⇒ `lhs.hashValue == rhs.hashValue`.
+      JSONValue.hashUTF8(of: value, into: &hasher)
     case .numberLiteral(let value):
       hasher.combine(1)
       hasher.combine(value)
@@ -83,7 +103,8 @@ public enum JSONValue: Hashable, Equatable, Sendable {
       // Swift uses canonical equality for strings, but JSON string equality is based on Unicode scalar equality.
       // For example, "ä" (U+00E4) and "ä" (U+0061 U+0308) are canonically equal in Swift, but not in JSON.
       // See `const.json` test cases in JSON Schema Test Suite for more details.
-      return lhsValue.unicodeScalars.elementsEqual(rhsValue.unicodeScalars)
+      // Equal scalar sequences are exactly the strings with equal UTF-8 bytes.
+      return JSONValue.hasEqualUTF8(lhsValue, rhsValue)
     case (.numberLiteral(let lhsValue), .numberLiteral(let rhsValue)):
       return lhsValue == rhsValue
     case (.object(let lhsValue), .object(let rhsValue)):

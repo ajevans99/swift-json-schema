@@ -41,7 +41,7 @@ extension Keywords {
     ) throws(ValidationIssue) {
       let schema: Schema
       do {
-        schema = try resolver.resolveSchema(isDynamic: false)
+        schema = try resolver.resolveSchema(isDynamic: false, escaping: false)
       } catch let error as ValidationIssue {
         throw error
       } catch let error as ReferenceResolverError {
@@ -51,7 +51,7 @@ extension Keywords {
       }
 
       var refAnnotations = AnnotationContainer()
-      let result = SchemaEvaluation.$referenceKeyword.withValue(Self.name) {
+      let result = SchemaEvaluation.withReferenceKeyword(Self.name) {
         schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
       }
       if let evaluationErrors = result.evaluationErrors, !evaluationErrors.isEmpty {
@@ -105,7 +105,7 @@ extension Keywords {
     ) throws(ValidationIssue) {
       let schema: Schema
       do {
-        schema = try resolver.resolveSchema(isDynamic: true)
+        schema = try resolver.resolveSchema(isDynamic: true, escaping: false)
       } catch let error as ValidationIssue {
         throw error
       } catch let error as ReferenceResolverError {
@@ -115,7 +115,7 @@ extension Keywords {
       }
 
       var refAnnotations = AnnotationContainer()
-      let result = SchemaEvaluation.$referenceKeyword.withValue(Self.name) {
+      let result = SchemaEvaluation.withReferenceKeyword(Self.name) {
         schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
       }
       if let evaluationErrors = result.evaluationErrors, !evaluationErrors.isEmpty {
@@ -179,32 +179,31 @@ struct ReferenceResolver {
     case external(Schema)
   }
 
-  private let initialTarget = LockIsolated<InitialTarget?>(nil)
+  private struct State: Sendable {
+    var referenceURL: URL?
+    var target: InitialTarget?
+  }
 
-  func resolveSchema(isDynamic: Bool) throws -> Schema {
-    // Resolve the reference URI against the base URI
+  private let state = LockIsolated(State())
+
+  /// Resolves the reference URI against the base URI once; it cannot change.
+  private func referenceURL() throws -> URL {
+    if let cached = state.read({ $0.referenceURL }) { return cached }
     guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
+    state.withLock { $0.referenceURL = refURL }
+    return refURL
+  }
+
+  // `escaping: false` is for targets used only during the current evaluation. The
+  // evaluation's root already keeps the context storage alive, so the target does not need an
+  // owning context, which would allocate on every use.
+  func resolveSchema(isDynamic: Bool, escaping: Bool = true) throws -> Schema {
+    let refURL = try referenceURL()
 
     // Share only the static target; dynamic overrides depend on the current evaluation.
-    let schema = try initialTarget.withLock { cached in
-      switch cached {
-      case .local(let key):
-        return context.referenceTarget(for: key)!.retainingContext()
-      case .external(let schema):
-        return schema
-      case nil:
-        let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
-        if fresh.context.sharesStorage(with: context) {
-          context.cacheReferenceTarget(fresh, for: refURL)
-          cached = .local(refURL)
-        } else {
-          cached = .external(fresh)
-        }
-        return fresh.retainingContext()
-      }
-    }
+    let schema = try initialTarget(for: refURL, escaping: escaping)
 
     if isDynamic, let fragment = refURL.fragment, !fragment.isEmpty {
       // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
@@ -223,24 +222,68 @@ struct ReferenceResolver {
       if isBookended {
         for scope in context.dynamicScopes {
           if let entry = scope[fragment] {
+            // Dynamic targets are compiled once per anchor, not once per evaluation.
+            let key = Context.DynamicTargetKey(
+              document: entry.document,
+              pointer: entry.pointer,
+              baseURI: entry.baseURI
+            )
+            if let cached = context.dynamicTarget(for: key) {
+              return escaping ? cached.retainingContext() : cached
+            }
             guard let document = context.documentCache[entry.document],
               let raw = document.value(at: entry.pointer)
             else {
               break
             }
-            return try Schema(
+            let target = try Schema(
               rawSchema: raw,
               location: entry.pointer,
               context: context,
               baseURI: entry.baseURI
             )
-            .retainingContext()
+            context.cacheDynamicTarget(target, for: key)
+            return escaping ? target.retainingContext() : target
           }
         }
       }
     }
 
     return schema
+  }
+
+  private func initialTarget(for refURL: URL, escaping: Bool) throws -> Schema {
+    if let target = state.read({ $0.target }) {
+      return schema(resolving: target, escaping: escaping)
+    }
+
+    // Compile outside the lock, which must never be held while building a schema graph. Racing
+    // resolvers may each compile; the first target published wins and all callers agree on it.
+    let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
+    let isLocal = fresh.context.sharesStorage(with: context)
+    if isLocal {
+      context.cacheReferenceTarget(fresh, for: refURL)
+    }
+    let target: InitialTarget = isLocal ? .local(refURL) : .external(fresh)
+    let published = state.withLock { (state) -> InitialTarget? in
+      if let existing = state.target { return existing }
+      state.target = target
+      return nil
+    }
+    if let published {
+      return schema(resolving: published, escaping: escaping)
+    }
+    return escaping ? fresh.retainingContext() : fresh
+  }
+
+  private func schema(resolving target: InitialTarget, escaping: Bool) -> Schema {
+    switch target {
+    case .local(let key):
+      let local = context.referenceTarget(for: key)!
+      return escaping ? local.retainingContext() : local
+    case .external(let schema):
+      return schema
+    }
   }
 
   private func schema(for refURL: URL) throws -> Schema {
