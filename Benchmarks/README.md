@@ -474,7 +474,9 @@ has a committed file is still compared.
 Exact equality relies on allocation counts being deterministic on the pinned
 runner. Across 17 hosted captures between 2026-11-04 and 2026-12-23, every
 pair of consecutive runs whose changes did not touch benchmarked code (six
-pairs) produced byte-identical counts for all 168 benchmarks. Capture and
+pairs) produced byte-identical counts for all 168 benchmarks. The first
+capture adopted under this gate also matched a six-week-older capture of the
+same library code byte for byte, across a runner image update. Capture and
 enforcement both select **only `mallocCountTotal`**, because collecting
 clock/CPU metrics also allocates. If a benchmark ever proves
 non-deterministic, fix the workload rather than adding tolerance.
@@ -547,6 +549,20 @@ python3 Benchmarks/Scripts/test_schema_corpus.py
 
 ### Threshold history
 
+#### Re-enabled exact gate
+
+The first capture under the current gate, [run 51542379378](https://github.com/ajevans99/swift-json-schema/actions/runs/51542379378)
+at `c725d473d67ef5864a84ba1dbf1c18c3d8cbe3a3`, was adopted unmodified with
+`benchmark_thresholds.py adopt`. Its library sources are identical to `main`
+`6c976ca`. The refresh updated 116 thresholds, added the 8 enum thresholds,
+and left 44 unchanged. Of the updates, 25 are the regressions listed below.
+The other 91 are improvements that had been left as stale ceilings; for
+example, `construct.draft2020-12-schema` dropped from 6,501 to 1,254
+allocations. All 168 files are byte-for-byte identical to the capture from
+`main` [run 43309033059](https://github.com/ajevans99/swift-json-schema/actions/runs/43309033059)
+six weeks earlier, despite a runner image update (`20261111.370.1` to
+`20261129.29.1`).
+
 #### Unenforced period after #202
 
 [#202](https://github.com/ajevans99/swift-json-schema/pull/202) (merged
@@ -576,10 +592,8 @@ tolerance:
 These came from correctness changes (remote-schema caching, Draft 2020-12
 annotation conformance, reference ownership and keyword scope) and were never
 reviewed as allocation changes. The first refresh under the current gate,
-recorded below, accepts them as measured; it does not show that each cost is
+recorded above, accepts them as measured; it does not show that each cost is
 necessary.
-
-BOOTSTRAP_PLACEHOLDER
 
 #### Reference caching and precomputed locations
 
