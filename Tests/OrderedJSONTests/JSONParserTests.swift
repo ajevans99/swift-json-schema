@@ -57,6 +57,47 @@ struct JSONParserTests {
     #expect(value == .string("𝄞"))
   }
 
+  @Test func parsesEscapesInterleavedWithMultibyteText() throws {
+    let value = try JSONValue.parse(#"["é\n日本\u00e9😀\"", "plain é", "\\é", ""]"#)
+    #expect(value == .array(["é\n日本é😀\"", "plain é", "\\é", ""]))
+  }
+
+  @Test(
+    arguments: [
+      // Overlong three- and four-byte forms are accepted and re-encoded canonically.
+      ([0xE0, 0x80, 0x80], "\u{0}"),
+      ([0xE0, 0x81, 0xA1], "a"),
+      ([0xF0, 0x80, 0x81, 0xA1], "a"),
+      ([0xE2, 0x82, 0xAC], "€"),
+    ] as [([UInt8], String)]
+  )
+  func decodesLenientAndCanonicalMultibyteSequences(bytes: [UInt8], expected: String) throws {
+    let json = Data([0x22, 0x61] + bytes + [0x5C, 0x6E, 0x22])
+    #expect(try JSONValue.parse(json) == .string("a" + expected + "\n"))
+  }
+
+  @Test(
+    arguments: [
+      ([0x22, 0xC3, 0xA9, 0x41, 0x01, 0x22], "Unescaped control character (0x1) in string", 4),
+      ([0x22, 0xC3, 0xA9, 0xE2, 0x82], "Truncated UTF-8 sequence", 3),
+      ([0x22, 0x41, 0xC3, 0x28, 0x22], "Invalid UTF-8 continuation byte", 2),
+      ([0x22, 0x41, 0xED, 0xA0, 0x80, 0x22], "Invalid UTF-8 scalar value U+D800", 5),
+      ([0x22, 0xC3, 0xA9, 0x5C, 0x6E, 0xFF, 0x22], "Invalid UTF-8 leading byte", 5),
+      ([0x22, 0xC3, 0xA9, 0x5C, 0x6E, 0xC3, 0xA9], "Unterminated string", 7),
+    ] as [([UInt8], String, Int)]
+  )
+  func stringErrorsRetainExactOffsets(bytes: [UInt8], message: String, offset: Int) {
+    let expected = JSONParseError(
+      message: message,
+      byteOffset: offset,
+      line: 1,
+      column: offset + 1
+    )
+    #expect(throws: expected) {
+      _ = try JSONValue.parse(Data(bytes))
+    }
+  }
+
   // MARK: - Numbers
 
   @Test func preservesNumberValuesAndSpelling() throws {
