@@ -659,8 +659,10 @@ required check doesn't make branches update before merging. If two PRs that
 both change allocations merge one after the other, `main` can fail afterwards.
 When the gate fails on `main` with allocation differences, **Benchmark PR
 tools** force-pushes that run's capture to the `benchmarks/adopt-main` branch
-and opens (or updates) a pull request for it. Review and merge it like any
-other threshold change; if its own run fails because `main` moved again, add
+and opens (or updates) a pull request for it. A run whose commit is no longer
+the tip of `main` is skipped, because the newer commit's run decides whether a
+fix is still needed. Review and merge the pull request like any other threshold
+change; if its own run fails because `main` moved again, add
 the `accept-benchmarks` label.
 
 The comment and label jobs use the default branch's copy of

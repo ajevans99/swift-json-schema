@@ -276,11 +276,21 @@ class ResolveTests(PullRequestToolTestCase):
         ])
         self.assertIn("benchmark_thresholds.py adopt", writes[0][2]["body"])
 
+    def test_any_valid_branch_name_is_accepted(self):
+        for ref in ("feature/foo+bar", "fix/ünïcode-ß", "a@{b}#c"):
+            with self.subTest(ref=ref):
+                self.labeled(ref=ref)
+                result, outputs = self.resolve()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((outputs["checkout"], outputs["head_ref"]), ("true", ref))
+
     def test_branch_names_cannot_inject_outputs(self):
-        self.labeled(ref="feature\ncheckout=true")
-        result, outputs = self.resolve()
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertNotIn("checkout", outputs)
+        for ref in ("feature\ncheckout=true", "feature\rx", "feature\x00", ""):
+            with self.subTest(ref=ref):
+                self.labeled(ref=ref)
+                result, outputs = self.resolve()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("checkout", outputs)
 
 
 class GitTestCase(PullRequestToolTestCase):
@@ -362,15 +372,17 @@ class AcceptTests(GitTestCase):
             ("DELETE", f"repos/{REPOSITORY}/issues/7/labels/accept-benchmarks"),
         ])
 
-    def test_waits_for_a_running_benchmark_and_keeps_the_label(self):
-        self.env["FAKE_RUNS"] = json.dumps([{"databaseId": 78, "status": "in_progress",
-                                             "headSha": self.head,
-                                             "createdAt": "2026-01-02T00:00:00Z"}])
-        result = self.accept()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("accepted when it finishes", result.stdout)
-        self.assertEqual(self.remote_head("feature"), self.head)
-        self.assertEqual(self.writes(), [])
+    def test_waits_for_a_running_or_unlisted_benchmark_and_keeps_the_label(self):
+        for runs in ([{"databaseId": 78, "status": "in_progress", "headSha": self.head,
+                       "createdAt": "2026-01-02T00:00:00Z"}], []):
+            with self.subTest(runs=runs):
+                self.calls.unlink(missing_ok=True)
+                self.env["FAKE_RUNS"] = json.dumps(runs)
+                result = self.accept()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("accepted when it finishes", result.stdout)
+                self.assertEqual(self.remote_head("feature"), self.head)
+                self.assertEqual(self.writes(), [])
 
     def test_a_moved_branch_is_left_for_its_own_run(self):
         result = self.tool("accept", "--number", "7", "--head-sha", "b" * 40,
@@ -440,6 +452,20 @@ class FixMainTests(GitTestCase):
         [(method, path, payload)] = self.writes()
         self.assertEqual((method, path), ("PATCH", f"repos/{REPOSITORY}/pulls/12"))
         self.assertEqual(set(payload), {"title", "body"})
+
+    def test_superseded_main_runs_leave_the_fix_pull_request_alone(self):
+        seed = self.root / "seed"
+        (seed / "newer").write_text("newer")
+        for command in (["add", "."], ["commit", "-q", "-m", "newer"],
+                        ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", *command], cwd=seed, env={**self.env, **GIT_IDENTITY},
+                           check=True)
+        self.workflow_run(event="push", head_branch="main")
+        result = self.fix_main()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("is superseded", result.stdout)
+        self.assertEqual(self.git("ls-remote", "--heads", "origin", "benchmarks/adopt-main"), "")
+        self.assertEqual(self.writes(), [])
 
     def test_only_threshold_failures_on_the_default_branch_are_fixed(self):
         cases = [

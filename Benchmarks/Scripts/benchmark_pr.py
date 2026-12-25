@@ -32,7 +32,8 @@ FIX_BRANCH = "benchmarks/adopt-main"
 ADOPT = "python3 Benchmarks/Scripts/benchmark_thresholds.py adopt"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,250}")
+# Any branch name Git accepts, but no control characters that could split step outputs.
+BRANCH = re.compile(r"[^\x00-\x1f\x7f]+")
 MAX_ROWS = 10_000
 PULL_JQ = (
     "[.[] | {number, head_sha: .head.sha, head_ref: .head.ref, "
@@ -440,6 +441,12 @@ def command_fix_main(arguments):
         description,
         f"Proposed automatically after the gate failed on {default_branch}.",
     ))
+    tip = git("ls-remote", "origin", f"refs/heads/{default_branch}").split("\t", 1)[0]
+    if tip != head_sha:
+        # A newer push has its own run, which decides whether a fix is still needed.
+        write_summary(f"`{default_branch}` moved from {head_sha} to {tip or 'nothing'}; "
+                      f"run {run_id} is superseded.")
+        return 0
     git("push", "--force", "origin", f"HEAD:refs/heads/{FIX_BRANCH}")
     benchmarks, rows = report
     title = f"Adopt {default_branch}'s allocation thresholds from run {run_id}"

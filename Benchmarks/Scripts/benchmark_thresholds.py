@@ -330,8 +330,9 @@ def select_run(root, head):
     ))
     runs = [entry for entry in runs if entry.get("headSha") == head]
     if not runs:
-        raise AdoptionError(
-            f"No {WORKFLOW_FILE} run found for HEAD {head}. Push the commit and wait for "
+        # GitHub can take a moment to list the run for a commit that was just pushed.
+        raise RunPending(
+            f"No {WORKFLOW_FILE} run found for HEAD {head} yet. Push the commit and wait for "
             "its Benchmarks run, or pass --run."
         )
     latest = max(runs, key=lambda entry: entry.get("createdAt", ""))
