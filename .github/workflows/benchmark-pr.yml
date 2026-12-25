@@ -1,0 +1,153 @@
+name: Benchmark PR tools
+
+# Runs the default branch's copy of Benchmarks/Scripts/benchmark_pr.py. Jobs read
+# Benchmarks artifacts as data and never build or run pull request code.
+on:
+  workflow_run:
+    workflows: [Benchmarks]
+    types: [completed]
+  pull_request_target:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  comment:
+    name: Report allocation changes
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: benchmark-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Check out trusted scripts
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        path: trusted
+        sparse-checkout: Benchmarks/Scripts
+        persist-credentials: false
+    - name: Download allocation capture
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ github.event.workflow_run.id }}
+      run: |
+        gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name benchmark-thresholds \
+          --dir "$RUNNER_TEMP/capture" || echo "Run $RUN_ID has no benchmark-thresholds artifact."
+    - name: Update pull request comment
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 trusted/Benchmarks/Scripts/benchmark_pr.py comment \
+          --event "$GITHUB_EVENT_PATH" \
+          --capture "$RUNNER_TEMP/capture"
+
+  accept:
+    name: Accept allocation thresholds
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+       github.event.label.name == 'accept-benchmarks') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion != 'cancelled')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: benchmark-accept-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Check out trusted scripts
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        path: trusted
+        sparse-checkout: Benchmarks/Scripts
+        persist-credentials: false
+    - name: Find labeled pull request
+      id: pr
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 trusted/Benchmarks/Scripts/benchmark_pr.py resolve \
+          --event "$GITHUB_EVENT_PATH" | tee -a "$GITHUB_OUTPUT"
+    - name: Check out pull request branch
+      if: ${{ steps.pr.outputs.checkout == 'true' }}
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ steps.pr.outputs.head_ref }}
+        path: pr
+        # Pushes with the PAT start the pull request's checks again; GITHUB_TOKEN pushes don't.
+        token: ${{ secrets.PAT }}
+    - name: Commit the run's thresholds
+      if: ${{ steps.pr.outputs.checkout == 'true' }}
+      working-directory: pr
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NUMBER: ${{ steps.pr.outputs.number }}
+        HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+        RUN_ID: ${{ steps.pr.outputs.run_id }}
+      run: |
+        python3 ../trusted/Benchmarks/Scripts/benchmark_pr.py accept \
+          --number "$NUMBER" --head-sha "$HEAD_SHA" --head-ref "$HEAD_REF" \
+          ${RUN_ID:+--run "$RUN_ID"}
+
+  fix-main:
+    name: Propose default branch thresholds
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    concurrency:
+      group: benchmark-fix-main
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Check out trusted scripts
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        path: trusted
+        sparse-checkout: Benchmarks/Scripts
+        persist-credentials: false
+    - name: Download allocation capture
+      env:
+        GH_TOKEN: ${{ secrets.PAT }}
+        RUN_ID: ${{ github.event.workflow_run.id }}
+      run: |
+        gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name benchmark-thresholds \
+          --dir "$RUNNER_TEMP/capture" || echo "Run $RUN_ID has no benchmark-thresholds artifact."
+    - name: Check out the failing commit
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.workflow_run.head_sha }}
+        path: main
+        # The PAT lets the proposed pull request run its own checks.
+        token: ${{ secrets.PAT }}
+    - name: Propose the run's thresholds
+      working-directory: main
+      env:
+        GH_TOKEN: ${{ secrets.PAT }}
+      run: |
+        python3 ../trusted/Benchmarks/Scripts/benchmark_pr.py fix-main \
+          --event "$GITHUB_EVENT_PATH" \
+          --capture "$RUNNER_TEMP/capture"
