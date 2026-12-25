@@ -19,8 +19,9 @@ case object(OrderedDictionary<String, JSONValue>)
 case object(OrderedDictionary<JSONKey, JSONValue>)
 ```
 
-The `.object` accessor, core evaluated-name annotations, property-collection parse
-signatures, and typed additional-/pattern-property result keys change accordingly. Existing
+The `.object` accessor, core evaluated-name annotations, and property-collection parse
+signatures change accordingly. Typed additional- and pattern-property results keep
+`String` keys. Existing
 enum case matching remains `.object(let members)`; there is no alternate hidden case.
 String literals and String subscript conveniences wrap names without normalization.
 Use `key.rawValue` when a String is needed, and `JSONKey(name)` when constructing
@@ -62,8 +63,7 @@ generic collections.
 ## Coordinated consumer changes
 
 Custom property collections must migrate String-keyed parse inputs to scalar-keyed
-inputs. Typed additional-property outputs use scalar keys; explicitly export only
-when the destination truly requires a String dictionary. Numeric pointer tokens and
+inputs. Numeric pointer tokens and
 array-index syntax retain their existing rules, while object-token equality becomes
 scalar-exact. Macro source names do not need normalization or rewritten spellings.
 
@@ -71,20 +71,21 @@ scalar-exact. Macro source names do not need normalization or rewritten spelling
 // Custom JSONPropertyComponent conformances:
 func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Output, ParseIssue>
 
-// Explicit strict projection to an application model's String dictionary:
+// Typed additional properties are unchanged and still produce String keys:
 let names = JSONObject()
   .additionalProperties { JSONString() }
-  .map { $0.1.matches }       // [JSONKey: String]
-  .stringKeyedDictionary()   // [String: String], or a parse issue on collision
+  .map { $0.1.matches }       // [String: String]
 ```
 
 `PropertyCollection.validate` likewise accepts `[JSONKey: JSONValue]`.
 `AdditionalPropertiesParseResult.matches` and `PatternPropertiesParseResult.matches`
-use `JSONKey` keys; the latter's `MatchingKey` alias changes too.
+keep `String` keys. If two names in the input differ only in Unicode spelling, a
+`String` dictionary can't hold both, so parsing fails with
+`ParseIssue.keyConversionFailed` and the original `JSONKeyConversionError`
+instead of silently dropping one. Validation still treats the names as distinct.
 `JSONObjectValue.properties` and its ordered-map initializer use scalar keys.
-The new typed adapter reports `ParseIssue.keyConversionFailed` with the original
-`JSONKeyConversionError`. Macros emitting `[String: Value]` outputs now generate this
-strict adapter; they do not silently select one canonical spelling.
+Macros emitting `[String: Value]` outputs get the same strict behavior with no
+extra code.
 
 The `.object` accessor returns `JSONValue.Object`, an alias for
 `OrderedDictionary<JSONKey, JSONValue>`. `SchemaValue.object` uses the same representation.

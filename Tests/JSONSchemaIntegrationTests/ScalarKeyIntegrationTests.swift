@@ -48,27 +48,35 @@ struct ScalarKeyIntegrationTests {
     #expect(ScalarMacroNames.schema.definition().validate(input).isValid)
   }
 
-  @Test func additionalAndPatternOutputsRemainScalarKeyed() throws {
+  @Test func additionalAndPatternOutputsRejectCanonicalCollisions() throws {
     let input = try JSONValue.parse(#"{"\u00e9":1,"e\u0301":2}"#)
     let additional = JSONObject()
       .additionalProperties { JSONInteger() }
       .map { $0.1.matches }
-    let output = try #require(additional.parse(input).value)
-    #expect(output.count == 2)
-    #expect(output["\u{e9}"] == 1)
-    #expect(output["e\u{301}"] == 2)
-    let patterns = JSONObject()
-      .patternProperties { JSONProperty(key: ".*") { JSONInteger() }.required() }
-    let matches = try #require(patterns.parse(input).value?.1.matches)
-    #expect(matches.count == 2)
-    #expect(matches["\u{e9}"]?.value == 1)
-    #expect(matches["e\u{301}"]?.value == 2)
-    let exported = additional.stringKeyedDictionary().parse(input)
-    guard case .keyConversionFailed(.canonicalCollision) = exported.errors?.first else {
-      Issue.record("Strict typed export must report a canonical key collision")
+    let additionalIssue = additional.parse(input).errors?.first
+    guard case .keyConversionFailed(.canonicalCollision(let first, let second)) = additionalIssue
+    else {
+      Issue.record("additionalProperties must report a canonical key collision")
       return
     }
-    #expect(additional.stringKeyedDictionary().parse(["ordinary": 1]).value == ["ordinary": 1])
+    #expect(first == "\u{e9}")
+    #expect(second == "e\u{301}")
+    #expect(additional.parse(["ordinary": 1, "other": 2]).value == ["ordinary": 1, "other": 2])
+
+    let patterns = JSONObject()
+      .patternProperties { JSONProperty(key: ".*") { JSONInteger() }.required() }
+    let patternIssue = patterns.parse(input).errors?.first
+    guard case .keyConversionFailed(.canonicalCollision(let first, let second)) = patternIssue
+    else {
+      Issue.record("patternProperties must report a canonical key collision")
+      return
+    }
+    #expect(first == "\u{e9}")
+    #expect(second == "e\u{301}")
+    #expect(patterns.parse(["ordinary": 1]).value?.1.matches["ordinary"]?.value == 1)
+
+    let validator = JSONObject().additionalProperties { JSONInteger() }.definition()
+    #expect(validator.validate(input).isValid)
   }
 
   @Test func compiledStringDictionaryMacroRejectsCollisions() throws {

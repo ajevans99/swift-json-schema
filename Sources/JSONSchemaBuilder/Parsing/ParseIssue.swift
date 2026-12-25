@@ -35,7 +35,7 @@ extension ParseIssue: CustomStringConvertible {
     case .invalidRegularExpression(let pattern, let reason):
       "Invalid regular expression `\(pattern)`: \(reason)"
     case .keyConversionFailed(let error):
-      "Cannot export scalar-exact object names as Swift String keys: \(error)"
+      "Two object keys differ only in Unicode spelling, so a String-keyed result can't hold both: \(error)"
     }
   }
 }

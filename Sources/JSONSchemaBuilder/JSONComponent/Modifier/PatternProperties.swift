@@ -1,8 +1,12 @@
 import JSONSchema
 
 /// The result of validating `patternProperties` against an input object.
+///
+/// Keys are Swift Strings. If two matched names differ only in Unicode spelling (for example a
+/// precomposed and a decomposed "é"), they can't both be stored, so parsing fails with
+/// ``ParseIssue/keyConversionFailed(_:)`` instead of silently dropping one.
 public struct PatternPropertiesParseResult<PatternOut> {
-  public typealias MatchingKey = JSONKey
+  public typealias MatchingKey = String
 
   public struct Match {
     /// The instance value for the match.
@@ -81,7 +85,17 @@ extension JSONComponents {
 
       switch baseResult {
       case .valid(let baseOut):
-        return .valid((baseOut, .init(matches: matches)))
+        var stringKeyed = [String: PatternPropertiesParseResult<PatternProps.Output>.Match]()
+        stringKeyed.reserveCapacity(matches.count)
+        for key in dict.keys where !matches.isEmpty {
+          guard let match = matches[key] else { continue }
+          if stringKeyed.updateValue(match, forKey: key.rawValue) != nil,
+            let first = dict.keys.first(where: { $0.rawValue == key.rawValue })
+          {
+            return .error(.keyConversionFailed(.canonicalCollision(first: first, second: key)))
+          }
+        }
+        return .valid((baseOut, .init(matches: stringKeyed)))
       case .invalid(let errs):
         return .invalid(errs)
       }

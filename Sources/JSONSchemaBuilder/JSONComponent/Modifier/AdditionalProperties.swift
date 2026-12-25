@@ -2,8 +2,12 @@ import JSONSchema
 
 /// The result of validating additionalProperties against an input object.
 /// Stores all extra key-value pairs that were not handled by the base schema.
+///
+/// Keys are Swift Strings. If two extra names differ only in Unicode spelling (for example a
+/// precomposed and a decomposed "é"), they can't both be stored, so parsing fails with
+/// ``ParseIssue/keyConversionFailed(_:)`` instead of silently dropping one.
 public struct AdditionalPropertiesParseResult<AdditionalOut> {
-  public let matches: [JSONKey: AdditionalOut]
+  public let matches: [String: AdditionalOut]
 }
 
 extension JSONComponents {
@@ -60,9 +64,10 @@ extension JSONComponents {
         }
       }
 
-      var additionalProperties: [JSONKey: AdditionalProps.Output] = [:]
+      var additionalProperties: [String: AdditionalProps.Output] = [:]
       var additionalErrors: [ParseIssue] = []
       var hasAdditionalFailure = false
+      var collision: JSONKeyConversionError?
       for (key, value) in dictionary
       where declaredProperties[key] == nil
         && !patterns.contains(where: { key.rawValue.firstMatch(of: $0) != nil })
@@ -73,7 +78,13 @@ extension JSONComponents {
           schemaTokens: [Keywords.AdditionalProperties.name],
           instanceTokens: [key.rawValue]
         ) {
-        case .valid(let output): additionalProperties[key] = output
+        case .valid(let output):
+          if additionalProperties.updateValue(output, forKey: key.rawValue) != nil,
+            collision == nil,
+            let first = dictionary.keys.first(where: { $0.rawValue == key.rawValue })
+          {
+            collision = .canonicalCollision(first: first, second: key)
+          }
         case .invalid(let errors):
           hasAdditionalFailure = true
           additionalErrors.append(contentsOf: errors)
@@ -83,6 +94,7 @@ extension JSONComponents {
       switch baseValidation {
       case .valid(let baseOutput):
         if hasAdditionalFailure { return .invalid(additionalErrors) }
+        if let collision { return .error(.keyConversionFailed(collision)) }
         return .valid((baseOutput, .init(matches: additionalProperties)))
       case .invalid(let errors): return .invalid(errors + additionalErrors)
       }
