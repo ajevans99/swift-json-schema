@@ -152,26 +152,48 @@ enum SchemaDocumentScope {
   @TaskLocal static var current: SchemaDocumentContext?
 }
 
+/// Holds a registered component. `JSONSchemaComponent` is not `Sendable`, but a registered
+/// component is only stored and handed back, never mutated, and parsing only reads it after the
+/// document is frozen, so sharing it between threads is as safe as sharing the document itself.
+private struct SharedComponent: @unchecked Sendable {
+  let component: any JSONSchemaComponent
+
+  init(_ component: any JSONSchemaComponent) {
+    self.component = component
+  }
+}
+
 // Mutation is lock-protected and confined to construction; parsing only reads frozen entries.
-final class SchemaDocumentContext: @unchecked Sendable {
-  private struct Entry {
+// Nothing runs under the lock except state updates: the lock is not recursive, so component
+// builders, which re-enter `register`, always run outside it.
+final class SchemaDocumentContext: Sendable {
+  private struct Entry: Sendable {
     let name: String
     let reference: String
-    let component: any JSONSchemaComponent
+    let shared: SharedComponent
     var extracted: Bool
     var uses: Int
+
+    var component: any JSONSchemaComponent { shared.component }
   }
 
-  private let lock = NSRecursiveLock()
+  private struct State: Sendable {
+    var entries: [ObjectIdentifier: Entry] = [:]
+    var recursiveComponents: [ObjectIdentifier: SharedComponent] = [:]
+    var building: Set<ObjectIdentifier> = []
+    var error: SchemaDocumentError?
+    var frozen = false
+    var finalizedSchema: JSONValue?
+    var extractedIDs: Set<ObjectIdentifier> = []
+    var inlinedDefinitions: [String: JSONValue] = [:]
+
+    mutating func record(_ error: SchemaDocumentError) {
+      if !frozen, self.error == nil { self.error = error }
+    }
+  }
+
+  private let state = LockIsolated(State())
   private let rootID: ObjectIdentifier?
-  private var entries: [ObjectIdentifier: Entry] = [:]
-  private var recursiveComponents: [ObjectIdentifier: any JSONSchemaComponent] = [:]
-  private var building: Set<ObjectIdentifier> = []
-  private var error: SchemaDocumentError?
-  private var frozen = false
-  private var finalizedSchema: JSONValue?
-  private var extractedIDs: Set<ObjectIdentifier> = []
-  private var inlinedDefinitions: [String: JSONValue] = [:]
   private let policy: SchemaDocumentReferences
 
   init(rootType: (any Schemable.Type)?, policy: SchemaDocumentReferences) {
@@ -180,42 +202,38 @@ final class SchemaDocumentContext: @unchecked Sendable {
   }
 
   func isExtracted(_ id: ObjectIdentifier) -> Bool {
-    lock.withLock { extractedIDs.contains(id) }
+    state.read { $0.extractedIDs.contains(id) }
   }
 
   func record(_ error: SchemaDocumentError) {
-    lock.withLock {
-      if !frozen, self.error == nil { self.error = error }
-    }
+    state.withLock { $0.record(error) }
   }
 
   func component(for id: ObjectIdentifier) -> (any JSONSchemaComponent)? {
-    lock.withLock { entries[id]?.component }
+    state.read { $0.entries[id]?.shared }?.component
   }
 
   func resolvedSchema(_ value: JSONValue) throws(SchemaDocumentError) -> JSONValue {
-    lock.lock()
-    defer { lock.unlock() }
-    return inlinedDefinitions.isEmpty
-      ? value : try Self.inline(value, definitions: inlinedDefinitions)
+    let definitions = state.read { $0.inlinedDefinitions }
+    return definitions.isEmpty ? value : try Self.inline(value, definitions: definitions)
   }
 
   func retainRecursive<Component: JSONSchemaComponent>(_ component: Component) {
-    lock.withLock {
-      guard !frozen,
-        #available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *),
-        let type = Component.Output.self as? any Schemable.Type,
-        component.schemaValue["$dynamicAnchor"]?.string == type.defaultAnchor
-      else { return }
-      let id = ObjectIdentifier(Component.Output.self)
-      if recursiveComponents[id] == nil {
-        recursiveComponents[id] = component
+    guard #available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *),
+      let type = Component.Output.self as? any Schemable.Type,
+      component.schemaValue["$dynamicAnchor"]?.string == type.defaultAnchor
+    else { return }
+    let id = ObjectIdentifier(Component.Output.self)
+    let shared = SharedComponent(component)
+    state.withLock { state in
+      if !state.frozen, state.recursiveComponents[id] == nil {
+        state.recursiveComponents[id] = shared
       }
     }
   }
 
   func recursiveComponent(for id: ObjectIdentifier) -> (any JSONSchemaComponent)? {
-    lock.withLock { recursiveComponents[id] ?? entries[id]?.component }
+    state.read { $0.recursiveComponents[id] ?? $0.entries[id]?.shared }?.component
   }
 
   func matchesReference(
@@ -223,26 +241,27 @@ final class SchemaDocumentContext: @unchecked Sendable {
     referenceSchema: SchemaValue,
     rootSchema: JSONValue
   ) -> Bool {
-    lock.withLock {
-      guard frozen, var sourceObject = source.object,
-        var expected = referenceSchema.object,
-        let reference = expected["$ref"]?.string,
-        entries.values.contains(where: { $0.reference == reference })
-      else { return false }
-      // Only document-approved annotations may differ after type erasure. Constraints,
-      // reference targets, and all other structural keywords must still match exactly.
-      for key in [
-        "title", "description", "default", "examples", "deprecated", "readOnly", "writeOnly",
-        "$comment",
-      ] {
-        sourceObject[key] = nil
-        expected[key] = nil
-      }
-      if source == finalizedSchema, source == rootSchema {
-        sourceObject["$defs"] = nil
-      }
-      return SchemaValue.object(sourceObject) == SchemaValue.object(expected)
+    guard var sourceObject = source.object,
+      var expected = referenceSchema.object,
+      let reference = expected["$ref"]?.string
+    else { return false }
+    let (isReferenceable, finalizedSchema) = state.read { state in
+      (
+        state.frozen && state.entries.values.contains(where: { $0.reference == reference }),
+        state.finalizedSchema
+      )
     }
+    guard isReferenceable else { return false }
+    // Only document-approved annotations may differ after type erasure. Constraints,
+    // reference targets, and all other structural keywords must still match exactly.
+    for key in Self.referenceAnnotations {
+      sourceObject[key] = nil
+      expected[key] = nil
+    }
+    if source == finalizedSchema, source == rootSchema {
+      sourceObject["$defs"] = nil
+    }
+    return SchemaValue.object(sourceObject) == SchemaValue.object(expected)
   }
 
   func register<T, Component: JSONSchemaComponent>(
@@ -250,69 +269,74 @@ final class SchemaDocumentContext: @unchecked Sendable {
     inline: Bool,
     schema: () -> Component
   ) -> (schema: SchemaValue, isReference: Bool) {
-    lock.withLock {
-      let id = ObjectIdentifier(type)
-      let name: String
-      let behavior: SchemaDocumentBehavior
-      if #available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *),
-        let schemable = type as? any Schemable.Type
-      {
-        name = schemable.schemaDefinitionName
-        behavior = schemable.schemaDocumentBehavior
-      } else {
-        name = SchemaAnchorName.documentName(for: type)
-        behavior = .reusable
-      }
-      let extract = !inline && behavior != .inline && id != rootID
-      let fragment = String(SchemaReferenceURI.definition(named: name).rawValue.dropFirst())
-      guard
-        let escaped = fragment.addingPercentEncoding(
-          withAllowedCharacters: CharacterSet.urlFragmentAllowed.subtracting(
-            CharacterSet(charactersIn: "%")
-          )
+    let id = ObjectIdentifier(type)
+    let name: String
+    let behavior: SchemaDocumentBehavior
+    if #available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *),
+      let schemable = type as? any Schemable.Type
+    {
+      name = schemable.schemaDefinitionName
+      behavior = schemable.schemaDocumentBehavior
+    } else {
+      name = SchemaAnchorName.documentName(for: type)
+      behavior = .reusable
+    }
+    let extract = !inline && behavior != .inline && id != rootID
+    let fragment = String(SchemaReferenceURI.definition(named: name).rawValue.dropFirst())
+    guard
+      let escaped = fragment.addingPercentEncoding(
+        withAllowedCharacters: CharacterSet.urlFragmentAllowed.subtracting(
+          CharacterSet(charactersIn: "%")
         )
-      else {
-        record(.invalidDefinitionName(name))
-        return (.boolean(false), false)
-      }
-      let uri = id == rootID ? "#" : "#\(escaped)"
-      let reference = SchemaValue.object([
-        "$ref": .string(uri)
-      ])
+      )
+    else {
+      record(.invalidDefinitionName(name))
+      return (.boolean(false), false)
+    }
+    let uri = id == rootID ? "#" : "#\(escaped)"
+    let reference = SchemaValue.object([
+      "$ref": .string(uri)
+    ])
 
-      if var entry = entries[id] {
+    let existing: (schema: SchemaValue, isReference: Bool)? = state.withLock { state in
+      if var entry = state.entries[id] {
         guard entry.component is Component else {
-          record(.conflictingDefinition(name))
+          state.record(.conflictingDefinition(name))
           return (reference, true)
         }
-        if extract && !frozen {
+        if extract && !state.frozen {
           entry.extracted = true
           entry.uses += 1
-          entries[id] = entry
+          state.entries[id] = entry
         }
         return extract ? (reference, true) : (entry.component.schemaValue, false)
       }
-      guard !frozen, !building.contains(id) else {
-        record(.recursiveConstruction(name))
+      guard !state.frozen, !state.building.contains(id) else {
+        state.record(.recursiveConstruction(name))
         return (reference, true)
       }
-      building.insert(id)
-      let component = schema()
-      building.remove(id)
-      entries[id] = Entry(
+      state.building.insert(id)
+      return nil
+    }
+    if let existing { return existing }
+
+    // Building a component registers its own children, so it must not run under the lock.
+    let component = schema()
+    state.withLock { state in
+      state.building.remove(id)
+      state.entries[id] = Entry(
         name: name,
         reference: uri,
-        component: component,
+        shared: SharedComponent(component),
         extracted: extract,
         uses: extract ? 1 : 0
       )
-      return extract ? (reference, true) : (component.schemaValue, false)
     }
+    return extract ? (reference, true) : (component.schemaValue, false)
   }
 
   func finish(_ root: SchemaValue) throws(SchemaDocumentError) -> SchemaValue {
-    lock.lock()
-    defer { lock.unlock() }
+    let (error, entries) = state.read { ($0.error, $0.entries) }
     if let error { throw error }
     let candidates = entries.filter { $0.value.extracted }
     if !candidates.isEmpty, let definitions = root["$defs"], definitions.object == nil {
@@ -378,11 +402,10 @@ final class SchemaDocumentContext: @unchecked Sendable {
       }
       result["$defs"] = definitions.value
     }
-    extractedIDs = Set(extractedEntries.keys)
     let references = extractedReferences
     var anchors: Set<String> = []
     var dynamicReferences: Set<String> = []
-    try inspect(
+    try Self.inspect(
       result.value,
       references: references,
       anchors: &anchors,
@@ -392,14 +415,19 @@ final class SchemaDocumentContext: @unchecked Sendable {
     for anchor in dynamicReferences.sorted() where !anchors.contains(anchor) {
       throw .missingDynamicAnchor(anchor)
     }
-    inlinedDefinitions = inlined
-    frozen = true
-    finalizedSchema = result.value
+    let extractedIDs = Set(extractedEntries.keys)
+    let finalizedSchema = result.value
+    state.withLock { state in
+      state.extractedIDs = extractedIDs
+      state.inlinedDefinitions = inlined
+      state.frozen = true
+      state.finalizedSchema = finalizedSchema
+    }
     return result
   }
 
   func isInlined(_ uri: String) -> Bool {
-    lock.withLock { inlinedDefinitions[uri] != nil }
+    state.read { $0.inlinedDefinitions[uri] != nil }
   }
 
   private static func reaches(_ target: String, in definitions: [String: JSONValue]) -> Bool {
@@ -500,7 +528,7 @@ final class SchemaDocumentContext: @unchecked Sendable {
     return object
   }
 
-  private func inspect(
+  private static func inspect(
     _ value: JSONValue,
     references: Set<String>,
     anchors: inout Set<String>,

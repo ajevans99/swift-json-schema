@@ -1,14 +1,40 @@
 import Foundation
 import OrderedCollections
 
-package struct AnnotationContainer {
-  struct AnnotationKey: Hashable {
+package struct AnnotationContainer: Sendable {
+  /// Keys are hashed once, when created. Annotations are re-inserted into every
+  /// ancestor container, and hashing a URL and a pointer each time dominated validation.
+  /// They are immutable reference types because copying a key into each ancestor's tables
+  /// would otherwise retain every field.
+  final class AnnotationKey: Hashable, Sendable {
     let keywordType: ObjectIdentifier
     let keyword: KeywordIdentifier
     let instanceLocation: JSONPointer
+    private let cachedHash: Int
+
+    init(keywordType: ObjectIdentifier, keyword: KeywordIdentifier, instanceLocation: JSONPointer) {
+      self.keywordType = keywordType
+      self.keyword = keyword
+      self.instanceLocation = instanceLocation
+      var hasher = Hasher()
+      hasher.combine(keywordType)
+      hasher.combine(keyword)
+      hasher.combine(instanceLocation)
+      cachedHash = hasher.finalize()
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(cachedHash)
+    }
+
+    static func == (lhs: AnnotationKey, rhs: AnnotationKey) -> Bool {
+      lhs === rhs
+        || lhs.cachedHash == rhs.cachedHash && lhs.keywordType == rhs.keywordType
+          && lhs.keyword == rhs.keyword && lhs.instanceLocation == rhs.instanceLocation
+    }
   }
 
-  private struct SourceKey: Hashable {
+  private final class SourceKey: Hashable, Sendable {
     enum Location: Hashable {
       case absolute(URL)
       case relative(JSONPointer)
@@ -16,12 +42,35 @@ package struct AnnotationContainer {
 
     let annotation: AnnotationKey
     let location: Location
+    private let cachedHash: Int
+
+    init(annotation: AnnotationKey, location: Location) {
+      self.annotation = annotation
+      self.location = location
+      var hasher = Hasher()
+      hasher.combine(annotation)
+      hasher.combine(location)
+      cachedHash = hasher.finalize()
+    }
+
+    func hash(into hasher: inout Hasher) {
+      hasher.combine(cachedHash)
+    }
+
+    static func == (lhs: SourceKey, rhs: SourceKey) -> Bool {
+      lhs === rhs
+        || lhs.cachedHash == rhs.cachedHash && lhs.annotation == rhs.annotation
+          && lhs.location == rhs.location
+    }
   }
 
-  // OrderedDictionary so `allAnnotations()` returns annotations in the
-  // order they were inserted — the validation traversal order — rather
-  // than randomized Dictionary iteration order. Required for #149.
-  private var storage: OrderedDictionary<SourceKey, AnyAnnotation> = [:]
+  // Source records in the order they were first inserted — the validation traversal
+  // order, rather than randomized Dictionary iteration order. Required for #149.
+  // They are parallel arrays so `allAnnotations()` can hand out the record array without
+  // copying it, and so merging can reuse each record's precomputed key.
+  private var sources: [SourceKey] = []
+  private var records: [AnyAnnotation] = []
+  private var positions: [SourceKey: Int] = [:]
   private var aggregates: [AnnotationKey: AnyAnnotation] = [:]
 
   package init() {}
@@ -72,19 +121,47 @@ package struct AnnotationContainer {
   }
 
   private mutating func insert(_ annotation: AnyAnnotation, for key: AnnotationKey) {
-    let source = SourceKey(
-      annotation: key,
-      location: annotation.absoluteSchemaLocation.map(SourceKey.Location.absolute)
-        ?? .relative(annotation.schemaLocation)
+    insert(
+      annotation,
+      source: SourceKey(
+        annotation: key,
+        location: annotation.absoluteSchemaLocation.map(SourceKey.Location.absolute)
+          ?? .relative(annotation.schemaLocation)
+      )
     )
-    if let existing = storage[source] {
+  }
+
+  private mutating func insert(_ annotation: AnyAnnotation, source: SourceKey) {
+    if let position = positions[source] {
+      let existing = records[position]
       if existing.jsonValue != annotation.jsonValue {
-        storage[source] = existing.merged(with: annotation)
+        if let merged = existing.merged(with: annotation) {
+          records[position] = merged
+        } else {
+          removeRecord(at: position)
+        }
       }
     } else {
-      storage[source] = annotation
+      positions[source] = records.count
+      sources.append(source)
+      records.append(annotation)
     }
-    aggregates[key] = aggregates[key]?.merged(with: annotation) ?? annotation
+
+    let key = source.annotation
+    if let index = aggregates.index(forKey: key) {
+      aggregates.values[index] = aggregates.values[index].merged(with: annotation) ?? annotation
+    } else {
+      aggregates[key] = annotation
+    }
+  }
+
+  private mutating func removeRecord(at position: Int) {
+    sources.remove(at: position)
+    records.remove(at: position)
+    positions.removeAll(keepingCapacity: true)
+    for (position, source) in sources.enumerated() {
+      positions[source] = position
+    }
   }
 
   private struct UnknownAnnotation: AnyAnnotation {
@@ -112,17 +189,51 @@ package struct AnnotationContainer {
   }
 
   func allAnnotations() -> [AnyAnnotation] {
-    Array(storage.values)
+    records
+  }
+
+  func annotation<K: AnnotationProducingKeyword>(
+    for keyword: K.Type,
+    at instanceLocation: JSONPointer,
+    adjacentTo context: KeywordContext
+  ) -> Annotation<K>? {
+    let source = SourceKey(
+      annotation: AnnotationKey(
+        keywordType: ObjectIdentifier(keyword),
+        keyword: keyword.name,
+        instanceLocation: instanceLocation
+      ),
+      location: context.absoluteSiblingKeywordLocation(named: keyword.name)
+        .map(SourceKey.Location.absolute)
+        ?? .relative(context.siblingLocation(named: keyword.name))
+    )
+    return positions[source].flatMap { records[$0] as? Annotation<K> }
   }
 
   mutating func merge(_ other: AnnotationContainer) {
-    if storage.isEmpty {
-      storage = other.storage
+    if records.isEmpty {
+      sources = other.sources
+      records = other.records
+      positions = other.positions
       aggregates = other.aggregates
       return
     }
-    for (key, otherAnnotation) in other.storage {
-      insert(otherAnnotation, for: key.annotation)
+    reserveCapacity(adding: other.records.count)
+    for (source, record) in zip(other.sources, other.records) {
+      insert(record, source: source)
+    }
+  }
+
+  /// Grows geometrically, because `reserveCapacity` alone would reallocate on every merge.
+  private mutating func reserveCapacity(adding count: Int) {
+    let needed = records.count + count
+    if records.capacity < needed {
+      let capacity = max(needed, records.capacity * 2)
+      records.reserveCapacity(capacity)
+      sources.reserveCapacity(capacity)
+    }
+    if positions.capacity < needed {
+      positions.reserveCapacity(max(needed, positions.capacity * 2))
     }
   }
 }

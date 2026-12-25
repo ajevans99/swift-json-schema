@@ -367,6 +367,27 @@ struct AnnotationContainerTests {
     )
   }
 
+  @Test func manyUnknownKeywordsKeepTheirOwnLocationsAndValidateInLinearTime() throws {
+    func warmValidationTime(keywords count: Int) throws -> Duration {
+      let fields = (0 ..< count).map { #""x-ext-\#($0)": \#($0)"# }.joined(separator: ",")
+      let schema = try Schema(instance: #"{"type":"object",\#(fields)}"#)
+      let result = schema.validate(["a": 1])
+      let annotations = try #require(result.annotations)
+      #expect(annotations.count == count)
+      #expect(
+        annotations.map(\.absoluteSchemaLocation?.fragment)
+          == (0 ..< count).map { "/x-ext-\($0)" }.sorted()
+      )
+      let clock = ContinuousClock()
+      return (0 ..< 3).map { _ in clock.measure { _ = schema.validate(["a": 1]) } }.min()!
+    }
+
+    let small = try warmValidationTime(keywords: 1000)
+    let large = try warmValidationTime(keywords: 8000)
+    // 8x the keywords costs about 8x as long when linear and about 64x when quadratic.
+    #expect(large < small * 24)
+  }
+
   @Test func mergedAnnotationRetainsAvailableAbsoluteLocation() throws {
     let relative = Annotation<Keywords.Properties>(
       keyword: "properties",
