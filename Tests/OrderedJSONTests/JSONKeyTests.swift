@@ -21,6 +21,11 @@ struct JSONKeyTests {
       #expect(native == bridged)
       #expect(native.hashValue == bridged.hashValue)
     }
+    let long = String(repeating: "property", count: 4)
+    let copied = String(decoding: Array((long + "a").utf8), as: UTF8.self)
+    #expect(JSONKey(long + "a") == JSONKey(copied))
+    #expect(JSONKey(long + "a") != JSONKey(long + "b"))
+    #expect(JSONKey("abc") != JSONKey("abd"))
   }
 
   @Test func strictExportsAndExactDuplicatePosition() throws {
