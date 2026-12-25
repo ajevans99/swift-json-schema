@@ -638,6 +638,23 @@ python3 Benchmarks/Scripts/test_schema_corpus.py
 
 ### Threshold history
 
+#### Parser, serialization and validation performance (#238)
+
+[#238](https://github.com/ajevans99/swift-json-schema/pull/238) merged right
+after the exact gate, using a passing result from the old one-sided gate, so
+`main` failed at `e39e5d4`. The fix adopted
+[run 51547702568](https://github.com/ajevans99/swift-json-schema/actions/runs/51547702568)
+from that `main` push unmodified: 128 thresholds updated, 40 unchanged. Its 168
+counts are byte-identical to #238's last pre-merge capture
+([run 51462084623](https://github.com/ajevans99/swift-json-schema/actions/runs/51462084623)).
+
+- 104 JSONSchema thresholds dropped, to a median 0.247× of the previous count.
+- 21 OrderedJSON thresholds dropped, to a median 0.556×.
+- 3 OrderedJSON thresholds rose and are accepted:
+  - `parse.deep-array.OrderedJSON`: 57 → 58.
+  - `roundtrip.deep-array.OrderedJSON`: 119 → 120.
+  - `serialize.small.OrderedJSON`: 0 → 2.
+
 #### Re-enabled exact gate
 
 The first capture under the current gate, [run 51542379378](https://github.com/ajevans99/swift-json-schema/actions/runs/51542379378)
