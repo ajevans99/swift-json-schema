@@ -519,7 +519,7 @@ locations for invalid instances. Keep schema construction separate from the
 instance list, then run the full JSONSchema suite to exercise its preflight checks.
 
 New benchmarks have no committed threshold, so the pull request's
-**Package benchmarks** run fails with `missing` entries. Adopt that run's
+**Package benchmarks** run fails with `missing` entries. Accept that run's
 capture as described in [Updating thresholds](#updating-thresholds).
 
 ## Baselines and CI
@@ -538,11 +538,13 @@ the full reference corpus, and its **Package benchmarks** job:
 2. captures exact `mallocCountTotal` p90 counts once, with
    `thresholds update --metric mallocCountTotal`, into the ignored
    `CapturedThresholds/` directory;
-3. writes a provenance `manifest.json` next to the capture and uploads both as
-   the `benchmark-thresholds` artifact, also when the comparison fails;
+3. writes a provenance `manifest.json` next to the capture;
 4. requires every committed threshold to **equal** its measured count
-   (`benchmark_thresholds.py compare`); and
-5. writes informational wall-clock / CPU / malloc tables for both suites to the
+   (`benchmark_thresholds.py compare`), and records the differences in
+   `report.json`;
+5. uploads the capture, manifest and report as the `benchmark-thresholds`
+   artifact, also when the comparison fails; and
+6. writes informational wall-clock / CPU / malloc tables for both suites to the
    job summary.
 
 Discovery, capture and the report all disable automatic dependency resolution.
@@ -592,11 +594,38 @@ of hosted-runner image updates. Pull requests that target an intermediate
 stack branch don't trigger the workflow; dispatch it on that branch to get a
 capture.
 
+### Pull request comment
+
+When a pull request's run differs from the committed thresholds, the
+**Benchmark PR tools** workflow ([`benchmark-pr.yml`](../.github/workflows/benchmark-pr.yml))
+posts one comment on the pull request. It summarises each kind of difference
+with its largest change, lists every difference in a collapsible table, and
+shows how to accept them. Later runs update the same comment, so it shows ✅
+once the thresholds match. A pull request whose runs always match never gets
+a comment.
+
 ### Updating thresholds
 
 Thresholds change in the same pull request as the code that changes
 allocations. When **Package benchmarks** fails and every difference is
-intended:
+intended, add the **`accept-benchmarks`** label to the pull request. The
+**Benchmark PR tools** workflow then:
+
+1. waits for the Benchmarks run on the pull request's latest commit to finish,
+   if it hasn't yet;
+2. adopts that run's capture with the same checks as `adopt` below, and commits
+   only `Benchmarks/Baselines` to the pull request branch as
+   `github-actions[bot]`, listing every changed count in the commit message;
+3. pushes with the repository's `PAT` secret, so **Package benchmarks** runs
+   again on the new commit; and
+4. removes the label, so each acceptance is a separate, visible step.
+
+If the branch moved after the run, it waits for the new commit's run instead.
+If the capture can't be adopted or the push fails, it explains why in a
+comment and removes the label. The label only works for branches in this
+repository; for pull requests from forks, adopt locally.
+
+To adopt locally instead:
 
 1. Wait for the run on the pull request's latest commit to finish.
 2. With that commit checked out and no newer local commits, run from the
@@ -625,14 +654,27 @@ request diff. Explain each one in the pull request, as for the correctness
 costs recorded below. Improvements must be adopted too; otherwise the old
 ceiling stays loose enough to hide a later regression.
 
-Pull-request runs measure GitHub's merge of the PR into `main`. If two PRs that
+Pull-request runs measure GitHub's merge of the PR into `main`, and the
+required check doesn't make branches update before merging. If two PRs that
 both change allocations merge one after the other, `main` can fail afterwards.
-Fix it with a follow-up PR that adopts its own run's capture.
+When the gate fails on `main` with allocation differences, **Benchmark PR
+tools** force-pushes that run's capture to the `benchmarks/adopt-main` branch
+and opens (or updates) a pull request for it. Review and merge it like any
+other threshold change; if its own run fails because `main` moved again, add
+the `accept-benchmarks` label.
 
-Run the offline gate, adoption, workflow and corpus tests from the repository root:
+The comment and label jobs use the default branch's copy of
+[`benchmark_pr.py`](./Scripts/benchmark_pr.py). They read the run's artifact
+as data, validate it, and never build or run pull request code. The `PAT`
+secret needs permission to push branches and, for the `main` fix, to open pull
+requests.
+
+Run the offline gate, adoption, pull request tool, workflow and corpus tests
+from the repository root:
 
 ```bash
 python3 Benchmarks/Scripts/test_benchmark_thresholds.py
+python3 Benchmarks/Scripts/test_benchmark_pr.py
 python3 Benchmarks/Scripts/test_schema_corpus.py
 ```
 
