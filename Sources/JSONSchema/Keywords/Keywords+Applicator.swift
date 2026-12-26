@@ -21,7 +21,7 @@ extension UnevaluatedKeyword {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-prefixitems
-  package final class PrefixItems: ApplicatorKeyword, AnnotatingKeyword {
+  package final class PrefixItems: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
     package static let name = "prefixItems"
 
     package let value: JSONValue
@@ -32,7 +32,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschemas = value.array?.extractSubschemas(using: context) ?? []
+      self.subschemas = context.compileElements(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      subschemas.element(at: member, of: value)
     }
 
     package typealias AnnotationValue = PrefixItemsAnnoationValue
@@ -107,7 +111,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-items
-  package final class Items: ApplicatorKeyword, AnnotatingKeyword {
+  package final class Items: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
     package static let name = "items"
 
     package let value: JSONValue
@@ -118,7 +122,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Bool
@@ -147,7 +155,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-contains
-  package final class Contains: ApplicatorKeyword, AnnotatingKeyword {
+  package final class Contains: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
     package static let name = "contains"
 
     package let value: JSONValue
@@ -158,7 +166,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = ContainsAnnotationValue
@@ -247,32 +259,24 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-properties
-  package final class Properties: ApplicatorKeyword, AnnotatingKeyword {
+  package final class Properties: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
     package static let name = "properties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let schemaMap: [JSONKey: any EvaluableSchema]
+    private let subschemas: [JSONKey: any EvaluableSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.subschemas = Dictionary(
+        uniqueKeysWithValues: context.compileMembers(value, of: Self.name)
+      )
+    }
 
-      self.schemaMap =
-        value.object?
-        .reduce(into: [:]) { result, keyValue in
-          let (key, rawSchema) = keyValue
-          let updatedLocation = context.location.appending(.key(key))
-          if let schema = try? Schema(
-            rawSchema: rawSchema,
-            location: updatedLocation,
-            context: context.context,
-            baseURI: context.uri
-          ) {
-            result[key] = schema.schema
-          }
-        } ?? [:]
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member.flatMap { subschemas[$0.key] }
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
@@ -288,7 +292,7 @@ extension Keywords {
       var matches = PositionSet()
       var matchCount = 0
       for position in 0 ..< members.count {
-        guard let schema = schemaMap[members.keys[position]] else { continue }
+        guard let schema = subschemas[members.keys[position]] else { continue }
         let outcome = evaluation.apply(
           schema,
           to: members.values[position],
@@ -335,25 +339,19 @@ extension Keywords {
       self.value = value
       self.context = context
 
-      var uncompilable: String?
-      self.patterns =
-        value.object?
-        .compactMap { key, rawSchema in
-          guard let regex = try? compileSchemaRegex(key.rawValue) else {
-            uncompilable = uncompilable ?? key.rawValue
-            return nil
-          }
-          guard
-            let subschema = try? Schema(
-              rawSchema: rawSchema,
-              location: context.location.appending(.key(key)),
-              context: context.context,
-              baseURI: context.uri
-            )
-          else { return nil }
-          return (regex, subschema.schema)
-        } ?? []
-      self.uncompilablePattern = uncompilable
+      var patterns: [(Regex<AnyRegexOutput>, any EvaluableSchema)] = []
+      var uncompilablePattern: String?
+      for (pattern, rawSchema) in value.object ?? [:] {
+        guard let regex = try? compileSchemaRegex(pattern.rawValue) else {
+          uncompilablePattern = uncompilablePattern ?? pattern.rawValue
+          continue
+        }
+        if let schema = try? context.compile(rawSchema, in: Self.name, at: .key(pattern)) {
+          patterns.append((regex, schema))
+        }
+      }
+      self.patterns = patterns
+      self.uncompilablePattern = uncompilablePattern
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
@@ -402,7 +400,8 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-additionalproperties
-  package final class AdditionalProperties: ApplicatorKeyword, AnnotatingKeyword {
+  package final class AdditionalProperties: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer
+  {
     package static let name = "additionalProperties"
 
     package let value: JSONValue
@@ -413,7 +412,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
@@ -450,7 +453,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-propertynames
-  package final class PropertyNames: ApplicatorKeyword {
+  package final class PropertyNames: ApplicatorKeyword, SubschemaContainer {
     package static let name = "propertyNames"
 
     package let value: JSONValue
@@ -461,7 +464,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
@@ -487,7 +494,7 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-allof
-  package final class AllOf: ApplicatorKeyword {
+  package final class AllOf: ApplicatorKeyword, SubschemaContainer {
     package static let name = "allOf"
     package static let appliesInPlace = true
 
@@ -499,7 +506,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschemas = value.array?.extractSubschemas(using: context) ?? []
+      self.subschemas = context.compileElements(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      subschemas.element(at: member, of: value)
     }
 
     package typealias AnnotationValue = Never
@@ -524,7 +535,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-anyof
-  package final class AnyOf: ApplicatorKeyword {
+  package final class AnyOf: ApplicatorKeyword, SubschemaContainer {
     package static let name = "anyOf"
     package static let appliesInPlace = true
 
@@ -536,7 +547,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschemas = value.array?.extractSubschemas(using: context) ?? []
+      self.subschemas = context.compileElements(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      subschemas.element(at: member, of: value)
     }
 
     package typealias AnnotationValue = Never
@@ -570,7 +585,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-oneof
-  package final class OneOf: ApplicatorKeyword {
+  package final class OneOf: ApplicatorKeyword, SubschemaContainer {
     package static let name = "oneOf"
     package static let appliesInPlace = true
 
@@ -582,7 +597,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschemas = value.array?.extractSubschemas(using: context) ?? []
+      self.subschemas = context.compileElements(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      subschemas.element(at: member, of: value)
     }
 
     package typealias AnnotationValue = Never
@@ -620,7 +639,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#section-10.2.1.4
-  package final class Not: ApplicatorKeyword {
+  package final class Not: ApplicatorKeyword, SubschemaContainer {
     package static let name = "not"
     package static let appliesInPlace = true
 
@@ -632,7 +651,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
@@ -660,7 +683,7 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-if
-  package final class If: ApplicatorKeyword {
+  package final class If: ApplicatorKeyword, SubschemaContainer {
     package static let name = "if"
     package static let appliesInPlace = true
 
@@ -672,7 +695,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
@@ -702,7 +729,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-then
-  package final class Then: ApplicatorKeyword {
+  package final class Then: ApplicatorKeyword, SubschemaContainer {
     package static let name = "then"
 
     package let value: JSONValue
@@ -713,7 +740,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
@@ -742,7 +773,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-else
-  package final class Else: ApplicatorKeyword {
+  package final class Else: ApplicatorKeyword, SubschemaContainer {
     package static let name = "else"
 
     package let value: JSONValue
@@ -753,7 +784,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
@@ -782,41 +817,25 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-dependentschemas
-  package final class DependentSchemas: ApplicatorKeyword {
+  package final class DependentSchemas: ApplicatorKeyword, SubschemaContainer {
     package static let name = "dependentSchemas"
     package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    // OrderedDictionary so iteration in `validate(...)` happens in declared
-    // schema order — the order the user wrote properties in `dependentSchemas`
-    // — rather than randomized Dictionary order. Required for #149.
-    private let schemaMap: OrderedDictionary<JSONKey, any EvaluableSchema>
+    /// In the order that they were declared in, which is the order that errors are reported in.
+    private let subschemas: [(name: JSONKey, schema: any EvaluableSchema)]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.subschemas = context.compileMembers(value, of: Self.name)
+    }
 
-      self.schemaMap = OrderedDictionary(
-        uniqueKeysWithValues: value.object?
-          .compactMap { (key, rawSchema) -> (JSONKey, any EvaluableSchema)? in
-            // Each per-property sub-schema lives at `<keyword>/<key>` and
-            // must inherit the enclosing schema's `$id`-resolved URI so that
-            // relative `$ref`s inside it (e.g. `#/$defs/...`) resolve
-            // against the parent document, not the in-memory placeholder
-            // base URL. Mirrors the Properties / PatternProperties pattern.
-            guard
-              let schema = try? Schema(
-                rawSchema: rawSchema,
-                location: context.location.appending(.key(key)),
-                context: context.context,
-                baseURI: context.uri
-              )
-            else { return nil }
-            return (key, schema.schema)
-          } ?? []
-      )
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      guard let name = member?.key else { return nil }
+      return subschemas.first { $0.name == name }?.schema
     }
 
     package typealias AnnotationValue = Never
@@ -829,8 +848,7 @@ extension Keywords {
       guard case .object(let members) = instance else { return .valid }
 
       let failures = evaluation.failureCount
-      // Walk schemaMap in declared order.
-      for (name, schema) in schemaMap where members.keys.contains(name) {
+      for (name, schema) in subschemas where members.keys.contains(name) {
         // Per spec §10.2.2.4, dependentSchemas collects annotations only from
         // matching (passing) subschemas — the same rule as in-place applicators
         // like allOf/anyOf.
@@ -846,7 +864,7 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluateditems
-  package final class UnevaluatedItems: UnevaluatedKeyword, AnnotatingKeyword {
+  package final class UnevaluatedItems: UnevaluatedKeyword, AnnotatingKeyword, SubschemaContainer {
     package static let name = "unevaluatedItems"
 
     package let value: JSONValue
@@ -857,7 +875,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Bool
@@ -898,7 +920,9 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluatedproperties
-  package final class UnevaluatedProperties: UnevaluatedKeyword, AnnotatingKeyword {
+  package final class UnevaluatedProperties: UnevaluatedKeyword, AnnotatingKeyword,
+    SubschemaContainer
+  {
     package static let name = "unevaluatedProperties"
 
     package let value: JSONValue
@@ -909,7 +933,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschema = value.extractSubschema(using: context)
+      self.subschema = context.compileValue(value, of: Self.name)
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
@@ -985,39 +1013,26 @@ extension Bool: AnnotationValueConvertible {
   }
 }
 
-extension Array where Element == JSONValue {
-  fileprivate func extractSubschemas(using context: KeywordContext) -> [any EvaluableSchema] {
-    var subschemas = [any EvaluableSchema]()
-    subschemas.reserveCapacity(self.count)
-    for (index, rawSchema) in self.enumerated() {
-      let pointer = context.location.appending(.index(index))
-      if let subschema = try? Schema(
-        rawSchema: rawSchema,
-        location: pointer,
-        context: context.context,
-        baseURI: context.uri
-      ) {
-        subschemas.append(subschema.schema)
-      }
+extension EvaluableSchema {
+  /// The schema itself, unless it stands in for a value that isn't a valid schema.
+  fileprivate func unlessInvalid(_ value: JSONValue) -> (any EvaluableSchema)? {
+    switch value {
+    case .boolean: self
+    case .object: self as? ObjectSchema
+    default: nil
     }
-    return subschemas
   }
 }
 
-extension JSONValue {
-  fileprivate func extractSubschema(using context: KeywordContext) -> any EvaluableSchema {
-    let schema = try? Schema(
-      rawSchema: self,
-      location: context.location,
-      context: context.context,
-      baseURI: context.uri
-    )
-    return schema?.schema
-      ?? BooleanSchema(
-        schemaValue: true,
-        location: context.location,
-        context: context.context,
-        documentURL: context.uri
-      )
+extension [any EvaluableSchema] {
+  /// The schema that an element of `value` was compiled to. If any of them wasn't valid, the
+  /// positions don't match.
+  fileprivate func element(
+    at member: JSONPointer.Component?,
+    of value: JSONValue
+  ) -> (any EvaluableSchema)? {
+    guard let index = member?.arrayIndex, indices.contains(index), count == value.array?.count
+    else { return nil }
+    return self[index]
   }
 }

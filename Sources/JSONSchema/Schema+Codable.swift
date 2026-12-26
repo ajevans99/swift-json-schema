@@ -53,7 +53,7 @@ extension ObjectSchema: Encodable {
 
     let dialect = Dialect.draft2020_12
 
-    for keywordType in dialect.keywords {
+    for keywordType in dialect.keywordTable.types {
       let key = keywordType.name
       let keyValue = DynamicCodingKey(stringValue: key)!
 

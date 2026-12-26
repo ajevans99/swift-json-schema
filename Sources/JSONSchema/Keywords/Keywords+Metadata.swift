@@ -144,6 +144,17 @@ extension Keywords {
       self.value = value
       self.context = context
     }
+
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .string = instance else { return .valid }
+      siblings.hasMediaType = true
+      evaluation.annotate(self)
+      return .valid
+    }
   }
 
   package final class ContentSchema: ContentKeyword {
@@ -155,6 +166,16 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+    }
+
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      // It describes nothing without a media type.
+      if siblings.hasMediaType { evaluation.annotate(self) }
+      return .valid
     }
   }
 }

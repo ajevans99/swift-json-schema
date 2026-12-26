@@ -28,106 +28,94 @@ public enum Dialect: String, Hashable, Sendable {
     }
   }
 
-  /// Returns keywords filtered by active vocabularies. If no active vocabularies are specified, returns all keywords.
-  func keywords(activeVocabularies: Set<String>? = nil) -> [any Keyword.Type] {
-    let allKeywords = keywords
-
-    guard let activeVocabs = activeVocabularies, !activeVocabs.isEmpty else {
-      return allKeywords
-    }
-
-    return allKeywords.filter { keywordType in
-      let vocabularyURI = keywordType.vocabulary
-      // Include keywords that have no vocabulary (empty string) or whose vocabulary is active
-      return vocabularyURI.isEmpty || activeVocabs.contains(vocabularyURI)
-    }
-  }
-
   /// The supported keywords by dialect.
   /// Order matters as some keywords require annoation results of others.
   /// In the future, keywords should define their own dependencies and order should be determined by a dependency graph algorithm.
-  var keywords: [any Keyword.Type] {
+  var keywordTable: KeywordTable {
     switch self {
-    case .draft2020_12:
-      [
-        Keywords.SchemaKeyword.self,
-        Keywords.Vocabulary.self,
-        Keywords.Identifier.self,
-        Keywords.Reference.self,
-        Keywords.Defs.self,
-        Keywords.Anchor.self,
-
-        Keywords.DynamicReference.self,
-        Keywords.DynamicAnchor.self,
-        Keywords.Comment.self,
-
-        Keywords.Title.self,
-        Keywords.Description.self,
-        Keywords.Default.self,
-        Keywords.Deprecated.self,
-        Keywords.ReadOnly.self,
-        Keywords.WriteOnly.self,
-        Keywords.Examples.self,
-
-        Keywords.ContentEncoding.self,
-        Keywords.ContentMediaType.self,
-        Keywords.ContentSchema.self,
-
-        Keywords.PrefixItems.self,
-        Keywords.Items.self,
-        Keywords.Contains.self,
-
-        Keywords.Properties.self,
-        Keywords.PatternProperties.self,
-        Keywords.AdditionalProperties.self,
-        Keywords.PropertyNames.self,
-
-        Keywords.AllOf.self,
-        Keywords.AnyOf.self,
-        Keywords.OneOf.self,
-        Keywords.Not.self,
-
-        Keywords.If.self,
-        Keywords.Then.self,
-        Keywords.Else.self,
-        Keywords.DependentSchemas.self,
-
-        Keywords.TypeKeyword.self,
-        Keywords.Enum.self,
-        Keywords.Constant.self,
-
-        Keywords.MultipleOf.self,
-        Keywords.Maximum.self,
-        Keywords.ExclusiveMaximum.self,
-        Keywords.Minimum.self,
-        Keywords.ExclusiveMinimum.self,
-
-        Keywords.MaxLength.self,
-        Keywords.MinLength.self,
-        Keywords.Pattern.self,
-        Keywords.Format.self,
-
-        Keywords.MaxItems.self,
-        Keywords.MinItems.self,
-        Keywords.UniqueItems.self,
-        Keywords.MaxContains.self,
-        Keywords.MinContains.self,
-
-        Keywords.MaxProperties.self,
-        Keywords.MinProperties.self,
-        Keywords.Required.self,
-        Keywords.DependentRequired.self,
-
-        Keywords.UnevaluatedItems.self,
-        Keywords.UnevaluatedProperties.self,
-
-        Keywords.Definitions.self,
-        Keywords.Dependencies.self,
-        Keywords.RecursiveAnchor.self,
-        Keywords.RecursiveReference.self,
-      ]
+    case .draft2020_12: Self.draft202012Keywords
     }
   }
+
+  private static let draft202012Keywords = KeywordTable(
+    [
+      Keywords.SchemaKeyword.self,
+      Keywords.Vocabulary.self,
+      Keywords.Identifier.self,
+      Keywords.Reference.self,
+      Keywords.Defs.self,
+      Keywords.Anchor.self,
+
+      Keywords.DynamicReference.self,
+      Keywords.DynamicAnchor.self,
+      Keywords.Comment.self,
+
+      Keywords.Title.self,
+      Keywords.Description.self,
+      Keywords.Default.self,
+      Keywords.Deprecated.self,
+      Keywords.ReadOnly.self,
+      Keywords.WriteOnly.self,
+      Keywords.Examples.self,
+
+      Keywords.ContentEncoding.self,
+      Keywords.ContentMediaType.self,
+      Keywords.ContentSchema.self,
+
+      Keywords.PrefixItems.self,
+      Keywords.Items.self,
+      Keywords.Contains.self,
+
+      Keywords.Properties.self,
+      Keywords.PatternProperties.self,
+      Keywords.AdditionalProperties.self,
+      Keywords.PropertyNames.self,
+
+      Keywords.AllOf.self,
+      Keywords.AnyOf.self,
+      Keywords.OneOf.self,
+      Keywords.Not.self,
+
+      Keywords.If.self,
+      Keywords.Then.self,
+      Keywords.Else.self,
+      Keywords.DependentSchemas.self,
+
+      Keywords.TypeKeyword.self,
+      Keywords.Enum.self,
+      Keywords.Constant.self,
+
+      Keywords.MultipleOf.self,
+      Keywords.Maximum.self,
+      Keywords.ExclusiveMaximum.self,
+      Keywords.Minimum.self,
+      Keywords.ExclusiveMinimum.self,
+
+      Keywords.MaxLength.self,
+      Keywords.MinLength.self,
+      Keywords.Pattern.self,
+      Keywords.Format.self,
+
+      Keywords.MaxItems.self,
+      Keywords.MinItems.self,
+      Keywords.UniqueItems.self,
+      Keywords.MaxContains.self,
+      Keywords.MinContains.self,
+
+      Keywords.MaxProperties.self,
+      Keywords.MinProperties.self,
+      Keywords.Required.self,
+      Keywords.DependentRequired.self,
+
+      Keywords.UnevaluatedItems.self,
+      Keywords.UnevaluatedProperties.self,
+
+      Keywords.Definitions.self,
+      Keywords.Dependencies.self,
+      Keywords.RecursiveAnchor.self,
+      Keywords.RecursiveReference.self,
+    ]
+  )
 
   /// Loads the meta-schema for this dialect.
   ///

@@ -34,10 +34,10 @@ extension ReferenceKeyword {
         self,
         .referenceValidationFailure(ref: referenceURI, errors: []),
         causedByFailuresSince: failures,
-        targetLocation: target.location
+        target: target
       )
     case .incomplete:
-      return evaluation.abandon(self, since: failures, targetLocation: target.location)
+      return evaluation.abandon(self, since: failures, target: target)
     case nil:
       return evaluation.failLoop(self)
     }
@@ -61,7 +61,6 @@ extension Keywords {
       self.resolver = ReferenceResolver(
         context: context.context,
         referenceURI: referenceURI,
-        location: context.location,
         baseURI: context.uri
       )
     }
@@ -83,7 +82,6 @@ extension Keywords {
       self.resolver = ReferenceResolver(
         context: context.context,
         referenceURI: referenceURI,
-        location: context.location,
         baseURI: context.uri
       )
     }
@@ -119,7 +117,6 @@ enum ReferenceResolverError: Error, CustomStringConvertible {
 struct ReferenceResolver {
   let context: Context
   let referenceURI: String
-  let location: JSONPointer
   let baseURI: URL
 
   private enum InitialTarget: Sendable {
@@ -197,15 +194,9 @@ struct ReferenceResolver {
       baseURI: target.baseURI
     )
     if let cached = context.dynamicTarget(for: key) { return cached.schema }
-    guard let raw = context.documentCache[document]?.value(at: target.pointer) else {
+    guard let schema = try schema(at: target.pointer, in: document, baseURI: target.baseURI) else {
       return resolution.target.schema
     }
-    let schema = try Schema(
-      rawSchema: raw,
-      location: target.pointer,
-      context: context,
-      baseURI: target.baseURI
-    )
     let cached = context.cacheDynamicTarget(schema, for: key)
     evaluation.dynamicScope.refresh(context)
     return cached.schema
@@ -304,19 +295,29 @@ struct ReferenceResolver {
     context.schemaCache[referenceURL.absoluteString]
   }
 
-  private func resolveIdentifier(for referenceURL: URL) throws -> Schema? {
-    guard let identifierLocation = context.identifierRegistry[referenceURL] else { return nil }
-    guard let document = context.documentCache[identifierLocation.document],
-      let value = document.value(at: identifierLocation.pointer)
-    else {
-      throw ReferenceResolverError.unresolvedReference(referenceURL)
+  /// Returns part of a document as a schema, or `nil` if there is nothing at the location.
+  private func schema(
+    at pointer: JSONPointer,
+    in document: URL,
+    baseURI: URL
+  ) throws -> Schema? {
+    guard let document = context.documentCache[document] else { return nil }
+    if let compiled = document.compiledSchema(at: pointer, baseURI: baseURI) {
+      return Schema(schema: compiled, context: context)
     }
-    let schema = try Schema(
-      rawSchema: value,
-      location: identifierLocation.pointer,
-      context: context,
-      baseURI: identifierLocation.document
-    )
+    guard let rawSchema = document.value(at: pointer) else { return nil }
+    return try Schema(rawSchema: rawSchema, location: pointer, context: context, baseURI: baseURI)
+  }
+
+  private func resolveIdentifier(for referenceURL: URL) throws -> Schema? {
+    guard let location = context.identifierRegistry[referenceURL] else { return nil }
+    guard
+      let schema = try schema(
+        at: location.pointer,
+        in: location.document,
+        baseURI: location.document
+      )
+    else { throw ReferenceResolverError.unresolvedReference(referenceURL) }
     context.cacheSchema(schema, at: referenceURL.absoluteString)
     return schema
   }
@@ -341,18 +342,13 @@ struct ReferenceResolver {
     guard referenceURL.scheme == "urn",
       referenceURI.hasPrefix("#") || referenceURI.hasPrefix(baseURI.absoluteString)
     else { return nil }
-    guard let identifierLocation = context.identifierRegistry[baseURI],
-      let document = context.documentCache[identifierLocation.document],
-      let value = document.value(at: identifierLocation.pointer)
-    else {
-      throw ReferenceResolverError.unresolvedReference(referenceURL)
-    }
-    let schema = try Schema(
-      rawSchema: value,
-      location: identifierLocation.pointer,
-      context: context,
-      baseURI: identifierLocation.document
-    )
+    guard let location = context.identifierRegistry[baseURI],
+      let schema = try schema(
+        at: location.pointer,
+        in: location.document,
+        baseURI: location.document
+      )
+    else { throw ReferenceResolverError.unresolvedReference(referenceURL) }
     context.cacheSchema(schema, at: referenceURL.absoluteString)
     return schema
   }
@@ -396,11 +392,15 @@ struct ReferenceResolver {
     if adjustedPointer.isRoot { return schema }
 
     guard let objectSchema = schema.schema as? ObjectSchema else { return nil }
-    var subRawSchema = JSONValue.object(
-      OrderedDictionary(
-        uniqueKeysWithValues: objectSchema.schemaValue.map { ($0.key, $0.value) }
-      )
-    )
+    let path = adjustedPointer.path
+    if schema.context.sharesStorage(with: context),
+      schema.location.path.count + path.count == pointer.path.count,
+      let compiled = objectSchema.compiledSchema(at: path[...])
+    {
+      return Schema(schema: compiled, context: context)
+    }
+
+    var subRawSchema = JSONValue.object(objectSchema.schemaValue)
     var targetBaseURI = objectSchema.uri
     for (index, component) in adjustedPointer.path.enumerated() {
       guard let child = subRawSchema.value(at: JSONPointer(path: [component])) else { return nil }

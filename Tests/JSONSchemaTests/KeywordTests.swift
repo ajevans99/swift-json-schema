@@ -372,11 +372,9 @@ struct KeywordTests {
     ])
     func format(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = "email"
-      let context = KeywordContext(
-        context: Context(
-          dialect: .draft2020_12,
-          formatValidators: [EmailFormatValidator()]
-        )
+      let context = Context(
+        dialect: .draft2020_12,
+        formatValidators: [EmailFormatValidator()]
       )
       let keyword = Keywords.Format(value: schemaValue, context: context)
 
@@ -905,7 +903,11 @@ extension Keyword {
   ) {
     self.init(
       value: value,
-      context: .init(location: location, context: context, uri: URL(fileURLWithPath: #file))
+      context: KeywordContext(
+        context: context,
+        position: .root(location),
+        resource: SchemaResource(uri: URL(fileURLWithPath: #file))
+      )
     )
   }
 }

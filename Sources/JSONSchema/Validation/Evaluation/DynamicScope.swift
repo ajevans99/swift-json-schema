@@ -33,12 +33,27 @@ struct DynamicScope {
     let anchors: ResourceAnchors
   }
 
+  /// Where an evaluation is, to return to after evaluating a subschema.
+  ///
+  /// Schemas outlive evaluations, which don't have to retain them or what they refer to.
+  struct Mark {
+    fileprivate let count: Int
+    fileprivate unowned(unsafe) let context: Context?
+    fileprivate unowned(unsafe) let resource: SchemaResource?
+    fileprivate let resourceVersion: Int
+  }
+
   private var resources: ContiguousArray<Resource> = []
 
   /// The context that ``anchorVersion`` belongs to.
-  private var context: Context?
+  private unowned(unsafe) var context: Context?
   /// Changes when anchors are added to the context, which compiling a schema can do.
   private var anchorVersion = 0
+
+  /// The resource of the schema that is being evaluated, and the version of its anchors that is
+  /// in scope.
+  private unowned(unsafe) var resource: SchemaResource?
+  private var resourceVersion = 0
 
   var count: Int { resources.count }
 
@@ -55,29 +70,41 @@ struct DynamicScope {
     }
   }
 
-  /// Enters the resource of a schema for the duration of its evaluation.
+  /// Enters a schema until ``leave(to:)`` is called with the result.
   @inline(__always)
-  mutating func enterResource(of schema: ObjectSchema) {
-    if context !== schema.context, context?.sharesStorage(with: schema.context) != true {
-      refresh(schema.context)
-    }
-    // Few schemas use dynamic anchors at all.
-    if anchorVersion > 0 { enterAnchoredResource(of: schema) }
+  mutating func enter(_ schema: ObjectSchema) -> Mark {
+    let mark = Mark(
+      count: resources.count,
+      context: context,
+      resource: resource,
+      resourceVersion: resourceVersion
+    )
+    // Most schemas are in the same resource as the ones around them.
+    if schema.resource !== resource || resourceVersion != anchorVersion { move(to: schema) }
+    return mark
   }
 
-  private mutating func enterAnchoredResource(of schema: ObjectSchema) {
-    guard let anchors = schema.resourceAnchors(version: anchorVersion),
+  @inline(__always)
+  mutating func leave(to mark: Mark) {
+    if resources.count > mark.count { resources.removeLast(resources.count - mark.count) }
+    if let context = mark.context, context !== self.context { refresh(context) }
+    resource = mark.resource
+    resourceVersion = mark.resourceVersion
+  }
+
+  private mutating func move(to schema: ObjectSchema) {
+    if context?.sharesStorage(with: schema.context) != true { refresh(schema.context) }
+    resource = schema.resource
+    resourceVersion = anchorVersion
+
+    // Few schemas use dynamic anchors at all.
+    guard anchorVersion > 0,
+      let anchors = schema.resource.anchors(in: schema.context, version: anchorVersion),
       !resources.contains(where: { $0.anchors === anchors })
     else { return }
     resources.append(
       Resource(context: schema.context, documentURL: schema.documentURL, anchors: anchors)
     )
-  }
-
-  /// Leaves the resources entered since there were `count`.
-  @inline(__always)
-  mutating func leave(to count: Int) {
-    if resources.count > count { resources.removeLast(resources.count - count) }
   }
 
   /// The outermost anchor with a name, and the document that it is in.

@@ -1,0 +1,130 @@
+import Foundation
+
+/// What the keywords of one schema object have in common.
+///
+/// Keywords and the schemas inside them refer to it, so it must never refer to them.
+package final class KeywordContext: Sendable {
+  let context: Context
+  let position: SchemaPosition
+  /// The resource that the schema object belongs to.
+  let resource: SchemaResource
+  /// The vocabularies that schemas inside it are limited to, if any.
+  let vocabularies: Set<String>?
+  /// Whether it is certain that no schema inside it declares an identifier or an anchor.
+  let isFreeOfIdentifiers: Bool
+
+  /// A keyword as errors or annotations describe it. Both have the pointer from the root of the
+  /// document, but the URLs differ if the schema belongs to a resource inside it.
+  struct Location: Sendable {
+    let pointer: JSONPointer
+    let url: URL?
+  }
+
+  // Building URLs would dominate validation if it was repeated for every instance. Both are only
+  // accessed through `resource.synchronized`.
+  nonisolated(unsafe) private var errorLocations: [String: Location] = [:]
+  nonisolated(unsafe) private var annotationLocations: [String: Location] = [:]
+
+  var uri: URL { resource.uri }
+
+  init(
+    context: Context,
+    position: SchemaPosition,
+    resource: SchemaResource,
+    vocabularies: Set<String>? = nil,
+    isFreeOfIdentifiers: Bool = false
+  ) {
+    self.context = context
+    self.position = position
+    self.resource = resource
+    self.vocabularies = vocabularies
+    self.isFreeOfIdentifiers = isFreeOfIdentifiers
+  }
+
+  // MARK: - Locations
+
+  func pointer(to keyword: String) -> JSONPointer {
+    position.pointer.appending(.key(keyword))
+  }
+
+  /// Where errors say that a keyword is.
+  func errorLocation(of keyword: String) -> Location {
+    if let known = resource.synchronized({ errorLocations[keyword] }) { return known }
+
+    let pointer = pointer(to: keyword)
+    let location = Location(pointer: pointer, url: resource.location(of: pointer))
+    resource.synchronized { errorLocations[keyword] = location }
+    return location
+  }
+
+  /// Where annotations say that a keyword is.
+  func annotationLocation(of keyword: String) -> Location {
+    if let known = resource.synchronized({ annotationLocations[keyword] }) { return known }
+
+    let pointer = pointer(to: keyword)
+    let root = context.identifierRegistry[resource.url]?.pointer ?? .init()
+    let url = resource.location(of: pointer.relative(toBase: root))
+    let location = Location(pointer: pointer, url: url)
+    resource.synchronized { annotationLocations[keyword] = location }
+    return location
+  }
+
+  // MARK: - Subschemas
+
+  /// Compiles a schema in the value of a keyword.
+  func compile(
+    _ rawSchema: JSONValue,
+    in keyword: String,
+    at member: JSONPointer.Component? = nil,
+    isFreeOfIdentifiers: Bool = false
+  ) throws(SchemaIssue) -> any EvaluableSchema {
+    try Schema.compile(
+      rawSchema,
+      at: .inside(self, keyword: keyword, member: member),
+      in: resource,
+      context: context,
+      vocabularies: vocabularies,
+      isFreeOfIdentifiers: self.isFreeOfIdentifiers || isFreeOfIdentifiers
+    )
+  }
+
+  /// Compiles the value of a keyword. An invalid schema accepts everything.
+  func compileValue(_ rawSchema: JSONValue, of keyword: String) -> any EvaluableSchema {
+    if let schema = try? compile(rawSchema, in: keyword) { return schema }
+    return BooleanSchema(
+      true,
+      at: .inside(self, keyword: keyword),
+      in: resource,
+      context: context
+    )
+  }
+
+  /// Compiles the elements of the value of a keyword, except for invalid schemas.
+  func compileElements(_ value: JSONValue, of keyword: String) -> [any EvaluableSchema] {
+    guard case .array(let elements) = value else { return [] }
+    var schemas: [any EvaluableSchema] = []
+    schemas.reserveCapacity(elements.count)
+    for (index, element) in elements.enumerated() {
+      if let schema = try? compile(element, in: keyword, at: .index(index)) {
+        schemas.append(schema)
+      }
+    }
+    return schemas
+  }
+
+  /// Compiles the members of the value of a keyword, except for invalid schemas.
+  func compileMembers(
+    _ value: JSONValue,
+    of keyword: String
+  ) -> [(name: JSONKey, schema: any EvaluableSchema)] {
+    guard case .object(let members) = value else { return [] }
+    var schemas: [(name: JSONKey, schema: any EvaluableSchema)] = []
+    schemas.reserveCapacity(members.count)
+    for (name, member) in members {
+      if let schema = try? compile(member, in: keyword, at: .key(name)) {
+        schemas.append((name, schema))
+      }
+    }
+    return schemas
+  }
+}

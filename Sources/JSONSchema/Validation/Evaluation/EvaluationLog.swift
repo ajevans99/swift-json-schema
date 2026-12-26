@@ -64,8 +64,8 @@ struct EvaluationLog: Sendable {
     /// The number of records that describe this failure: the ones that caused it, which come
     /// directly before it, and itself.
     let count: Int32
-    /// Where the target of a reference is, for failures caused by applying it.
-    let targetLocation: JSONPointer?
+    /// The target of a reference, for failures caused by applying it.
+    unowned(unsafe) let target: (any EvaluableSchema)?
   }
 
   var paths: ContiguousArray<PathStep> = []

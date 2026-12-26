@@ -56,8 +56,6 @@ public final class Context: Sendable {
     registry.read { $0.dynamicAnchorVersion }
   }
 
-  @TaskLocal private static var vocabularyScopes: [ObjectIdentifier: Set<String>] = [:]
-
   /// Validators used when the ``Keywords.Format`` keyword is present.
   private var lockedFormatValidators: LockIsolated<[String: any FormatValidator]> {
     storage.formats
@@ -65,22 +63,6 @@ public final class Context: Sendable {
   var formatValidators: [String: any FormatValidator] {
     get { lockedFormatValidators.read { $0 } }
     set { lockedFormatValidators.withLock { $0 = newValue } }
-  }
-
-  /// Set of active vocabularies that should be applied when creating schemas.
-  /// If nil, all dialect keywords are available. If set, only keywords from
-  /// these vocabularies will be processed.
-  var activeVocabularies: Set<String>? {
-    Self.vocabularyScopes[storageIdentifier]
-  }
-
-  func withActiveVocabularies<Result>(
-    _ vocabularies: Set<String>?,
-    operation: () -> Result
-  ) -> Result {
-    var scopes = Self.vocabularyScopes
-    scopes[storageIdentifier] = vocabularies
-    return Self.$vocabularyScopes.withValue(scopes, operation: operation)
   }
 
   /// Identifies a schema compiled for a dynamic anchor found in a dynamic scope.
@@ -175,12 +157,14 @@ public final class Context: Sendable {
     }
   }
 
-  func registerDocument(_ rawSchema: JSONValue, at url: URL) {
+  /// Registers a document and returns it, or `nil` if there already is one with its URL.
+  func registerDocument(_ rawSchema: JSONValue, at url: URL) -> SchemaDocument? {
     registry.withLock {
       if $0.rootRawSchema == nil { $0.rootRawSchema = rawSchema }
-      if $0.documents[url] == nil {
-        $0.documents[url] = SchemaDocument(url: url, rawSchema: rawSchema)
-      }
+      guard $0.documents[url] == nil else { return nil }
+      let document = SchemaDocument(rawSchema: rawSchema)
+      $0.documents[url] = document
+      return document
     }
   }
 
@@ -189,11 +173,8 @@ public final class Context: Sendable {
     registry.withLock {
       guard $0.identifiers[url] == nil else { return }
       $0.identifiers[url] = location
-      if $0.documents[resourceURL] == nil, let document = $0.documents[location.document] {
-        $0.documents[resourceURL] = SchemaDocument(
-          url: resourceURL,
-          rawSchema: document.rawSchema
-        )
+      if $0.documents[resourceURL] == nil {
+        $0.documents[resourceURL] = $0.documents[location.document]
       }
     }
   }

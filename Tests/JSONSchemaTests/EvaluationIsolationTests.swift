@@ -1,4 +1,3 @@
-import Dispatch
 import Foundation
 import Testing
 
@@ -20,17 +19,17 @@ struct EvaluationIsolationTests {
     let foreign = try schema("foreign", in: other)
 
     var scope = DynamicScope()
-    scope.enterResource(of: foreign)
+    _ = scope.enter(foreign)
     #expect(scope.anchor(named: "item", in: context) == nil)
-    scope.enterResource(of: outer)
+    let mark = scope.enter(outer)
     let count = scope.count
-    scope.enterResource(of: inner)
+    _ = scope.enter(inner)
     #expect(scope.anchor(named: "item", in: context)?.anchor.baseURI == outer.uri)
     #expect(scope.anchor(named: "item", in: other)?.anchor.baseURI == foreign.uri)
     #expect(!scope.hasNewAnchors(in: context, since: count))
     #expect(scope.hasNewAnchors(in: context, since: 1))
 
-    scope.leave(to: 1)
+    scope.leave(to: mark)
     #expect(scope.anchor(named: "item", in: context) == nil)
     #expect(scope.anchor(named: "item", in: other)?.anchor.baseURI == foreign.uri)
   }
@@ -144,37 +143,36 @@ struct EvaluationIsolationTests {
     )
   }
 
-  @Test func concurrentConstructionKeepsVocabularyInheritanceLocal() throws {
-    let context = Context(dialect: .draft2020_12)
-    let entered = DispatchSemaphore(value: 0)
-    let resume = DispatchSemaphore(value: 0)
-    let finished = DispatchGroup()
-    finished.enter()
-    DispatchQueue(label: "EvaluationIsolationTests.vocabulary")
-      .async {
-        defer { finished.leave() }
-        context.withActiveVocabularies(["https://json-schema.org/draft/2020-12/vocab/core"]) {
-          entered.signal()
-          guard resume.wait(timeout: .now() + 10) == .success else {
-            Issue.record("Timed out waiting to resume vocabulary construction")
-            return
-          }
-          do {
-            let schema = try Schema(rawSchema: ["type": "string"], context: context)
-            #expect(schema.validate(1).isValid)
-          } catch {
-            Issue.record(error)
-          }
-        }
-      }
-    defer {
-      resume.signal()
-      #expect(finished.wait(timeout: .now() + 10) == .success)
+  @Test func vocabulariesOnlyLimitSchemasInsideTheirOwn() throws {
+    let metaSchemas: [String: JSONValue] = [
+      "https://example.com/core-only": [
+        "$vocabulary": ["https://json-schema.org/draft/2020-12/vocab/core": true]
+      ]
+    ]
+    let shared = Context(dialect: .draft2020_12, remoteSchema: metaSchemas)
+    func accepts(_ instance: JSONValue, schema: String, context: Context) throws -> Bool {
+      try Schema(rawSchema: JSONValue.parse(schema), context: context).validate(instance).isValid
     }
-    try #require(entered.wait(timeout: .now() + 10) == .success)
-    let schema = try Schema(rawSchema: ["type": "string"], context: context)
-    #expect(!schema.validate(1).isValid)
-    #expect(context.activeVocabularies == nil)
+    let limited = ##"""
+      {
+        "$schema": "https://example.com/core-only",
+        "type": "string",
+        "$defs": {"string": {"type": "string"}}
+      }
+      """##
+    #expect(try accepts(1, schema: limited, context: shared))
+    #expect(try !accepts(1, schema: #"{"type": "string"}"#, context: shared))
+
+    // References apply the keywords of their target even if it is inside a limited schema.
+    for (reference, isValid) in [
+      ("#/$defs/limited", true), ("#/$defs/limited/$defs/string", false),
+    ] {
+      let schema = """
+        {"$ref": "\(reference)", "$defs": {"limited": \(limited)}}
+        """
+      let context = Context(dialect: .draft2020_12, remoteSchema: metaSchemas)
+      #expect(try accepts(1, schema: schema, context: context) == isValid)
+    }
   }
 
   private func evaluationNodes(_ evaluation: SchemaEvaluation) -> [ValidationResult] {

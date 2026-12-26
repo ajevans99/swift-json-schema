@@ -8,13 +8,11 @@ extension CoreKeyword {
   }
 }
 
-protocol IdentifierKeyword: CoreKeyword {
-  func processIdentifier()
-}
-
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-the-id-keyword
-  package final class Identifier: IdentifierKeyword {
+  ///
+  /// The schema object processes it, because it affects all other keywords.
+  package final class Identifier: CoreKeyword {
     package static let name = "$id"
 
     package let value: JSONValue
@@ -24,54 +22,60 @@ extension Keywords {
       self.value = value
       self.context = context
     }
-
-    func processIdentifier() {}
-
-    func processSubschema(baseURI: URL) -> URL {
-      guard let string = value.string, let newURL = URL(string: string, relativeTo: baseURI) else {
-        return baseURI
-      }
-
-      let documentURL = context.uri.withoutFragment ?? context.uri
-      context.context.registerIdentifier(
-        newURL.absoluteURL,
-        location: .init(
-          document: documentURL,
-          pointer: context.location.dropLast()
-        )
-      )
-
-      return newURL.absoluteURL
-    }
   }
 
-  package final class Defs: IdentifierKeyword {
+  package final class Defs: CoreKeyword, SubschemaContainer {
     package static let name = "$defs"
 
     package let value: JSONValue
     package let context: KeywordContext
+
+    /// The definitions that have been compiled so far.
+    private let definitions = LockIsolated<[JSONKey: any EvaluableSchema]>([:])
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
     }
 
-    func processIdentifier() {
-      guard case .object(let object) = value else { return }
-      for (key, value) in object {
-        // It is important to process defs to update context
-        let subschemaLocation = context.location.appending(.key(key))
-        _ = try? Schema(
-          rawSchema: value,
-          location: subschemaLocation,
-          context: context.context,
-          baseURI: context.uri
-        )
+    /// Compiles definitions with identifiers, which have to be known before the first reference
+    /// is resolved. All others are only compiled if a reference leads to them.
+    package func register() {
+      guard !context.isFreeOfIdentifiers, case .object(let members) = value else { return }
+      for (name, definition) in members where definition.declaresIdentifiers {
+        _ = compile(definition, named: name, isFreeOfIdentifiers: false)
+      }
+    }
+
+    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+      guard let name = member?.key else { return nil }
+      if let definition = definitions.read({ $0[name] }) { return definition }
+      guard let definition = value.object?[name] else { return nil }
+      return compile(definition, named: name, isFreeOfIdentifiers: true)
+    }
+
+    /// Racing evaluations may each compile a definition. All of them use the first one.
+    private func compile(
+      _ definition: JSONValue,
+      named name: JSONKey,
+      isFreeOfIdentifiers: Bool
+    ) -> (any EvaluableSchema)? {
+      let schema = try? context.compile(
+        definition,
+        in: Self.name,
+        at: .key(name),
+        isFreeOfIdentifiers: isFreeOfIdentifiers
+      )
+      guard let schema else { return nil }
+      return definitions.withLock { definitions in
+        if let existing = definitions[name] { return existing }
+        definitions[name] = schema
+        return schema
       }
     }
   }
 
-  package final class Anchor: IdentifierKeyword {
+  package final class Anchor: CoreKeyword {
     package static let name = "$anchor"
 
     package let value: JSONValue
@@ -82,17 +86,13 @@ extension Keywords {
       self.context = context
     }
 
-    func processIdentifier() {
-      guard let anchorName = value.string else { return }
-      var components = URLComponents(url: context.uri, resolvingAgainstBaseURL: true)
-      components?.fragment = anchorName
-      guard let newURL = components?.url else { return }
-      let location = context.location.dropLast()
-      context.context.registerAnchor(newURL, at: location)
+    package func register() {
+      guard let name = value.string else { return }
+      context.registerAnchor(name)
     }
   }
 
-  package final class DynamicAnchor: IdentifierKeyword {
+  package final class DynamicAnchor: CoreKeyword {
     package static let name = "$dynamicAnchor"
 
     package let value: JSONValue
@@ -103,14 +103,42 @@ extension Keywords {
       self.context = context
     }
 
-    func processIdentifier() {
-      guard let anchorName = value.string else { return }
-      var components = URLComponents(url: context.uri, resolvingAgainstBaseURL: true)
-      components?.fragment = anchorName
-      guard let newURL = components?.url else { return }
-      let location = context.location.dropLast()
-      context.context.registerAnchor(newURL, at: location)
-      context.context.registerDynamicAnchor(anchorName, at: location, baseURI: context.uri)
+    package func register() {
+      guard let name = value.string, context.registerAnchor(name) else { return }
+      context.context.registerDynamicAnchor(
+        name,
+        at: context.position.pointer,
+        baseURI: context.uri
+      )
+    }
+  }
+}
+
+extension KeywordContext {
+  /// Registers an anchor for the schema object, unless its name can't be part of a URL.
+  @discardableResult
+  fileprivate func registerAnchor(_ name: String) -> Bool {
+    var components = URLComponents(url: uri, resolvingAgainstBaseURL: true)
+    components?.fragment = name
+    guard let url = components?.url else { return false }
+    context.registerAnchor(url, at: position.pointer)
+    return true
+  }
+}
+
+extension JSONValue {
+  /// Whether a schema may contain, at any depth, a keyword that references can find it by.
+  fileprivate var declaresIdentifiers: Bool {
+    switch self {
+    case .object(let members):
+      members.keys.contains {
+        $0 == JSONKey(Keywords.Identifier.name) || $0 == JSONKey(Keywords.Anchor.name)
+          || $0 == JSONKey(Keywords.DynamicAnchor.name)
+      } || members.values.contains(where: \.declaresIdentifiers)
+    case .array(let elements):
+      elements.contains(where: \.declaresIdentifiers)
+    default:
+      false
     }
   }
 }

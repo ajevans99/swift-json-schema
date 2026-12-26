@@ -506,7 +506,6 @@ struct JSONProjectionTests {
     #expect(Set(context.documentCache.keys) == documents)
     #expect(Set(context.schemaCache.keys) == cache)
     #expect(Set(context.identifierRegistry.keys) == identifiers)
-    #expect(context.activeVocabularies == nil)
   }
 
   @Test func completeStandardVocabularyIsSupported() throws {

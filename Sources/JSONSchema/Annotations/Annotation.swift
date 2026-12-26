@@ -24,10 +24,12 @@ final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
   }
 
   init(keyword: Keyword, instanceLocation: JSONPointer, value: Keyword.AnnotationValue) {
-    self.keyword = type(of: keyword).name
+    let name = type(of: keyword).name
+    let location = keyword.context.annotationLocation(of: name)
+    self.keyword = name
     self.instanceLocation = instanceLocation
-    self.schemaLocation = keyword.context.location
-    self.absoluteSchemaLocation = keyword.context.absoluteKeywordLocation()
+    self.schemaLocation = location.pointer
+    self.absoluteSchemaLocation = location.url
     self.value = value
   }
 }

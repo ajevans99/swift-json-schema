@@ -12,16 +12,12 @@ package enum Keywords {
       self.context = context
     }
 
-    func processIdentifier(into context: inout Context) { context.dialect = .draft2020_12 }
-
-    func resolvedVocabularies() -> Set<String>? {
-      guard let schemaURI = value.string else { return nil }
-      if let rawSchema = context.context.remoteSchemaStorage[schemaURI],
-        let vocabObject = rawSchema.object?[Vocabulary.name]?.object
-      {
-        return Set(vocabObject.keys.map(\.rawValue))
-      }
-      return nil
+    /// The vocabularies that a metaschema declares, if it is known.
+    static func vocabularies(of metaSchema: JSONValue, in context: Context) -> Set<String>? {
+      guard let uri = metaSchema.string,
+        let vocabularies = context.remoteSchemaStorage[uri]?.object?[Vocabulary.name]?.object
+      else { return nil }
+      return Set(vocabularies.keys.map(\.rawValue))
     }
   }
 
@@ -37,37 +33,20 @@ package enum Keywords {
       self.context = context
     }
 
-    /// Validates that all required vocabularies are supported
-    func validateVocabularies() throws(SchemaIssue) {
-      guard let vocabObject = value.object else {
-        throw .invalidVocabularyFormat
-      }
+    /// The vocabularies that are listed, required or not. All required ones must be supported.
+    static func vocabularies(
+      in value: JSONValue,
+      dialect: Dialect
+    ) throws(SchemaIssue) -> Set<String> {
+      guard let vocabularies = value.object else { throw .invalidVocabularyFormat }
 
-      let supportedVocabularies = context.context.dialect.supportedVocabularies
-
-      for (vocabularyURI, required) in vocabObject {
-        guard let isRequired = required.boolean else {
-          throw .invalidVocabularyFormat
-        }
-
-        if isRequired && !supportedVocabularies.contains(vocabularyURI.rawValue) {
-          throw .unsupportedRequiredVocabulary(vocabularyURI.rawValue)
+      for (uri, required) in vocabularies {
+        guard let isRequired = required.boolean else { throw .invalidVocabularyFormat }
+        if isRequired && !dialect.supportedVocabularies.contains(uri.rawValue) {
+          throw .unsupportedRequiredVocabulary(uri.rawValue)
         }
       }
-    }
-
-    /// Returns the set of active vocabularies (those listed with any value, true or false)
-    func getActiveVocabularies() -> Set<String>? {
-      guard let vocabObject = value.object else {
-        return nil
-      }
-
-      var activeVocabularies = Set<String>()
-      for (vocabularyURI, _) in vocabObject {
-        activeVocabularies.insert(vocabularyURI.rawValue)
-      }
-
-      return activeVocabularies
+      return Set(vocabularies.keys.map(\.rawValue))
     }
   }
 

@@ -20,11 +20,22 @@ package protocol Keyword: AnyObject, Sendable {
   var evaluated: (any EvaluatedKeyword)? { get }
 
   init(value: JSONValue, context: KeywordContext)
+
+  /// Makes anything that the keyword declares known, so that references can find it.
+  func register()
 }
 
 extension Keyword {
   package static var appliesInPlace: Bool { false }
   package var evaluated: (any EvaluatedKeyword)? { nil }
+  package func register() {}
+}
+
+/// A keyword whose value contains schemas that are compiled along with it.
+protocol SubschemaContainer: Keyword {
+  /// Returns a compiled schema that is a member or element of the value, or the value itself if
+  /// there is no member. Invalid schemas and any that the keyword can't find are `nil`.
+  func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)?
 }
 
 /// A keyword that asserts or annotates something about an instance.
@@ -48,79 +59,31 @@ extension EvaluatedKeyword {
   ) -> ValidationError {
     switch failure.reason {
     case .issue(let issue):
+      let location = context.errorLocation(of: Self.name)
       var causes = causes
-      if let targetLocation = failure.targetLocation {
+      if let target = failure.target {
+        let base = target.location
         causes = causes.map {
-          $0.prefixedKeywordLocation(with: context.location, removingBase: targetLocation)
+          $0.prefixedKeywordLocation(with: location.pointer, removingBase: base)
         }
       }
       return issue.adding(causes: causes)
         .makeValidationError(
           keyword: Self.name,
-          keywordLocation: context.location,
-          absoluteKeywordLocation: context.absoluteErrorLocation(),
+          keywordLocation: location.pointer,
+          absoluteKeywordLocation: location.url,
           instanceLocation: instanceLocation
         )
     case .referenceLoop:
+      let location = context.annotationLocation(of: Self.name)
       return ValidationError(
         keyword: Self.name,
         message:
           "Cannot evaluate '\(Self.name)': '\(value.string ?? "")' is an infinite reference loop",
-        keywordLocation: context.location,
-        absoluteKeywordLocation: context.absoluteKeywordLocation(),
+        keywordLocation: location.pointer,
+        absoluteKeywordLocation: location.url,
         instanceLocation: instanceLocation
       )
     }
-  }
-}
-
-package struct KeywordContext {
-  let location: JSONPointer
-  let context: Context
-  let uri: URL
-  /// Shared by the keywords of one schema object, which also share `uri`.
-  private let locations: SchemaCache?
-
-  package init(
-    location: JSONPointer = .init(),
-    context: Context = .init(dialect: .draft2020_12),
-    uri: URL = .init(fileURLWithPath: #file)
-  ) {
-    self.init(location: location, context: context, uri: uri, locations: nil)
-  }
-
-  init(location: JSONPointer, context: Context, uri: URL, locations: SchemaCache?) {
-    self.location = location
-    self.context = context
-    self.uri = uri
-    self.locations = locations
-  }
-}
-
-extension KeywordContext {
-  func absoluteKeywordLocation() -> URL? {
-    guard let locations, case .key(let name)? = location.path.last else {
-      return computeAbsoluteKeywordLocation(for: location)
-    }
-    return locations.keywordLocation(named: name.rawValue) {
-      computeAbsoluteKeywordLocation(for: location)
-    }
-  }
-
-  /// The absolute location that errors report, which has the full pointer from the root of the
-  /// document even if the schema belongs to a resource inside it.
-  func absoluteErrorLocation() -> URL? {
-    guard let locations, case .key(let name)? = location.path.last else {
-      return location.absoluteLocation(relativeTo: uri)
-    }
-    return locations.errorLocation(named: name.rawValue) {
-      location.absoluteLocation(relativeTo: uri)
-    }
-  }
-
-  private func computeAbsoluteKeywordLocation(for pointer: JSONPointer) -> URL? {
-    let resource = uri.withoutFragment ?? uri
-    let resourceRoot = context.identifierRegistry[resource]?.pointer ?? .init()
-    return pointer.relative(toBase: resourceRoot).absoluteLocation(relativeTo: resource)
   }
 }

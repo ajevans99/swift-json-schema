@@ -182,7 +182,7 @@ package struct Evaluation: ~Copyable {
     _ source: any FailureSource,
     _ issue: ValidationIssue,
     causedByFailuresSince cause: Int? = nil,
-    targetLocation: JSONPointer? = nil
+    target: (any EvaluableSchema)? = nil
   ) -> Outcome {
     log.failures.append(
       EvaluationLog.Failure(
@@ -190,7 +190,7 @@ package struct Evaluation: ~Copyable {
         reason: .issue(issue),
         path: currentPath(),
         count: Int32(truncatingIfNeeded: log.failures.count - (cause ?? log.failures.count) + 1),
-        targetLocation: targetLocation
+        target: target
       )
     )
     return issue.isEvaluationFailure ? .incomplete : .invalid
@@ -211,7 +211,7 @@ package struct Evaluation: ~Copyable {
   mutating func abandon(
     _ keyword: any FailureSource,
     since mark: Int,
-    targetLocation: JSONPointer? = nil
+    target: (any EvaluableSchema)? = nil
   ) -> Outcome {
     let cause = Int(log.failures.last?.count ?? 0)
     log.failures.removeSubrange(mark ..< log.failures.count - cause)
@@ -219,7 +219,7 @@ package struct Evaluation: ~Copyable {
       keyword,
       .evaluationFailed(errors: []),
       causedByFailuresSince: mark,
-      targetLocation: targetLocation
+      target: target
     )
   }
 
@@ -311,7 +311,7 @@ package struct Evaluation: ~Copyable {
         reason: .referenceLoop,
         path: currentPath(),
         count: 1,
-        targetLocation: nil
+        target: nil
       )
     )
     return abandon(keyword, since: mark)
@@ -378,6 +378,8 @@ package struct SiblingResults {
   let firstAnnotation: Int
   /// Whether `minContains` allows `contains` to match nothing.
   let allowsNoMatches: Bool
+  /// Whether the instance is a string with a `contentMediaType`.
+  var hasMediaType = false
   /// Whether `if` succeeded.
   var condition: Bool?
   /// How many elements `prefixItems` applied to, if it succeeded.

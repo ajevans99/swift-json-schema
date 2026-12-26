@@ -153,14 +153,18 @@ extension JSONPointer: CustomStringConvertible, CustomDebugStringConvertible {
 }
 
 extension JSONPointer.Component {
-  fileprivate var token: String {
+  fileprivate var token: String { key.rawValue }
+
+  /// The member of an object that the component stands for.
+  var key: JSONKey {
     switch self {
-    case .index(let index): return String(index)
-    case .key(let key): return key.rawValue
+    case .index(let index): return JSONKey(String(index))
+    case .key(let key): return key
     }
   }
 
-  fileprivate var arrayIndex: Int? {
+  /// The element of an array that the component stands for, if it can.
+  var arrayIndex: Int? {
     switch self {
     case .index(let index):
       return index >= 0 ? index : nil
@@ -174,11 +178,11 @@ extension JSONPointer.Component {
 
   // Parsed numeric tokens and object-key locations identify the same pointer.
   static func == (lhs: Self, rhs: Self) -> Bool {
-    JSONKey(lhs.token) == JSONKey(rhs.token)
+    lhs.key == rhs.key
   }
 
   func hash(into hasher: inout Hasher) {
-    hasher.combine(JSONKey(token))
+    hasher.combine(key)
   }
 
   fileprivate var encodedFragment: String {
