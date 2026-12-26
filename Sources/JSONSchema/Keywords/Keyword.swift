@@ -40,6 +40,9 @@ protocol SubschemaContainer: Keyword {
 
 /// A keyword that asserts or annotates something about an instance.
 package protocol EvaluatedKeyword: Keyword {
+  /// Whether the keyword never affects the outcome.
+  var onlyAnnotates: Bool { get }
+
   /// Evaluates the keyword and leaves its annotations and failures in the evaluation. The
   /// siblings are what the keywords before this one in the same schema object found out.
   func evaluate(
@@ -51,6 +54,7 @@ package protocol EvaluatedKeyword: Keyword {
 
 extension EvaluatedKeyword {
   package var evaluated: (any EvaluatedKeyword)? { self }
+  package var onlyAnnotates: Bool { false }
 }
 
 extension FailureSource where Self: EvaluatedKeyword {

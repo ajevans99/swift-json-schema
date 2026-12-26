@@ -69,6 +69,11 @@ public final class Context: Sendable {
   /// Validators used when the ``Keywords.Format`` keyword is present.
   var formatValidators: [String: any FormatValidator] { storage.formats }
 
+  /// Whether evaluating the same schema and instance again is certain to have the same result.
+  var hasOnlyPureFormatValidators: Bool {
+    storage.formats.values.allSatisfy { $0 is any PureFormatValidator }
+  }
+
   /// Identifies a schema compiled for a dynamic anchor found in a dynamic scope.
   struct DynamicTargetKey: Hashable, Sendable {
     let document: URL

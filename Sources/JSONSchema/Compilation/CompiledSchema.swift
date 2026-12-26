@@ -20,9 +20,13 @@ final class CompiledSchema: Sendable {
   private let verdict: Bool?
   /// The keywords that evaluation involves, in the order it needs them.
   private let evaluatedKeywords: ContiguousArray<any EvaluatedKeyword>
+  /// The ones that can affect the outcome.
+  private let decisiveKeywords: ContiguousArray<any EvaluatedKeyword>
   /// Keywords without a definition, which are annotations with their own value, sorted by name.
   private let unknownKeywords: ContiguousArray<UnknownKeyword>
   private let allowsNoMatches: Bool
+  /// Whether it has `unevaluatedProperties` or `unevaluatedItems`.
+  private let dependsOnEvaluatedChildren: Bool
 
   /// Whether its keywords or those of the schemas inside it may be limited by a vocabulary.
   private let inheritsVocabularies: Bool
@@ -77,8 +81,10 @@ final class CompiledSchema: Sendable {
     self.appliesInPlace = false
     self.verdict = verdict
     self.evaluatedKeywords = []
+    self.decisiveKeywords = []
     self.unknownKeywords = []
     self.allowsNoMatches = false
+    self.dependsOnEvaluatedChildren = false
     self.inheritsVocabularies = false
     self.limitsVocabularies = false
   }
@@ -169,8 +175,13 @@ final class CompiledSchema: Sendable {
     self.appliesInPlace = appliesInPlace
     self.verdict = nil
     self.evaluatedKeywords = evaluatedKeywords
+    self.decisiveKeywords =
+      evaluatedKeywords.contains(where: \.onlyAnnotates)
+      ? evaluatedKeywords.filter { !$0.onlyAnnotates } : evaluatedKeywords
     self.unknownKeywords = unknownKeywords
     self.allowsNoMatches = value(table.minContains)?.exactInteger == 0
+    self.dependsOnEvaluatedChildren =
+      known.contains(table.unevaluatedItems) || known.contains(table.unevaluatedProperties)
     self.inheritsVocabularies = inherited != nil
     self.limitsVocabularies = inactive != nil
   }
@@ -211,23 +222,27 @@ final class CompiledSchema: Sendable {
     }
 
     let scope = evaluation.dynamicScope.enter(self)
+    let evaluated = evaluation.startTracking(if: dependsOnEvaluatedChildren)
 
-    var siblings = SiblingResults(
-      firstAnnotation: evaluation.annotationCount,
-      allowsNoMatches: allowsNoMatches
-    )
+    var siblings = SiblingResults(allowsNoMatches: allowsNoMatches)
     var outcome = Evaluation.Outcome.valid
-    for keyword in evaluatedKeywords {
-      let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
-      if result != .valid {
-        outcome = result
+    // Loop over the properties themselves. Passing them on would retain them and their elements.
+    if evaluation.isRecording {
+      for keyword in evaluatedKeywords {
+        let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
+        if result != .valid { outcome = result }
+        if result == .incomplete { break }
+      }
+      for keyword in unknownKeywords { evaluation.annotate(keyword) }
+    } else {
+      for keyword in decisiveKeywords {
+        let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
+        if result != .valid { outcome = result }
         if result == .incomplete { break }
       }
     }
-    for keyword in unknownKeywords {
-      evaluation.annotate(keyword)
-    }
 
+    evaluation.stopTracking(dependsOnEvaluatedChildren, after: evaluated)
     evaluation.dynamicScope.leave(to: scope)
     return outcome
   }

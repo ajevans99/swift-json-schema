@@ -192,7 +192,7 @@ struct ReferenceResolver {
 
   /// Resolves the reference outside of an evaluation, so with an empty dynamic scope.
   func resolveSchema(isDynamic: Bool) throws -> Schema {
-    var evaluation = Evaluation()
+    var evaluation = Evaluation(isRecording: false)
     let schema = try target(isDynamic: isDynamic, in: &evaluation).schema.takeUnretainedValue()
     if let external = resolution.read({ $0?.external }) { return external }
     return Schema(schema: schema, context: schema.context.retaining())

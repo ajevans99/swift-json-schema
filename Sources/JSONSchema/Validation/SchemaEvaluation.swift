@@ -69,7 +69,7 @@ package struct SchemaEvaluation: Sendable {
 
 extension Schema {
   package func evaluate(_ instance: JSONValue) -> SchemaEvaluation {
-    var evaluation = Evaluation()
+    var evaluation = Evaluation(isRecording: true)
     evaluation.startRecording()
     let outcome = evaluate(instance, in: &evaluation)
     let recorded = evaluation.finishRecording()

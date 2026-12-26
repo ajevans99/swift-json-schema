@@ -7,6 +7,8 @@ extension MetadataKeyword {
     "https://json-schema.org/draft/2020-12/vocab/meta-data"
   }
 
+  package var onlyAnnotates: Bool { true }
+
   package func evaluate(
     _ instance: JSONValue,
     beside siblings: inout SiblingResults,
@@ -24,6 +26,8 @@ extension ContentKeyword {
   package static var vocabulary: String {
     "https://json-schema.org/draft/2020-12/vocab/content"
   }
+
+  package var onlyAnnotates: Bool { true }
 
   package func evaluate(
     _ instance: JSONValue,

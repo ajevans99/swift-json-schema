@@ -31,23 +31,11 @@ struct EvaluationLog: Sendable {
       case listed(start: Int32, count: Int32)
     }
 
-    /// Whether the annotation tells `unevaluatedProperties` or `unevaluatedItems` something.
-    enum Role: Sendable {
-      case evaluatedProperties
-      case unevaluatedProperties
-      case evaluatedItems
-      case unevaluatedItems
-      case other
-    }
-
     /// The owner of the log keeps the schema alive. Not retaining the keyword means that copying
     /// and dropping records needs no reference counting.
     unowned(unsafe) let keyword: any AnnotatingKeyword
     let value: Value
-    let role: Role
     let path: Int32
-    /// The previous annotation of the same location, or -1.
-    let previous: Int32
   }
 
   struct Failure: Sendable {

@@ -9,7 +9,7 @@ extension EvaluatedKeyword {
     annotations: inout [any AnyAnnotation]
   ) throws(ValidationIssue) {
     var siblings = siblings
-    var evaluation = Evaluation()
+    var evaluation = Evaluation(isRecording: true)
     let outcome = evaluate(instance, beside: &siblings, in: &evaluation)
     let report = EvaluationReport(
       schema: Schema(accepting: true),
@@ -38,7 +38,7 @@ extension EvaluatedKeyword {
 
 extension SiblingResults {
   init(matchCount: Int? = nil, prefixItemCount: Int = 0) {
-    self.init(firstAnnotation: 0, allowsNoMatches: false)
+    self.init(allowsNoMatches: false)
     self.matchCount = matchCount
     self.prefixItemCount = prefixItemCount
   }

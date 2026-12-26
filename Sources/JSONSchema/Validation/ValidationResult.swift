@@ -40,11 +40,14 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
     )
   }
 
-  init(_ report: EvaluationReport, outcome: Evaluation.Outcome) {
+  init(_ report: consuming EvaluationReport, outcome: Evaluation.Outcome) {
     self.isValid = outcome == .valid
     self.keywordLocation = report.schema.location
     self.instanceLocation = report.instanceLocation
-    self.details = .reported(ReportedDetails(report), isComplete: outcome != .incomplete)
+    self.details = .reported(
+      ReportedDetails(report, isValid: isValid),
+      isComplete: outcome != .incomplete
+    )
   }
 
   private struct GivenDetails: Sendable {
@@ -130,49 +133,63 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
   }
 }
 
-/// The parts of a result that are built from the log of the evaluation when they are first used.
+/// The parts of a result that are only worked out when they are first used.
 ///
 /// Callers often only need to know whether the instance is valid, and describing every error and
 /// annotation takes longer than the evaluation itself.
 private struct ReportedDetails: Sendable {
   private struct State: Sendable {
-    let report: EvaluationReport
+    var report: EvaluationReport
     var errors: [ValidationError]??
     var annotations: [AnyAnnotation]??
   }
 
   private let state: LockIsolated<State>
 
-  init(_ report: EvaluationReport) {
-    state = LockIsolated(State(report: report))
+  init(_ report: consuming EvaluationReport, isValid: Bool) {
+    // If the instance is valid, there is no need to look for errors. But the result of a boolean
+    // schema always has a list.
+    let errors: [ValidationError]?? =
+      isValid ? .some(report.schema.schema.isBoolean ? [] : nil) : .none
+    state = LockIsolated(State(report: report, errors: errors))
   }
 
   var absoluteKeywordLocation: URL? {
     let schema = state.read { $0.report.schema }
-    return withExtendedLifetime(schema.context) { schema.schema.absoluteLocation }
+    return withExtendedLifetime(schema) { schema.schema.absoluteLocation }
   }
 
-  // Both are built outside the lock. The first one that is stored wins.
+  // Everything is worked out outside the lock. What is stored first wins.
 
   var errors: [ValidationError]? {
-    if let errors = state.read({ $0.errors }) { return errors }
-    let report = state.read { $0.report }
+    if let known = state.read({ $0.errors }) { return known }
+    let report = recordedReport
     let errors = withExtendedLifetime(report) { report.errors }
     return state.withLock { state in
-      if let stored = state.errors { return stored }
+      if let known = state.errors { return known }
       state.errors = .some(errors)
       return errors
     }
   }
 
   var annotations: [AnyAnnotation]? {
-    if let annotations = state.read({ $0.annotations }) { return annotations }
-    let report = state.read { $0.report }
+    if let known = state.read({ $0.annotations }) { return known }
+    let report = recordedReport
     let annotations = withExtendedLifetime(report) { report.annotations }
     return state.withLock { state in
-      if let stored = state.annotations { return stored }
+      if let known = state.annotations { return known }
       state.annotations = .some(annotations)
       return annotations
+    }
+  }
+
+  private var recordedReport: EvaluationReport {
+    let report = state.read { $0.report }
+    guard report.log == nil else { return report }
+    let recorded = report.recorded()
+    return state.withLock { state in
+      if state.report.log == nil { state.report = recorded }
+      return state.report
     }
   }
 }

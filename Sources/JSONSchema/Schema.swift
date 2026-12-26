@@ -7,12 +7,15 @@ public struct Schema: ValidatableSchema {
     /// Keeps the storage that the compiled schema borrows alive, unless this schema is cached in
     /// it.
     let context: Context
+    /// Whether results can evaluate an instance again to describe the outcome.
+    let isRepeatable: Bool
     /// What earlier evaluations found out, unless there are no references to find out about.
     let knowledge: LockIsolated<Knowledge>?
 
     init(schema: CompiledSchema, context: Context) {
       self.schema = schema
       self.context = context
+      self.isRepeatable = context.hasOnlyPureFormatValidators
       self.knowledge =
         context.hasReferences
         ? LockIsolated(Knowledge(anchorVersion: context.dynamicAnchorVersion)) : nil
@@ -119,7 +122,10 @@ public struct Schema: ValidatableSchema {
   /// Each call is an independent evaluation, including calls made reentrantly by a custom format
   /// validator.
   public func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
-    var evaluation = Evaluation()
+    // Few callers look at errors and annotations, and evaluating an instance takes much less time
+    // than describing the outcome. So that is left to the result, unless a format validator might
+    // give another answer by then.
+    var evaluation = Evaluation(isRecording: !storage.isRepeatable)
     let outcome = evaluate(instance, in: &evaluation)
     return ValidationResult(
       EvaluationReport(
@@ -127,41 +133,44 @@ public struct Schema: ValidatableSchema {
         instance: instance,
         rootLocation: location,
         instanceLocation: location,
-        log: evaluation.log
+        log: evaluation.isRecording ? evaluation.log : nil
       ),
       outcome: outcome
     )
   }
 
+  /// Evaluates an instance and records what a report describes.
+  func record(_ instance: JSONValue) -> EvaluationLog {
+    var evaluation = Evaluation(isRecording: true)
+    _ = evaluate(instance, in: &evaluation)
+    return evaluation.log
+  }
+
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {
     withExtendedLifetime(storage) {
-      let context = storage.schema.context
       guard let sharedKnowledge = storage.knowledge else {
         // Without references, anchors don't matter.
-        evaluation.dynamicScope = DynamicScope(context: context, anchorVersion: 0)
+        evaluation.dynamicScope = DynamicScope(context: storage.schema.context, anchorVersion: 0)
         return storage.schema.evaluate(instance, in: &evaluation)
       }
 
-      let known = sharedKnowledge.read { $0 }
-      evaluation.resolvedReferences = known.references
+      let knownVersion = sharedKnowledge.withLock {
+        evaluation.resolvedReferences = $0.references
+        return $0.anchorVersion
+      }
       evaluation.dynamicScope = DynamicScope(
-        context: context,
-        anchorVersion: known.anchorVersion
+        context: storage.schema.context,
+        anchorVersion: knownVersion
       )
+      let knownCount = evaluation.resolvedReferences.count
       let outcome = storage.schema.evaluate(instance, in: &evaluation)
 
-      let updated = Knowledge(
-        anchorVersion: evaluation.dynamicScope.anchorVersion,
-        references: evaluation.resolvedReferences
-      )
-      if updated.references.count > known.references.count
-        || updated.anchorVersion > known.anchorVersion
-      {
+      let version = evaluation.dynamicScope.anchorVersion
+      if evaluation.resolvedReferences.count > knownCount || version > knownVersion {
+        let references = evaluation.resolvedReferences
         sharedKnowledge.withLock {
-          $0.anchorVersion = max($0.anchorVersion, updated.anchorVersion)
-          if $0.references.count < updated.references.count {
-            $0.references = updated.references
-          }
+          $0.anchorVersion = max($0.anchorVersion, version)
+          if $0.references.count < references.count { $0.references = references }
         }
       }
       return outcome

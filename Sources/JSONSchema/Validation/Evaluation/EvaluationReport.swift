@@ -1,7 +1,7 @@
 import Foundation
 import OrderedCollections
 
-/// Describes what an evaluation found out, from its log.
+/// Describes what an evaluation found out.
 struct EvaluationReport: Sendable {
   /// Keeps the keywords that the log refers to alive.
   let schema: Schema
@@ -10,20 +10,30 @@ struct EvaluationReport: Sendable {
   let rootLocation: JSONPointer
   /// The part of the instance that the schema was applied to.
   let instanceLocation: JSONPointer
-  let log: EvaluationLog
+  /// The log of the evaluation. If it is missing, the instance has to be evaluated again.
+  let log: EvaluationLog?
+
+  /// The report with a log.
+  func recorded() -> EvaluationReport {
+    guard log == nil else { return self }
+    return EvaluationReport(
+      schema: schema,
+      instance: instance,
+      rootLocation: rootLocation,
+      instanceLocation: instanceLocation,
+      log: schema.record(instance)
+    )
+  }
 
   var errors: [ValidationError]? {
-    guard !log.failures.isEmpty else {
-      // The result of a boolean schema always has a list.
-      return schema.schema.isBoolean ? [] : nil
-    }
-    var locations = InstanceLocations(self)
-    return errors(in: 0 ..< log.failures.count, at: &locations)
+    guard let log, !log.failures.isEmpty else { return nil }
+    var locations = InstanceLocations(paths: log.paths, root: (rootLocation, instance))
+    return errors(in: 0 ..< log.failures.count, of: log, at: &locations)
   }
 
   var annotations: [any AnyAnnotation]? {
-    guard !log.annotations.isEmpty else { return nil }
-    var locations = InstanceLocations(self)
+    guard let log, !log.annotations.isEmpty else { return nil }
+    var locations = InstanceLocations(paths: log.paths, root: (rootLocation, instance))
     var container = AnnotationContainer(mayRepeat: log.mayRepeatAnnotations)
     for record in log.annotations {
       let (pointer, instance) = locations[record.path]
@@ -39,6 +49,7 @@ struct EvaluationReport: Sendable {
 
   private func errors(
     in range: Range<Int>,
+    of log: EvaluationLog,
     at locations: inout InstanceLocations
   ) -> [ValidationError] {
     // Each failure comes right after its causes, so failures are found from last to first.
@@ -54,7 +65,7 @@ struct EvaluationReport: Sendable {
         return failure.source.makeError(
           failure,
           at: locations[failure.path],
-          causes: errors(in: index + 1 - Int(failure.count) ..< index, at: &locations)
+          causes: errors(in: index + 1 - Int(failure.count) ..< index, of: log, at: &locations)
         )
       }
   }
@@ -67,13 +78,6 @@ struct InstanceLocations {
   private let paths: ContiguousArray<EvaluationLog.PathStep>
   private let root: Location
   private var found: [Location?]
-
-  init(_ report: EvaluationReport) {
-    self.init(
-      paths: report.log.paths,
-      root: (report.rootLocation, report.instance)
-    )
-  }
 
   init(paths: ContiguousArray<EvaluationLog.PathStep>, root: Location) {
     self.paths = paths

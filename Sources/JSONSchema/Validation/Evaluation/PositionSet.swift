@@ -23,7 +23,10 @@ struct PositionSet: Sendable {
   }
 
   mutating func insert(allBelow count: Int) {
-    for position in 0 ..< count { insert(position) }
+    low |= count < 64 ? 1 &<< UInt64(count) &- 1 : .max
+    if count > 64 {
+      for position in 64 ..< count { insert(position) }
+    }
   }
 
   @inline(__always)

@@ -11,6 +11,8 @@ struct KeywordTable: Sendable {
   let vocabulary: Int
   let identifier: Int
   let minContains: Int
+  let unevaluatedItems: Int
+  let unevaluatedProperties: Int
 
   init(_ types: [any Keyword.Type]) {
     precondition(types.count <= UInt64.bitWidth)
@@ -24,6 +26,8 @@ struct KeywordTable: Sendable {
     self.vocabulary = order(of: Keywords.Vocabulary.self)
     self.identifier = order(of: Keywords.Identifier.self)
     self.minContains = order(of: Keywords.MinContains.self)
+    self.unevaluatedItems = order(of: Keywords.UnevaluatedItems.self)
+    self.unevaluatedProperties = order(of: Keywords.UnevaluatedProperties.self)
   }
 
   func order(of name: JSONKey) -> Int? { orders.position(of: name) }

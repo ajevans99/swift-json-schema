@@ -7,6 +7,9 @@ public protocol FormatValidator: Sendable {
   func validate(_ value: String) -> Bool
 }
 
+/// A validator that always gives the same answer for a string, without any side effects.
+protocol PureFormatValidator: FormatValidator {}
+
 public enum DefaultFormatValidators {
   /// Collection of the default validators provided by ``JSONSchema``.
   public static var all: [any FormatValidator] {

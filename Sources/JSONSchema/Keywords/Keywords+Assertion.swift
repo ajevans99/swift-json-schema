@@ -509,6 +509,8 @@ extension Keywords {
 
     private let validator: (any FormatValidator)?
 
+    package var onlyAnnotates: Bool { validator == nil }
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context

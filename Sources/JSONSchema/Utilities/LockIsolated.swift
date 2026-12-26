@@ -23,7 +23,7 @@ package struct LockIsolated<Value: Sendable>: Sendable {
   #if canImport(Darwin)
     private let lock: OSAllocatedUnfairLock<Value>
 
-    package init(_ value: Value) {
+    package init(_ value: consuming Value) {
       // The checked initializer only accepts `sending` values; `Value` is already `Sendable`.
       lock = OSAllocatedUnfairLock(uncheckedState: value)
     }
@@ -41,12 +41,12 @@ package struct LockIsolated<Value: Sendable>: Sendable {
   #else
     private final class Storage: Sendable {
       let mutex: Mutex<Value>
-      init(_ value: Value) { mutex = Mutex(value) }
+      init(_ value: consuming Value) { mutex = Mutex(value) }
     }
 
     private let storage: Storage
 
-    package init(_ value: Value) { storage = Storage(value) }
+    package init(_ value: consuming Value) { storage = Storage(value) }
 
     package func withLock<Result: Sendable, Failure: Error>(
       _ body: (inout Value) throws(Failure) -> Result

@@ -90,10 +90,10 @@ extension Keywords {
       }
 
       siblings.prefixItemCount = count
+      evaluation.markEvaluated(allBelow: count)
       evaluation.annotate(
         self,
-        count == elements.count ? .all : .first(Int32(truncatingIfNeeded: count)),
-        as: .evaluatedItems
+        count == elements.count ? .all : .first(Int32(truncatingIfNeeded: count))
       )
       return .valid
     }
@@ -151,7 +151,8 @@ extension Keywords {
         return evaluation.conclude(self, since: failures)
       }
 
-      evaluation.annotate(self, .all, as: .evaluatedItems)
+      evaluation.markEvaluated(allBelow: elements.count)
+      evaluation.annotate(self, .all)
       return .valid
     }
   }
@@ -233,13 +234,8 @@ extension Keywords {
       }
 
       siblings.matchCount = matchCount
-      evaluation.annotate(
-        self,
-        positions: matches,
-        count: matchCount,
-        of: elements.count,
-        as: .evaluatedItems
-      )
+      evaluation.markEvaluated(matches)
+      evaluation.annotate(self, positions: matches, count: matchCount, of: elements.count)
       return .valid
     }
 
@@ -319,13 +315,8 @@ extension Keywords {
       // See JSON Schema 2020-12 core §10.3.2.1: the annotation is "the set
       // of instance property names matched by this keyword."
       siblings.namedMembers.formUnion(matches)
-      evaluation.annotate(
-        self,
-        positions: matches,
-        count: matchCount,
-        of: members.count,
-        as: .evaluatedProperties
-      )
+      evaluation.markEvaluated(matches)
+      evaluation.annotate(self, positions: matches, count: matchCount, of: members.count)
       return evaluation.conclude(self, since: failures)
     }
   }
@@ -400,13 +391,8 @@ extension Keywords {
       // the property names this keyword applied to, even when one or more
       // sub-validations failed.
       siblings.namedMembers.formUnion(matches)
-      evaluation.annotate(
-        self,
-        positions: matches,
-        count: matchCount,
-        of: members.count,
-        as: .evaluatedProperties
-      )
+      evaluation.markEvaluated(matches)
+      evaluation.annotate(self, positions: matches, count: matchCount, of: members.count)
       return evaluation.conclude(self, since: failures)
     }
   }
@@ -453,13 +439,8 @@ extension Keywords {
       // See `Properties` for the rationale: `unevaluatedProperties` must see
       // every property name this keyword applied to, even when one or more
       // sub-validations failed.
-      evaluation.annotate(
-        self,
-        positions: matches,
-        count: matchCount,
-        of: members.count,
-        as: .evaluatedProperties
-      )
+      evaluation.markEvaluated(matches)
+      evaluation.annotate(self, positions: matches, count: matchCount, of: members.count)
       return evaluation.conclude(self, since: failures)
     }
   }
@@ -924,12 +905,7 @@ extension Keywords {
       guard case .array(let elements) = instance,
         // Nested unevaluatedItems take precedence.
         // See "unevaluatedItems with nested unevaluatedItems" from JSON schema test suite.
-        let evaluated = evaluation.evaluatedPositions(
-          since: siblings.firstAnnotation,
-          evaluated: .evaluatedItems,
-          unevaluated: .unevaluatedItems,
-          of: elements.count
-        )
+        let evaluated = evaluation.evaluatedPositions
       else { return .valid }
 
       let failures = evaluation.failureCount
@@ -945,7 +921,8 @@ extension Keywords {
         if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
       if hasUnevaluatedItems, evaluation.failureCount == failures {
-        evaluation.annotate(self, .all, as: .unevaluatedItems)
+        evaluation.markAllEvaluated()
+        evaluation.annotate(self, .all)
       }
       return evaluation.conclude(self, since: failures)
     }
@@ -983,12 +960,7 @@ extension Keywords {
         // Nested unevaluatedProperties take precedence.
         // See "unevaluatedProperties with nested unevaluatedProperties" from JSON schema test
         // suite.
-        let evaluated = evaluation.evaluatedPositions(
-          since: siblings.firstAnnotation,
-          evaluated: .evaluatedProperties,
-          unevaluated: .unevaluatedProperties,
-          of: members.count
-        )
+        let evaluated = evaluation.evaluatedPositions
       else { return .valid }
 
       let failures = evaluation.failureCount
@@ -1006,13 +978,8 @@ extension Keywords {
         matchCount += 1
       }
       if evaluation.failureCount == failures {
-        evaluation.annotate(
-          self,
-          positions: matches,
-          count: matchCount,
-          of: members.count,
-          as: .unevaluatedProperties
-        )
+        evaluation.markAllEvaluated()
+        evaluation.annotate(self, positions: matches, count: matchCount, of: members.count)
       }
       return evaluation.conclude(self, since: failures)
     }

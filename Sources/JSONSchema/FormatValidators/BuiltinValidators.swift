@@ -369,3 +369,16 @@ public struct URIReferenceFormatValidator: FormatValidator {
     URIFormatValidator.validateReference(value, requiresScheme: false)
   }
 }
+
+// MARK: - Purity
+
+extension DateTimeFormatValidator: PureFormatValidator {}
+extension DateFormatValidator: PureFormatValidator {}
+extension TimeFormatValidator: PureFormatValidator {}
+extension EmailFormatValidator: PureFormatValidator {}
+extension HostnameFormatValidator: PureFormatValidator {}
+extension IPv4FormatValidator: PureFormatValidator {}
+extension IPv6FormatValidator: PureFormatValidator {}
+extension UUIDFormatValidator: PureFormatValidator {}
+extension URIFormatValidator: PureFormatValidator {}
+extension URIReferenceFormatValidator: PureFormatValidator {}

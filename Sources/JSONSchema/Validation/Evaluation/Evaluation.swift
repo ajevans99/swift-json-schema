@@ -1,9 +1,12 @@
 /// One evaluation of a schema, and of everything it refers to, against one instance.
 ///
-/// Keywords receive the evaluation explicitly and leave their findings in its log. Everything
-/// that depends on the path taken so far, such as the current location and the dynamic scope, is
-/// here too, so evaluations never affect each other: not from different threads, nor when a
-/// format validator starts another one.
+/// Keywords receive the evaluation explicitly and tell it about their findings. Everything that
+/// depends on the path taken so far, such as the current location and the dynamic scope, is here
+/// too, so evaluations never affect each other: not from different threads, nor when a format
+/// validator starts another one.
+///
+/// Usually only the outcome matters. Findings are only left in a log if the evaluation records
+/// them.
 package struct Evaluation: ~Copyable {
   package enum Outcome {
     case valid
@@ -24,12 +27,26 @@ package struct Evaluation: ~Copyable {
     let position: Int32
     /// Its index in the log's paths, once a record needed it.
     var path: Int32?
-    /// The most recent annotation of the location, or -1.
-    var lastAnnotation: Int32 = -1
+    var evaluated = EvaluatedChildren()
   }
+
+  /// The members or elements of a location that keywords have applied subschemas to.
+  struct EvaluatedChildren {
+    /// Whether an `unevaluatedProperties` or `unevaluatedItems` depends on them.
+    fileprivate(set) var isTracked = false
+    fileprivate(set) var positions = PositionSet()
+    /// Whether such a keyword in a nested schema has already dealt with all others.
+    fileprivate(set) var isComplete = false
+  }
+
+  /// Whether to leave everything in the log that a report describes.
+  let isRecording: Bool
 
   private(set) var log = EvaluationLog()
   private var location = Location(position: 0, path: EvaluationLog.root)
+  /// How deep in the instance the location is.
+  private var depth = 0
+  /// The locations around it, if they are being recorded.
   private var enclosingLocations: ContiguousArray<Location> = []
 
   /// The dynamic scope, outermost first.
@@ -45,6 +62,10 @@ package struct Evaluation: ~Copyable {
   /// being recorded.
   private var recordings: ContiguousArray<[RecordedEvaluation]> = []
 
+  init(isRecording: Bool) {
+    self.isRecording = isRecording
+  }
+
   // MARK: - Subschemas
 
   /// Applies a subschema to the instance that its parent is being applied to.
@@ -54,27 +75,29 @@ package struct Evaluation: ~Copyable {
     keepingAnnotations policy: AnnotationPolicy = .ifValid,
     reference: String? = nil
   ) -> Outcome {
+    guard isRecording || location.evaluated.isTracked else {
+      return schema.evaluate(instance, in: &self)
+    }
+
     let annotationCount = log.annotations.count
     let positionCount = log.positions.count
-    let lastAnnotation = location.lastAnnotation
+    let evaluated = location.evaluated
 
     let outcome =
       recordings.isEmpty
       ? schema.evaluate(instance, in: &self)
       : record(schema, instance: instance, reference: reference)
 
-    if log.annotations.count > annotationCount {
-      let keep: Bool
+    let keepsAnnotations =
       switch policy {
-      case .always: keep = outcome != .incomplete
-      case .ifValid: keep = outcome == .valid
-      case .never: keep = false
+      case .always: outcome != .incomplete
+      case .ifValid: outcome == .valid
+      case .never: false
       }
-      if !keep {
-        log.annotations.removeLast(log.annotations.count - annotationCount)
-        log.positions.removeLast(log.positions.count - positionCount)
-        location.lastAnnotation = lastAnnotation
-      }
+    if !keepsAnnotations {
+      log.annotations.removeLast(log.annotations.count - annotationCount)
+      log.positions.removeLast(log.positions.count - positionCount)
+      location.evaluated = evaluated
     }
     return outcome
   }
@@ -87,8 +110,18 @@ package struct Evaluation: ~Copyable {
     at position: Int,
     keepingAnnotations policy: AnnotationPolicy = .ifValid
   ) -> Outcome {
+    depth += 1
+    defer { depth -= 1 }
+    guard isRecording else {
+      let enclosingLocation = location
+      location = Location(position: 0)
+      let outcome = schema.evaluate(child, in: &self)
+      location = enclosingLocation
+      return outcome
+    }
+
     enclosingLocations.append(location)
-    location = Location(position: Int32(truncatingIfNeeded: position), path: nil)
+    location = Location(position: Int32(truncatingIfNeeded: position))
     let outcome = apply(schema, to: child, keepingAnnotations: policy)
     location = enclosingLocations.removeLast()
     return outcome
@@ -105,22 +138,14 @@ package struct Evaluation: ~Copyable {
 
   // MARK: - Annotations
 
-  var annotationCount: Int { log.annotations.count }
-
   mutating func annotate(
     _ keyword: any AnnotatingKeyword,
-    _ value: EvaluationLog.Annotation.Value = .keywordValue,
-    as role: EvaluationLog.Annotation.Role = .other
+    _ value: EvaluationLog.Annotation.Value = .keywordValue
   ) {
-    let annotation = EvaluationLog.Annotation(
-      keyword: keyword,
-      value: value,
-      role: role,
-      path: currentPath(),
-      previous: location.lastAnnotation
+    guard isRecording else { return }
+    log.annotations.append(
+      EvaluationLog.Annotation(keyword: keyword, value: value, path: currentPath())
     )
-    location.lastAnnotation = Int32(truncatingIfNeeded: log.annotations.count)
-    log.annotations.append(annotation)
   }
 
   /// Annotates the instance with the positions of some of its `total` members or elements.
@@ -128,10 +153,10 @@ package struct Evaluation: ~Copyable {
     _ keyword: any AnnotatingKeyword,
     positions: PositionSet,
     count: Int,
-    of total: Int,
-    as role: EvaluationLog.Annotation.Role
+    of total: Int
   ) {
-    guard count < total else { return annotate(keyword, .all, as: role) }
+    guard isRecording else { return }
+    guard count < total else { return annotate(keyword, .all) }
     let start = log.positions.count
     if count > 0 {
       for position in 0 ..< total where positions.contains(position) {
@@ -143,43 +168,63 @@ package struct Evaluation: ~Copyable {
       .listed(
         start: Int32(truncatingIfNeeded: start),
         count: Int32(truncatingIfNeeded: count)
-      ),
-      as: role
+      )
     )
   }
 
-  /// The members or elements that annotations made since `start` say are evaluated, or `nil` if
-  /// `unevaluatedProperties` or `unevaluatedItems` has already dealt with the others.
-  func evaluatedPositions(
-    since start: Int,
-    evaluated: EvaluationLog.Annotation.Role,
-    unevaluated: EvaluationLog.Annotation.Role,
-    of total: Int
-  ) -> PositionSet? {
-    var result = PositionSet()
-    var next = Int(location.lastAnnotation)
-    while next >= start {
-      let annotation = log.annotations[next]
-      if annotation.role == unevaluated { return nil }
-      if annotation.role == evaluated {
-        switch annotation.value {
-        case .all: result.insert(allBelow: total)
-        case .first(let count): result.insert(allBelow: Int(count))
-        case .listed(let start, let count):
-          for position in log.positions[Int(start) ..< Int(start) + Int(count)] {
-            result.insert(Int(position))
-          }
-        case .keywordValue: break
-        }
-      }
-      next = Int(annotation.previous)
+  // MARK: - Evaluated children
+
+  /// Starts to keep track of evaluated children if one of a schema's keywords depends on them.
+  /// Such a keyword only knows about the ones that its own schema evaluates.
+  @inline(__always)
+  mutating func startTracking(if isNecessary: Bool) -> EvaluatedChildren {
+    let evaluated = location.evaluated
+    if isNecessary {
+      location.evaluated = EvaluatedChildren()
+      location.evaluated.isTracked = true
     }
-    return result
+    return evaluated
+  }
+
+  /// Ends what ``startTracking(if:)`` started, and adds what the schema evaluated to what the
+  /// schemas around it did.
+  @inline(__always)
+  mutating func stopTracking(_ wasNecessary: Bool, after evaluated: EvaluatedChildren) {
+    guard wasNecessary else { return }
+    var evaluated = evaluated
+    if evaluated.isTracked {
+      evaluated.positions.formUnion(location.evaluated.positions)
+      evaluated.isComplete = evaluated.isComplete || location.evaluated.isComplete
+    }
+    location.evaluated = evaluated
+  }
+
+  /// Takes note that a keyword applied subschemas to some children.
+  @inline(__always)
+  mutating func markEvaluated(_ positions: PositionSet) {
+    if location.evaluated.isTracked { location.evaluated.positions.formUnion(positions) }
+  }
+
+  /// Takes note that a keyword applied subschemas to the first children.
+  @inline(__always)
+  mutating func markEvaluated(allBelow count: Int) {
+    if location.evaluated.isTracked { location.evaluated.positions.insert(allBelow: count) }
+  }
+
+  /// Takes note that `unevaluatedProperties` or `unevaluatedItems` dealt with all other children.
+  mutating func markAllEvaluated() {
+    location.evaluated.isComplete = true
+  }
+
+  /// The children that have been evaluated, or `nil` if there is nothing left to do about others.
+  var evaluatedPositions: PositionSet? {
+    location.evaluated.isComplete ? nil : location.evaluated.positions
   }
 
   // MARK: - Failures
 
-  var failureCount: Int { log.failures.count }
+  /// The number of failures so far, except for discarded ones.
+  private(set) var failureCount = 0
 
   /// Records that a schema or keyword failed, because of the failures since `cause` if given. The
   /// source can describe the failure from the instance and the detail.
@@ -190,19 +235,19 @@ package struct Evaluation: ~Copyable {
     target: Unmanaged<CompiledSchema>? = nil
   ) -> Outcome {
     let reason = EvaluationLog.Failure.Reason.described(detail: Int32(truncatingIfNeeded: detail))
-    record(source, reason, since: cause ?? log.failures.count, target: target)
+    record(source, reason, since: cause ?? failureCount, target: target)
     return .invalid
   }
 
   /// Records that a keyword failed because of an issue that it can't work out again.
   mutating func fail(_ keyword: any FailureSource, _ issue: ValidationIssue) -> Outcome {
-    record(keyword, .issue(issue), since: log.failures.count)
+    record(keyword, .issue(issue), since: failureCount)
     return issue.isEvaluationFailure ? .incomplete : .invalid
   }
 
   /// The outcome of a keyword that fails if any subschema it applied since `mark` did.
   mutating func conclude(_ keyword: any FailureSource, since mark: Int) -> Outcome {
-    log.failures.count > mark ? fail(keyword, causedByFailuresSince: mark) : .valid
+    failureCount > mark ? fail(keyword, causedByFailuresSince: mark) : .valid
   }
 
   /// The outcome of a keyword whose last subschema couldn't be evaluated. That is all there is to
@@ -212,8 +257,11 @@ package struct Evaluation: ~Copyable {
     since mark: Int,
     target: Unmanaged<CompiledSchema>? = nil
   ) -> Outcome {
-    let cause = Int(log.failures.last?.count ?? 0)
-    log.failures.removeSubrange(mark ..< log.failures.count - cause)
+    if isRecording {
+      let cause = Int(log.failures.last?.count ?? 0)
+      log.failures.removeSubrange(mark ..< log.failures.count - cause)
+      failureCount = log.failures.count
+    }
     record(keyword, .incomplete, since: mark, target: target)
     return .incomplete
   }
@@ -224,6 +272,8 @@ package struct Evaluation: ~Copyable {
     since cause: Int,
     target: Unmanaged<CompiledSchema>? = nil
   ) {
+    failureCount += 1
+    guard isRecording else { return }
     log.failures.append(
       EvaluationLog.Failure(
         source: source,
@@ -237,7 +287,8 @@ package struct Evaluation: ~Copyable {
 
   /// Drops the failures of a subschema that didn't need to be valid.
   mutating func discardFailures(since mark: Int) {
-    log.failures.removeLast(log.failures.count - mark)
+    if isRecording { log.failures.removeLast(failureCount - mark) }
+    failureCount = mark
   }
 
   // MARK: - Locations
@@ -294,7 +345,6 @@ package struct Evaluation: ~Copyable {
 
     // References that were followed for the same location are the innermost ones. Stopping at
     // the first other location keeps deeply recursive instances cheap.
-    let depth = enclosingLocations.count
     for active in activeReferences.reversed() {
       guard active.depth == depth else { break }
       if active.target._withUnsafeGuaranteedRef({ $0.isSameSchema(as: target) }),
@@ -320,7 +370,7 @@ package struct Evaluation: ~Copyable {
   /// Records that a reference leads back to itself without moving into the instance. A loop has
   /// no outcome, so it must not count as a failure that `not` could turn into success.
   mutating func failLoop(_ keyword: any FailureSource) -> Outcome {
-    let mark = log.failures.count
+    let mark = failureCount
     record(keyword, .referenceLoop, since: mark)
     return abandon(keyword, since: mark)
   }
@@ -382,8 +432,6 @@ package struct Evaluation: ~Copyable {
 /// What the keywords of one schema object found out about the instance so far, for the keywords
 /// beside them that depend on it.
 package struct SiblingResults {
-  /// How many annotations there were before the first keyword.
-  let firstAnnotation: Int
   /// Whether `minContains` allows `contains` to match nothing.
   let allowsNoMatches: Bool
   /// Whether the instance is a string with a `contentMediaType`.
