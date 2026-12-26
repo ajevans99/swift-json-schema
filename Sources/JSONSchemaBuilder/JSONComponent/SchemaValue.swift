@@ -38,6 +38,12 @@ public enum SchemaValue: Sendable, Equatable {
     }
   }
 
+  /// Reads or writes a keyword.
+  ///
+  /// Writing a keyword to a boolean schema first converts it to its equivalent object schema:
+  /// `true` becomes `{}` and `false` becomes `{"not": {}}`, which keeps rejecting every
+  /// instance. The `not` keyword is that rejection, so replacing or removing it changes what the
+  /// schema accepts. Writing `nil` to a boolean schema leaves it unchanged.
   public subscript(key: KeywordIdentifier) -> JSONValue? {
     get {
       switch self {
@@ -49,8 +55,11 @@ public enum SchemaValue: Sendable, Equatable {
     }
     set {
       switch self {
-      case .boolean:
-        self = .object([key: newValue!])
+      case .boolean(let allowed):
+        guard let newValue else { return }
+        var object: OrderedDictionary<KeywordIdentifier, JSONValue> = allowed ? [:] : ["not": [:]]
+        object[key] = newValue
+        self = .object(object)
       case .object(var dict):
         dict[key] = newValue
         self = .object(dict)
