@@ -1,0 +1,189 @@
+import Foundation
+import JSONSchema
+import Testing
+
+/// Resolving a reference can load documents and add anchors to the context, which may change where
+/// other references lead from then on. A result has to describe the evaluation that it is from,
+/// even though its errors are only worked out later.
+struct ChangingContextTests {
+  /// A document with a schema inside that references only find once the document has been loaded.
+  private let common: JSONValue = [
+    "$id": "https://example.com/common",
+    "$defs": ["address": ["$id": "https://example.com/address", "type": "object"]],
+  ]
+  private let list: JSONValue = [
+    "$id": "https://example.com/list",
+    "items": ["$dynamicRef": "#item"],
+    "$defs": ["item": ["$dynamicAnchor": "item", "type": "string"]],
+  ]
+
+  private func expectErrors(_ result: ValidationResult, _ keywords: [String]) {
+    #expect(!result.isValid)
+    var found: [String] = []
+    func collect(_ errors: [ValidationError]) {
+      for error in errors {
+        found.append(error.keyword)
+        collect(error.errors ?? [])
+      }
+    }
+    collect(result.errors ?? [])
+    #expect(found == keywords)
+    #expect(result.isEvaluationComplete)
+  }
+
+  @Test func referencesThatFailBeforeAnotherOneLoadsTheirDocument() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "oneOf": [
+          [
+            "properties": [
+              "billing": ["$ref": "https://example.com/address"],
+              "shipping": ["$ref": "https://example.com/common"],
+            ]
+          ]
+        ]
+      ],
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: ["https://example.com/common": common]
+      )
+    )
+    let first = schema.validate(["billing": [:], "shipping": [:]])
+    let second = schema.validate(["billing": [:], "shipping": [:]])
+    let third = schema.validate(["billing": 1, "shipping": [:]])
+    expectErrors(first, ["oneOf", "properties", "$ref"])
+    #expect(second.isValid)
+    #expect(second.errors == nil)
+    expectErrors(third, ["oneOf", "properties", "$ref", "type"])
+  }
+
+  @Test func documentsThatAreAddedToTheContextLater() throws {
+    let context = Context(dialect: .draft2020_12)
+    let schema = try Schema(
+      rawSchema: ["additionalProperties": ["$ref": "https://example.com/address"]],
+      context: context,
+      baseURI: #require(URL(string: "https://example.com/order"))
+    )
+    let before = schema.validate(["billing": [:]])
+    _ = try Schema(
+      rawSchema: common,
+      context: context,
+      baseURI: #require(URL(string: "https://example.com/common"))
+    )
+    let after = schema.validate(["billing": [:]])
+    expectErrors(before, ["additionalProperties", "$ref"])
+    #expect(after.isValid)
+    #expect(after.errors == nil)
+  }
+
+  /// `parts` isn't a keyword, so the anchor inside it is only known once a reference leads there.
+  @Test func anchorsThatAreFoundLater() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$id": "https://example.com/root",
+        "properties": [
+          "list": ["$ref": "https://example.com/list"], "part": ["$ref": "#/parts/item"],
+        ],
+        "parts": ["item": ["$dynamicAnchor": "item", "type": "integer"]],
+      ],
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: ["https://example.com/list": list]
+      )
+    )
+    let numbersBefore = schema.validate(["list": [1]])
+    let stringsBefore = schema.validate(["list": ["a"]])
+    #expect(schema.validate(["part": 1]).isValid)
+    let numbersAfter = schema.validate(["list": [1]])
+    let stringsAfter = schema.validate(["list": ["a"]])
+
+    expectErrors(numbersBefore, ["properties", "$ref", "items", "$dynamicRef", "type"])
+    #expect(stringsBefore.isValid)
+    #expect(stringsBefore.errors == nil)
+    #expect(numbersAfter.isValid)
+    #expect(numbersAfter.errors == nil)
+    expectErrors(stringsAfter, ["properties", "$ref", "items", "$dynamicRef", "type"])
+  }
+
+  /// Schemas that an evaluation is in already don't gain the anchors that it finds.
+  @Test func anchorsThatAreFoundInTheSameSchema() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$id": "https://example.com/root",
+        "$ref": "#/parts/item",
+        "$dynamicRef": "https://example.com/list#item",
+        "parts": ["item": ["$dynamicAnchor": "item", "type": "integer"]],
+      ],
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: ["https://example.com/list": list]
+      )
+    )
+    let before = schema.validate(1)
+    let after = schema.validate(1)
+    expectErrors(before, ["$dynamicRef", "type"])
+    #expect(after.isValid)
+    #expect(after.errors == nil)
+  }
+
+  /// The first branch is enough, but the anchor in the other one changes what comes after it.
+  @Test func anchorsInUnnecessaryBranches() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$id": "https://example.com/root",
+        "allOf": [
+          ["anyOf": [true, ["$ref": "#/parts/item"]]], ["$ref": "https://example.com/list"],
+        ],
+        "parts": ["item": ["$dynamicAnchor": "item", "type": "integer"]],
+      ],
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: ["https://example.com/list": list]
+      )
+    )
+    #expect(schema.validate([1]).isValid)
+    expectErrors(
+      schema.validate(["a"]),
+      ["allOf", "$ref", "items", "$dynamicRef", "type"]
+    )
+  }
+
+  /// The schemas have no identifier, so they share the anchors of the default one.
+  @Test func anchorsOfAnotherSchema() throws {
+    let context = Context(
+      dialect: .draft2020_12,
+      remoteSchema: ["https://example.com/list": list]
+    )
+    let schema = try Schema(rawSchema: ["$ref": "https://example.com/list"], context: context)
+    let before = schema.validate([1])
+    _ = try Schema(rawSchema: ["$dynamicAnchor": "item"], context: context)
+    let after = schema.validate([1])
+    expectErrors(before, ["$ref", "items", "$dynamicRef", "type"])
+    // The anchor now leads to the root of the first schema, which allows anything but lists.
+    #expect(after.isValid)
+    #expect(after.errors == nil)
+  }
+
+  @Test func concurrentEvaluationsDescribeTheirOwnOutcome() async throws {
+    for _ in 0 ..< 20 {
+      let schema = try Schema(
+        rawSchema: [
+          "properties": [
+            "billing": ["$ref": "https://example.com/address"],
+            "shipping": ["$ref": "https://example.com/common"],
+          ]
+        ],
+        context: Context(
+          dialect: .draft2020_12,
+          remoteSchema: ["https://example.com/common": common]
+        )
+      )
+      await withTaskGroup(of: ValidationResult.self) { group in
+        for _ in 0 ..< 8 {
+          group.addTask { schema.validate(["billing": [:], "shipping": [:]]) }
+        }
+        for await result in group { #expect(result.isValid == (result.errors == nil)) }
+      }
+    }
+  }
+}

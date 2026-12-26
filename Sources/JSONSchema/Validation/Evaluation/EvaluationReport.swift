@@ -16,6 +16,8 @@ struct EvaluationReport: Sendable {
   let rootLocation: JSONPointer
   /// The part of the instance that the schema was applied to.
   let instanceLocation: JSONPointer
+  /// The version of the context's anchors that the evaluation knew.
+  private let anchorVersion: Int
   /// The log of the evaluation. If it is missing, the instance has to be evaluated again.
   let log: EvaluationLog?
 
@@ -28,6 +30,7 @@ struct EvaluationReport: Sendable {
     instance: JSONValue,
     rootLocation: JSONPointer,
     instanceLocation: JSONPointer,
+    anchorVersion: Int = 0,
     log: EvaluationLog?
   ) {
     self.root = root
@@ -36,6 +39,7 @@ struct EvaluationReport: Sendable {
     self.instance = instance
     self.rootLocation = rootLocation
     self.instanceLocation = instanceLocation
+    self.anchorVersion = anchorVersion
     self.log = log
   }
 
@@ -55,7 +59,12 @@ struct EvaluationReport: Sendable {
       instance: instance,
       rootLocation: rootLocation,
       instanceLocation: instanceLocation,
-      log: root.record(instance, with: schema, inside: enclosingSchemas)
+      log: root.record(
+        instance,
+        with: schema,
+        inside: enclosingSchemas,
+        anchorVersion: anchorVersion
+      )
     )
   }
 

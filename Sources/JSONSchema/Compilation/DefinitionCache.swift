@@ -6,29 +6,63 @@ import OrderedJSON
 /// otherwise compile the same definition for each value, which takes longer than parsing most of
 /// them.
 package enum DefinitionCache {
+  private struct Entry: Sendable {
+    let schema: Schema
+    /// How much references could find before the first evaluation.
+    private let declarationCount: Int
+
+    init(definition: JSONValue) {
+      schema = Schema(definedBy: definition)
+      declarationCount = schema.context.declarationCount
+    }
+
+    /// Whether the schema is still like a new one. An evaluation can compile a part of it that
+    /// nothing else knew about. If that declares an identifier or an anchor, references may lead
+    /// elsewhere from then on.
+    var isLikeNew: Bool {
+      !schema.dependsOnDynamicScope || schema.context.declarationCount == declarationCount
+    }
+  }
+
   /// How many definitions to keep. Few programs parse values of more types over and over.
   private static let capacity = 64
-  private static let schemas = LockIsolated<[UInt64: Schema]>([:])
+  private static let entries = LockIsolated<[UInt64: Entry]>([:])
 
-  /// The schema with a definition, in a context without remote schemas or format validators.
-  package static func schema(definedBy definition: JSONValue) -> Schema {
+  /// Evaluates an instance with a definition, in a context without remote schemas or format
+  /// validators. Other evaluations with the same definition make no difference.
+  package static func evaluate(
+    _ instance: JSONValue,
+    with definition: JSONValue
+  ) -> SchemaEvaluation {
+    let entry = entry(for: definition)
+    if entry.isLikeNew {
+      let evaluation = entry.schema.evaluate(instance)
+      if entry.isLikeNew { return evaluation }
+    }
+    return Schema(definedBy: definition).evaluate(instance)
+  }
+
+  private static func entry(for definition: JSONValue) -> Entry {
     let hash = definition.quickHash
-    if let known = schemas.read({ $0[hash] }), known.rawSchema.isIdentical(to: definition) {
+    if let known = entries.read({ $0[hash] }), known.schema.rawSchema.isIdentical(to: definition) {
       return known
     }
 
-    let schema = Schema(definedBy: definition, context: Context(dialect: .draft2020_12))
-    schemas.withLock { schemas in
-      if schemas.count >= capacity { schemas.removeAll() }
-      schemas[hash] = schema
+    let entry = Entry(definition: definition)
+    entries.withLock { entries in
+      if entries.count >= capacity { entries.removeAll() }
+      entries[hash] = entry
     }
-    return schema
+    return entry
   }
 }
 
 extension Schema {
   /// Creates a schema that rejects everything if its definition is invalid.
-  package init(definedBy definition: JSONValue, context: Context) {
+  package init(
+    definedBy definition: JSONValue,
+    context: Context = Context(dialect: .draft2020_12)
+  ) {
     do {
       self = try Schema(rawSchema: definition, location: .init(), context: context)
     } catch {

@@ -34,8 +34,9 @@ public final class Context: Sendable {
     registry.read { $0.dynamicAnchors }
   }
 
-  func dynamicAnchors(of resource: URL) -> ResourceAnchors? {
-    registry.read { $0.dynamicAnchors[resource] }
+  /// The `$dynamicAnchor`s of a schema resource, and the version that they are from.
+  func dynamicAnchors(of resource: URL) -> (version: Int, anchors: ResourceAnchors?) {
+    registry.read { ($0.dynamicAnchorVersion, $0.dynamicAnchors[resource]) }
   }
 
   private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
@@ -55,6 +56,13 @@ public final class Context: Sendable {
   /// Whether the name of an anchor could be mistaken for a pointer.
   var hasPointerLikeAnchors: Bool {
     registry.read { $0.hasPointerLikeAnchors }
+  }
+
+  /// How many documents, identifiers and anchors references can find. They are only ever added.
+  var declarationCount: Int {
+    registry.read {
+      $0.documents.count + $0.identifiers.count + $0.anchors.count + $0.dynamicAnchorVersion
+    }
   }
 
   var dynamicAnchorVersion: Int {
@@ -87,7 +95,7 @@ public final class Context: Sendable {
     var identifiers: [URL: IdentifierLocation] = [:]
     var documents: [URL: SchemaDocument] = [:]
     var dynamicAnchors: [URL: ResourceAnchors] = [:]
-    /// Increments whenever a dynamic anchor is registered, invalidating memoized resource scopes.
+    /// Increments whenever a dynamic anchor is registered.
     var dynamicAnchorVersion = 0
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
@@ -225,10 +233,14 @@ public final class Context: Sendable {
     let document = baseURI.withoutFragment ?? baseURI
     registry.withLock {
       let anchors = $0.dynamicAnchors[document] ?? ResourceAnchors()
-      guard anchors[name] == nil else { return }
-      let anchor = ResourceAnchor(pointer: location, baseURI: baseURI)
-      $0.dynamicAnchors[document] = anchors.adding(anchor, named: name)
+      guard anchors[name, version: $0.dynamicAnchorVersion] == nil else { return }
       $0.dynamicAnchorVersion += 1
+      let anchor = ResourceAnchor(
+        pointer: location,
+        baseURI: baseURI,
+        version: $0.dynamicAnchorVersion
+      )
+      $0.dynamicAnchors[document] = anchors.adding(anchor, named: name)
     }
   }
 

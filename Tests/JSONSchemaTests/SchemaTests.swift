@@ -217,7 +217,9 @@ struct SchemaTests {
   @Test func metaschemaRejectsInvalidDefinitions() throws {
     let metaschema = try Dialect.draft2020_12.loadMetaSchema()
     let metaURL = try #require(URL(string: "https://json-schema.org/draft/2020-12/schema"))
-    let metaAnchor = try #require(metaschema.context.documentDynamicAnchors[metaURL]?["meta"])
+    let metaAnchor = try #require(
+      metaschema.context.documentDynamicAnchors[metaURL]?["meta", version: .max]
+    )
     #expect(metaAnchor.pointer == JSONPointer())
     let invalid: JSONValue = [
       "$defs": [

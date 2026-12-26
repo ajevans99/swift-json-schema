@@ -127,7 +127,7 @@ struct ParsingScope: Sendable {
       let instance = steps[index].instance
       switch steps[index].origin {
       case .root(let definition):
-        evaluation = DefinitionCache.schema(definedBy: definition).evaluate(instance)
+        evaluation = DefinitionCache.evaluate(instance, with: definition)
       case .keyword(let keyword, let member, let part):
         evaluation = evaluation?.child(of: keyword, at: member, appliedTo: part, instance: instance)
       case .branch, .reference:
@@ -144,7 +144,8 @@ struct ParsingScope: Sendable {
     return evaluation
   }
 
-  /// The evaluation of a branch of a composition, if its schema is equal to another one.
+  /// The evaluation of a branch of a composition with its outcome, if its schema is equal to
+  /// another one.
   mutating func branchEvaluation(
     of schema: JSONValue,
     keyword: any Keyword.Type,
@@ -156,7 +157,7 @@ struct ParsingScope: Sendable {
         .child(of: keyword, at: index.map(JSONPointer.Component.index), instance: instance),
       branch.hasSchema(schema, comparedBefore: &matches)
     else { return nil }
-    return branch
+    return branch.decided
   }
 
   /// The evaluation of the whole document.

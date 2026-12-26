@@ -18,7 +18,7 @@ extension ReferenceKeyword {
   package static var appliesInPlace: Bool { true }
   package var role: KeywordRole { .other(.references) }
 
-  /// Finds the target, or fails if there is none.
+  /// Finds the target. If there is none, the evaluation has failed or is undecided.
   @inline(__always)
   func target(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
     knownTarget(in: evaluation) ?? resolve(in: &evaluation)
@@ -29,7 +29,9 @@ extension ReferenceKeyword {
     beside siblings: inout SiblingResults,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    guard let target = target(in: &evaluation) else { return .invalid }
+    guard let target = target(in: &evaluation) else {
+      return evaluation.isUndecided ? .incomplete : .invalid
+    }
 
     let failures = evaluation.failureCount
     let outcome = target._withUnsafeGuaranteedRef {
@@ -67,7 +69,10 @@ extension ReferenceKeyword {
   @inline(never)
   private func resolve(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
     do {
-      let target = try resolver.target(isDynamic: Self.isDynamic, in: &evaluation)
+      guard let target = try resolver.target(isDynamic: Self.isDynamic, in: &evaluation) else {
+        evaluation.giveUp()
+        return nil
+      }
       evaluation.setTarget(target, of: ObjectIdentifier(self))
       return target.schema
     } catch let error as ReferenceResolverError {
@@ -147,8 +152,9 @@ extension Keywords {
     /// so the target is known if the reference is to one of its own resource.
     func connect(to root: CompiledSchema) -> Bool {
       guard referenceURI.isPlainNameFragment, context.resource === root.resource,
-        let anchor = context.context.dynamicAnchors(of: root.resource.url)?[
-          String(referenceURI.dropFirst())
+        let anchor = context.context.dynamicAnchors(of: root.resource.url).anchors?[
+          String(referenceURI.dropFirst()),
+          version: .max
         ],
         let target = root.subschema(at: anchor.pointer.path[...]),
         target.isEquivalent(toCompilationWith: anchor.baseURI)
@@ -220,20 +226,22 @@ struct ReferenceResolver {
     let name: String
     /// The resource that the initial target belongs to.
     let resource: URL
-    /// Whether that resource declares the anchor too. Without this "bookend" the reference
+    /// The anchor of that resource, once it has been found. Without this "bookend" the reference
     /// behaves like a regular `$ref`. Anchors are only ever added.
-    private let isBookended = LockIsolated(false)
+    private let bookend = LockIsolated<ResourceAnchor?>(nil)
 
     init(name: String, resource: URL) {
       self.name = name
       self.resource = resource
     }
 
-    func isBookended(in context: Context) -> Bool {
-      if isBookended.read({ $0 }) { return true }
-      guard context.dynamicAnchors(of: resource)?[name] != nil else { return false }
-      isBookended.withLock { $0 = true }
-      return true
+    func isBookended(in context: Context, version: Int) -> Bool {
+      if let known = bookend.read({ $0 }) { return known.version <= version }
+      guard let found = context.dynamicAnchors(of: resource).anchors?[name, version: .max] else {
+        return false
+      }
+      bookend.withLock { $0 = found }
+      return found.version <= version
     }
   }
 
@@ -241,22 +249,30 @@ struct ReferenceResolver {
 
   /// Resolves the reference outside of an evaluation, so with an empty dynamic scope.
   func resolveSchema(isDynamic: Bool) throws -> Schema {
-    var evaluation = Evaluation(isRecording: false)
-    let schema = try target(isDynamic: isDynamic, in: &evaluation).schema.takeUnretainedValue()
+    var evaluation = Evaluation(isRecording: true)
+    let schema = try target(isDynamic: isDynamic, in: &evaluation)!.schema.takeUnretainedValue()
     if let external = resolution.read({ $0?.external }) { return external }
     return Schema(schema: schema, context: schema.context.retaining())
   }
 
   /// The schema that the reference leads to in the current dynamic scope.
   ///
+  /// Loading a document or compiling a schema can change where other references lead, and what
+  /// fails now may work later. That must not happen in the middle of an evaluation which isn't
+  /// recorded, because describing its outcome takes another one that gets to the same. So those
+  /// evaluations only follow references that need nothing of this. For others, there is no target.
+  ///
   /// The target is only guaranteed to stay alive during the evaluation, whose root schema keeps
   /// the context's storage alive.
   func target(
     isDynamic: Bool,
     in evaluation: inout Evaluation
-  ) throws -> ResolvedReferences.Target {
+  ) throws -> ResolvedReferences.Target? {
     // Share only the static target; dynamic overrides depend on the current evaluation.
-    let resolution = try resolution.read { $0 } ?? resolve()
+    guard
+      let resolution = try resolution.read({ $0 }) ?? resolve(in: &evaluation),
+      evaluation.isRecording || resolution.anchorVersion <= evaluation.dynamicScope.anchorVersion
+    else { return nil }
     evaluation.dynamicScope.update(to: resolution.anchorVersion, in: context)
 
     // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
@@ -267,10 +283,10 @@ struct ReferenceResolver {
     // to a same-named `$anchor`.
     let target = Unmanaged.passUnretained(resolution.target)
     guard isDynamic, let reference = resolution.dynamicAnchor else {
-      return ResolvedReferences.Target(schema: target)
+      return .init(schema: target, scope: .init(anchorVersion: resolution.anchorVersion))
     }
     let scope = evaluation.dynamicScope
-    guard reference.isBookended(in: context) else {
+    guard reference.isBookended(in: context, version: scope.anchorVersion) else {
       return .init(schema: target, scope: scope.dependencyOnAnchors)
     }
     guard let (base, anchor, dependency) = scope.anchor(named: reference.name, in: context) else {
@@ -286,23 +302,34 @@ struct ReferenceResolver {
     if let cached = context.dynamicTarget(for: key) {
       return .init(schema: Unmanaged.passUnretained(cached.schema), scope: dependency)
     }
+    guard evaluation.isRecording else { return nil }
+    defer { evaluation.dynamicScope.refresh(context) }
     guard let schema = try schema(at: anchor.pointer, in: base.url, baseURI: anchor.baseURI) else {
       return .init(schema: target, scope: dependency)
     }
     let cached = context.cacheDynamicTarget(schema, for: key)
-    evaluation.dynamicScope.refresh(context)
     return .init(schema: Unmanaged.passUnretained(cached.schema), scope: dependency)
   }
 
-  /// Compiles the initial target. Racing evaluations may each do so; the first one that is
-  /// stored wins, and all of them use it.
-  private func resolve() throws -> Resolution {
+  private func resolve(in evaluation: inout Evaluation) throws -> Resolution? {
+    guard evaluation.isRecording else { return try resolve(changingContext: false) }
+    // There may be new anchors even if the reference leads nowhere.
+    defer { evaluation.dynamicScope.refresh(context) }
+    return try resolve(changingContext: true)
+  }
+
+  /// Finds the initial target, or returns `nil` if that would take a change of the context which
+  /// isn't allowed. Racing evaluations may each find one; the first one that is stored wins, and
+  /// all of them use it.
+  private func resolve(changingContext: Bool) throws -> Resolution? {
     let resolution: Resolution
     if let target = compiledLocalTarget() {
       context.retainReferenceTarget(target)
       resolution = Resolution(target: target, anchorVersion: context.dynamicAnchorVersion)
+    } else if let found = try resolveURL(changingContext: changingContext) {
+      resolution = found
     } else {
-      resolution = try resolveURL()
+      return nil
     }
     return self.resolution.withLock { stored in
       if let stored { return stored }
@@ -327,12 +354,15 @@ struct ReferenceResolver {
     return root?.subschema(at: JSONPointer(from: referenceURI).path[...])
   }
 
-  private func resolveURL() throws -> Resolution {
+  private func resolveURL(changingContext: Bool) throws -> Resolution? {
     guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
 
-    var schema = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
+    guard
+      var schema = try context.referenceTarget(for: refURL)
+        ?? (changingContext ? self.schema(for: refURL) : nil)
+    else { return nil }
     let isLocal = schema.context.sharesStorage(with: context)
     if isLocal { schema = context.cacheReferenceTarget(schema, for: refURL) }
 

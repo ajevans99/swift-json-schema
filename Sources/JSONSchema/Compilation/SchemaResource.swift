@@ -24,13 +24,16 @@ final class SchemaResource: Sendable {
     state.withLock { _ in body() }
   }
 
-  /// The dynamic anchors of the resource, which are only looked up again when others have been
-  /// registered in the context.
+  /// The dynamic anchors of the resource, including at least the ones in a version of the
+  /// context's anchors. They are only looked up again if that is newer.
   func anchors(in context: Context, version: Int) -> ResourceAnchors? {
-    if let known = state.read({ $0.anchors }), known.version == version { return known.anchors }
-    let anchors = context.dynamicAnchors(of: url)
-    state.withLock { $0.anchors = (version, anchors) }
-    return anchors
+    if let known = state.read({ $0.anchors }), known.version >= version { return known.anchors }
+    let current = context.dynamicAnchors(of: url)
+    return state.withLock {
+      if let known = $0.anchors, known.version > current.version { return known.anchors }
+      $0.anchors = current
+      return current.anchors
+    }
   }
 
   /// The location with a pointer from the root of the resource.

@@ -5,8 +5,8 @@
 struct ResolvedReferences: Sendable {
   struct Target: Sendable {
     let schema: Unmanaged<CompiledSchema>
-    /// What determined where a `$dynamicRef` leads, which is only valid as long as this is.
-    var scope: DynamicScope.Dependency?
+    /// What the target depends on.
+    let scope: DynamicScope.Dependency
   }
 
   private var targets = IdentityTable<Target>()

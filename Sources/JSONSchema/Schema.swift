@@ -11,10 +11,10 @@ public struct Schema: ValidatableSchema {
     let isRepeatable: Bool
     /// The risks that are certain not to affect evaluations.
     let excludedRisks: EvaluationRisks
-    /// The anchors that evaluations know from the start.
+    /// The version of the context's anchors when it was created.
     let anchorVersion: Int
-    /// What earlier evaluations found out, unless there are no references to find out about.
-    let knowledge: LockIsolated<Knowledge>?
+    /// Where earlier evaluations found references to lead, unless all of them are connected.
+    let references: LockIsolated<ResolvedReferences>?
 
     init(schema: CompiledSchema, context: Context, linker: ReferenceLinker?) {
       self.schema = schema
@@ -22,16 +22,10 @@ public struct Schema: ValidatableSchema {
       self.isRepeatable = context.hasOnlyPureFormatValidators
       self.excludedRisks = linker?.excludedRisks ?? []
       self.anchorVersion = context.dynamicAnchorVersion
-      self.knowledge =
+      self.references =
         linker?.isComplete == true || !context.hasReferences
-        ? nil : LockIsolated(Knowledge(anchorVersion: anchorVersion))
+        ? nil : LockIsolated(ResolvedReferences())
     }
-  }
-
-  private struct Knowledge: Sendable {
-    /// The version of the context's anchors that includes those of the known targets.
-    var anchorVersion: Int
-    var references = ResolvedReferences()
   }
 
   private let storage: Storage
@@ -130,13 +124,17 @@ public struct Schema: ValidatableSchema {
   /// validator.
   public func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
     // Few callers look at errors and annotations, and evaluating an instance takes much less time
-    // than describing the outcome. So that is left to the result, unless a format validator might
-    // give another answer by then.
+    // than describing the outcome. So that is left to the result, unless evaluating the instance
+    // again might not lead to the same outcome.
     var evaluation = Evaluation(
       isRecording: !storage.isRepeatable,
       excluding: storage.excludedRisks
     )
-    let outcome = evaluate(instance, in: &evaluation)
+    var outcome = evaluate(instance, with: schema, in: &evaluation)
+    if evaluation.isUndecided {
+      evaluation = Evaluation(isRecording: true)
+      outcome = evaluate(instance, with: schema, in: &evaluation)
+    }
     return ValidationResult(
       EvaluationReport(
         root: self,
@@ -144,6 +142,7 @@ public struct Schema: ValidatableSchema {
         instance: instance,
         rootLocation: location,
         instanceLocation: location,
+        anchorVersion: evaluation.dynamicScope.anchorVersion,
         log: evaluation.isRecording ? evaluation.log(endingWith: outcome) : nil
       ),
       outcome: outcome
@@ -154,14 +153,15 @@ public struct Schema: ValidatableSchema {
 
   // Each of these can also evaluate a part of an instance with a schema that evaluations of this
   // one apply to it. The enclosing schemas are the ones that such an evaluation is in by then.
+  //
+  // An evaluation gets to the same outcome as another one if it knows the same version of the
+  // context's anchors. By default, it knows the ones that there are when it starts.
 
   /// Whether evaluations have the same result every time.
   var isRepeatable: Bool { storage.isRepeatable }
 
   /// Whether it matters for evaluations of a subschema which schemas they start inside of.
-  var dependsOnDynamicScope: Bool {
-    storage.knowledge != nil && context.dynamicAnchorVersion > 0
-  }
+  var dependsOnDynamicScope: Bool { storage.references != nil }
 
   /// Whether evaluations are certain to have an outcome.
   func hasCertainOutcome(with schema: CompiledSchema) -> Bool {
@@ -172,88 +172,103 @@ public struct Schema: ValidatableSchema {
   func record(
     _ instance: JSONValue,
     with schema: CompiledSchema,
-    inside enclosingSchemas: [CompiledSchema] = []
+    inside enclosingSchemas: [CompiledSchema] = [],
+    anchorVersion: Int? = nil
   ) -> EvaluationLog {
     var evaluation = Evaluation(isRecording: true)
-    let outcome = evaluate(instance, with: schema, inside: enclosingSchemas, in: &evaluation)
+    let outcome = evaluate(
+      instance,
+      with: schema,
+      inside: enclosingSchemas,
+      anchorVersion: anchorVersion,
+      in: &evaluation
+    )
     return evaluation.log(endingWith: outcome)
   }
 
   /// Evaluates an instance and only finds out about the outcome, but tells an incomplete evaluation
-  /// from an invalid instance.
+  /// from an invalid instance. Returns `nil` if only an evaluation that records everything can do
+  /// that.
   func decide(
     _ instance: JSONValue,
     with schema: CompiledSchema,
-    inside enclosingSchemas: [CompiledSchema] = []
-  ) -> Evaluation.Outcome {
+    inside enclosingSchemas: [CompiledSchema] = [],
+    anchorVersion: Int? = nil
+  ) -> (outcome: Evaluation.Outcome, anchorVersion: Int)? {
     var evaluation = Evaluation(isRecording: false, excluding: storage.excludedRisks)
-    return evaluation.attempt {
-      evaluate(instance, with: schema, inside: enclosingSchemas, in: &$0)
+    let outcome = evaluation.attempt {
+      evaluate(
+        instance,
+        with: schema,
+        inside: enclosingSchemas,
+        anchorVersion: anchorVersion,
+        in: &$0
+      )
     }
+    return evaluation.isUndecided ? nil : (outcome, evaluation.dynamicScope.anchorVersion)
   }
 
   /// Finds the schema that a reference leads to, which the context keeps alive.
   func target(
     of keyword: any Keyword.Type,
     in schema: CompiledSchema,
-    inside enclosingSchemas: [CompiledSchema] = []
+    inside enclosingSchemas: [CompiledSchema] = [],
+    anchorVersion: Int? = nil
   ) -> Unmanaged<CompiledSchema>? {
-    var evaluation = Evaluation(isRecording: false)
-    return prepare(&evaluation, inside: enclosingSchemas + [schema]) {
+    var evaluation = Evaluation(isRecording: true)
+    return prepare(
+      &evaluation,
+      inside: enclosingSchemas + [schema],
+      anchorVersion: anchorVersion
+    ) {
       schema.target(of: keyword, in: &$0)
     }
-  }
-
-  private func evaluate(
-    _ instance: JSONValue,
-    in evaluation: inout Evaluation
-  ) -> Evaluation.Outcome {
-    evaluate(instance, with: schema, in: &evaluation)
   }
 
   func evaluate(
     _ instance: JSONValue,
     with schema: CompiledSchema,
     inside enclosingSchemas: [CompiledSchema] = [],
+    anchorVersion: Int? = nil,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    prepare(&evaluation, inside: enclosingSchemas) { schema.evaluate(instance, in: &$0) }
+    prepare(&evaluation, inside: enclosingSchemas, anchorVersion: anchorVersion) {
+      schema.evaluate(instance, in: &$0)
+    }
   }
 
   /// Shares what evaluations find out about references.
   private func prepare<Result>(
     _ evaluation: inout Evaluation,
     inside enclosingSchemas: [CompiledSchema],
+    anchorVersion: Int?,
     _ body: (inout Evaluation) -> Result
   ) -> Result {
     withExtendedLifetime(storage) {
-      guard let sharedKnowledge = storage.knowledge else {
+      let context = storage.schema.context
+      guard let sharedReferences = storage.references else {
         evaluation.dynamicScope = DynamicScope(
-          context: storage.schema.context,
+          context: context,
           anchorVersion: storage.anchorVersion
         )
         for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
         return body(&evaluation)
       }
 
-      let knownVersion = sharedKnowledge.withLock {
-        evaluation.resolvedReferences = $0.references
-        return $0.anchorVersion
-      }
+      evaluation.resolvedReferences = sharedReferences.read { $0 }
+      let knownChangeCount = evaluation.resolvedReferences.changeCount
       evaluation.dynamicScope = DynamicScope(
-        context: storage.schema.context,
-        anchorVersion: knownVersion
+        context: context,
+        // Only asking for it now makes sure that it includes the anchors of the known targets.
+        anchorVersion: anchorVersion ?? context.dynamicAnchorVersion
       )
       for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
-      let knownChangeCount = evaluation.resolvedReferences.changeCount
       let result = body(&evaluation)
 
-      let version = evaluation.dynamicScope.anchorVersion
-      if evaluation.resolvedReferences.changeCount > knownChangeCount || version > knownVersion {
-        let references = evaluation.resolvedReferences
-        sharedKnowledge.withLock {
-          $0.anchorVersion = max($0.anchorVersion, version)
-          if $0.references.changeCount < references.changeCount { $0.references = references }
+      let references = evaluation.resolvedReferences
+      if references.changeCount > knownChangeCount {
+        sharedReferences.withLock {
+          if $0.changeCount < references.changeCount { $0 = references }
         }
       }
       return result

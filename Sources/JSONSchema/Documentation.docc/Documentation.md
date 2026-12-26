@@ -69,7 +69,8 @@ Creating a schema takes longer than validating most instances, so keep it if you
 once. Validation only finds out whether the instance is valid at first. The errors and annotations
 of a ``ValidationResult`` are worked out when you first read them, which evaluates the instance once
 more, so a result keeps its schema and instance in memory. With custom format validators, everything
-is recorded right away instead, because they might not give the same answer twice.
+is recorded right away instead, because they might not give the same answer twice. The same goes for
+validations that are the first to follow a reference to another document.
 
 ## Exact numeric validation
 

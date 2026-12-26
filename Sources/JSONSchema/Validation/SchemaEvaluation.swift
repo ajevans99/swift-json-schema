@@ -6,8 +6,9 @@ import Foundation
 /// references and formats of the document around them.
 package struct SchemaEvaluation: Sendable {
   fileprivate enum Source: Sendable {
-    /// Subschemas are looked up and evaluated when someone asks for them.
-    case application(SchemaApplication)
+    /// Subschemas are looked up and evaluated when someone asks for them. So is the outcome if it
+    /// isn't known yet.
+    case application(SchemaApplication, outcome: Evaluation.Outcome?)
     /// Everything that the evaluation did.
     case recording(SchemaRecording)
   }
@@ -16,7 +17,7 @@ package struct SchemaEvaluation: Sendable {
 
   package var schema: JSONValue {
     switch source {
-    case .application(let application): application.schema.rawSchema
+    case .application(let application, _): application.schema.rawSchema
     case .recording(let recording): recording.schema
     }
   }
@@ -24,21 +25,32 @@ package struct SchemaEvaluation: Sendable {
   /// The context of the document that the schema was compiled in.
   package var context: Context {
     switch source {
-    case .application(let application): application.context
+    case .application(let application, _): application.context
     case .recording(let recording): recording.context
     }
   }
 
   package var instance: JSONValue {
     switch source {
-    case .application(let application): application.instance
+    case .application(let application, _): application.instance
     case .recording(let recording): recording.instance
     }
   }
 
+  /// The evaluation with a known outcome. Finding out about it again later might take as long, or
+  /// even lead to another one, if a reference had to be resolved first.
+  package var decided: SchemaEvaluation {
+    guard case .application(let application, outcome: nil) = source else { return self }
+    return SchemaEvaluation(
+      source: application.decide().map { .application(application, outcome: $0) }
+        ?? .recording(application.recorded)
+    )
+  }
+
   package var result: ValidationResult {
-    switch source {
-    case .application(let application): application.result(with: application.outcome)
+    switch decided.source {
+    case .application(let application, let outcome):
+      application.result(with: outcome.unsafelyUnwrapped)
     case .recording(let recording): recording.result
     }
   }
@@ -46,7 +58,7 @@ package struct SchemaEvaluation: Sendable {
   /// Where the schema and the instance are, as in the result.
   private var locations: (schema: JSONPointer, instance: JSONPointer) {
     switch source {
-    case .application(let application):
+    case .application(let application, _):
       (application.schema.location, application.instanceLocation)
     case .recording(let recording):
       (recording.result.keywordLocation, recording.result.instanceLocation)
@@ -55,27 +67,22 @@ package struct SchemaEvaluation: Sendable {
 
   /// Whether the schema allows the instance, which takes less time than getting the result.
   package var isValid: Bool {
-    switch source {
-    case .application(let application): application.outcome == .valid
+    switch decided.source {
+    case .application(_, let outcome): outcome == .valid
     case .recording(let recording): recording.result.isValid
     }
   }
 
   /// The result if it isn't valid, which takes less time than getting the result first.
   package var failure: ValidationResult? {
-    switch source {
-    case .application(let application):
-      let outcome = application.outcome
-      return outcome == .valid ? nil : application.result(with: outcome)
-    case .recording(let recording):
-      return recording.result.isValid ? nil : recording.result
-    }
+    let evaluation = decided
+    return evaluation.isValid ? nil : evaluation.result
   }
 
   /// The name of the keyword that applied the schema, if it was a reference.
   package var reference: String? {
     switch source {
-    case .application(let application): application.reference
+    case .application(let application, _): application.reference
     case .recording(let recording): recording.reference
     }
   }
@@ -83,15 +90,15 @@ package struct SchemaEvaluation: Sendable {
   /// The evaluations of all subschemas that the schema applied.
   package var children: [SchemaEvaluation] {
     switch source {
-    case .application(let application): application.recordedChildren
+    case .application(let application, _): application.recorded.children
     case .recording(let recording): recording.children
     }
   }
 
   /// Whether the schema comes from the same document as another one.
   package func isInSameDocument(as other: SchemaEvaluation) -> Bool {
-    guard case .application(let application) = source,
-      case .application(let otherApplication) = other.source
+    guard case .application(let application, _) = source,
+      case .application(let otherApplication, _) = other.source
     else { return false }
     return application.schema.base === otherApplication.schema.base
   }
@@ -99,7 +106,7 @@ package struct SchemaEvaluation: Sendable {
   /// Whether the evaluation is of a schema that is equal to another one.
   package func hasSchema(_ schema: JSONValue, comparedBefore matches: inout SchemaMatches) -> Bool {
     switch source {
-    case .application(let application): matches.contains(application.compiledSchema, schema)
+    case .application(let application, _): matches.contains(application.compiledSchema, schema)
     case .recording(let recording): recording.schema == schema
     }
   }
@@ -112,11 +119,14 @@ package struct SchemaEvaluation: Sendable {
     appliedTo part: JSONPointer.Component? = nil,
     instance: JSONValue
   ) -> SchemaEvaluation? {
-    if case .application(let application) = source {
+    if case .application(let application, _) = source {
       switch application.subschema(of: keyword, at: member, to: part, ifEqualTo: instance) {
       case .schema(let subschema):
         return SchemaEvaluation(
-          source: .application(application.applying(subschema, to: instance, at: part))
+          source: .application(
+            application.applying(subschema, to: instance, at: part),
+            outcome: nil
+          )
         )
       case .none: return nil
       case .unknown: break
@@ -144,14 +154,17 @@ package struct SchemaEvaluation: Sendable {
 
   /// The evaluation of the schema that a reference leads to.
   package func target(of keyword: any Keyword.Type, instance: JSONValue) -> SchemaEvaluation? {
-    guard case .application(let application) = source else {
+    guard case .application(let application, _) = source else {
       return children.first { $0.reference == keyword.name && $0.instance == instance }
     }
     guard application.instance == instance, let target = application.target(of: keyword) else {
       return nil
     }
     return SchemaEvaluation(
-      source: .application(application.applying(target, to: instance, reference: keyword.name))
+      source: .application(
+        application.applying(target, to: instance, reference: keyword.name),
+        outcome: nil
+      )
     )
   }
 }
@@ -203,6 +216,8 @@ enum SubschemaApplication {
 /// same schema would compete for the reference counts.
 private final class SchemaApplication: Sendable {
   private let ownSchema: Schema?
+  /// The version of the context's anchors that the evaluation of the root schema knew.
+  private let anchorVersion: Int
   private let rootApplication: Unmanaged<SchemaApplication>?
   let compiledSchema: Unmanaged<CompiledSchema>
   let instance: JSONValue
@@ -210,27 +225,22 @@ private final class SchemaApplication: Sendable {
   let reference: String?
   private let parent: SchemaApplication?
   private let part: JSONPointer.Component?
-  private let knownOutcome: Evaluation.Outcome?
-  /// The schemas that evaluations are in when they get to this one, outermost first. Dynamic
+  /// The schemas that evaluations of subschemas start inside of, outermost first. Dynamic
   /// references depend on the resources of these schemas, so there is only one from each, and none
   /// if the targets of all references are known.
-  private let enclosingSchemas: [CompiledSchema]
-  private let dependsOnDynamicScope: Bool
+  private let schemasInScope: [CompiledSchema]
 
-  /// Creates the application of a whole schema. The outcome must be known, so that there is one for
-  /// all subschemas too.
-  init(root: Schema, instance: JSONValue, outcome: Evaluation.Outcome) {
-    precondition(outcome != .incomplete)
+  /// Creates the application of a whole schema.
+  init(root: Schema, instance: JSONValue, anchorVersion: Int) {
     self.ownSchema = root
+    self.anchorVersion = anchorVersion
     self.rootApplication = nil
     self.compiledSchema = Unmanaged.passUnretained(root.schema)
     self.instance = instance
     self.reference = nil
     self.parent = nil
     self.part = nil
-    self.knownOutcome = outcome
-    self.enclosingSchemas = []
-    self.dependsOnDynamicScope = root.dependsOnDynamicScope
+    self.schemasInScope = root.dependsOnDynamicScope ? [root.schema] : []
   }
 
   private init(
@@ -241,19 +251,23 @@ private final class SchemaApplication: Sendable {
     in parent: SchemaApplication
   ) {
     self.ownSchema = nil
+    self.anchorVersion = parent.anchorVersion
     self.rootApplication = parent.rootApplication ?? Unmanaged.passUnretained(parent)
     self.compiledSchema = schema
     self.instance = instance
     self.reference = reference
     self.parent = parent
     self.part = part
-    self.knownOutcome = nil
-    self.dependsOnDynamicScope = parent.dependsOnDynamicScope
-    self.enclosingSchemas =
-      parent.dependsOnDynamicScope
-        && !parent.enclosingSchemas.contains(where: { $0.resource === parent.schema.resource })
-      ? parent.enclosingSchemas + [parent.schema] : parent.enclosingSchemas
+    let schemas = parent.schemasInScope
+    self.schemasInScope = schema._withUnsafeGuaranteedRef { schema in
+      let isResourceInScope = schemas.indices.contains {
+        schemas.withBorrowedElement(at: $0) { $0.resource === schema.resource }
+      }
+      return schemas.isEmpty || isResourceInScope ? schemas : schemas + [schema]
+    }
   }
+
+  private var enclosingSchemas: [CompiledSchema] { parent?.schemasInScope ?? [] }
 
   /// Calls `body` with the schema of the whole document and this one.
   @inline(__always)
@@ -290,10 +304,28 @@ private final class SchemaApplication: Sendable {
     return JSONPointer(path: path)
   }
 
-  var outcome: Evaluation.Outcome {
-    if let knownOutcome { return knownOutcome }
-    return withSchemas { root, schema in
-      root.decide(instance, with: schema, inside: enclosingSchemas)
+  /// Finds out about the outcome, unless only an evaluation that records everything can do that.
+  func decide() -> Evaluation.Outcome? {
+    withSchemas { root, schema in
+      root.decide(
+        instance,
+        with: schema,
+        inside: enclosingSchemas,
+        anchorVersion: anchorVersion
+      )?
+      .outcome
+    }
+  }
+
+  var recorded: SchemaRecording {
+    withSchemas { root, schema in
+      root.recordedEvaluation(
+        of: instance,
+        at: instanceLocation,
+        with: schema,
+        inside: enclosingSchemas,
+        anchorVersion: anchorVersion
+      )
     }
   }
 
@@ -308,6 +340,7 @@ private final class SchemaApplication: Sendable {
           instance: instance,
           rootLocation: location,
           instanceLocation: location,
+          anchorVersion: anchorVersion,
           log: nil
         ),
         outcome: outcome,
@@ -331,20 +364,13 @@ private final class SchemaApplication: Sendable {
   func target(of keyword: any Keyword.Type) -> Unmanaged<CompiledSchema>? {
     withSchemas { root, schema in
       schema.connectedTarget(of: keyword, from: root.schema.resource)
-        ?? root.target(of: keyword, in: schema, inside: enclosingSchemas)
+        ?? root.target(
+          of: keyword,
+          in: schema,
+          inside: enclosingSchemas,
+          anchorVersion: anchorVersion
+        )
     }
-  }
-
-  var recordedChildren: [SchemaEvaluation] {
-    withSchemas { root, schema in
-      root.recordedEvaluation(
-        of: instance,
-        at: instanceLocation,
-        with: schema,
-        inside: enclosingSchemas
-      )
-    }
-    .children
   }
 }
 
@@ -421,15 +447,15 @@ extension Schema {
   package func evaluate(_ instance: JSONValue) -> SchemaEvaluation {
     // Finding subschemas again only leads to the same results if evaluations always do, and if
     // nothing kept this one from getting to them.
-    if isRepeatable {
-      let outcome = decide(instance, with: schema)
-      if outcome != .incomplete {
-        return SchemaEvaluation(
-          source: .application(
-            SchemaApplication(root: self, instance: instance, outcome: outcome)
-          )
+    if isRepeatable, let (outcome, anchorVersion) = decide(instance, with: schema),
+      outcome != .incomplete
+    {
+      return SchemaEvaluation(
+        source: .application(
+          SchemaApplication(root: self, instance: instance, anchorVersion: anchorVersion),
+          outcome: outcome
         )
-      }
+      )
     }
     return SchemaEvaluation(
       source: .recording(recordedEvaluation(of: instance, at: JSONPointer(), with: schema))
@@ -441,11 +467,18 @@ extension Schema {
     of instance: JSONValue,
     at location: JSONPointer,
     with schema: CompiledSchema,
-    inside enclosingSchemas: [CompiledSchema] = []
+    inside enclosingSchemas: [CompiledSchema] = [],
+    anchorVersion: Int? = nil
   ) -> SchemaRecording {
     var evaluation = Evaluation(isRecording: true)
     evaluation.startRecording()
-    let outcome = evaluate(instance, with: schema, inside: enclosingSchemas, in: &evaluation)
+    let outcome = evaluate(
+      instance,
+      with: schema,
+      inside: enclosingSchemas,
+      anchorVersion: anchorVersion,
+      in: &evaluation
+    )
     let recorded = evaluation.finishRecording()
 
     let log = evaluation.log(endingWith: outcome)

@@ -357,6 +357,75 @@ struct JSONCompositionParsingTests {
     #expect(output.1 == .long("hi"))
   }
 
+  /// References only find `short` once an evaluation has loaded the document that it is in.
+  private var contextWithNestedDocument: Context {
+    Context(
+      dialect: .draft2020_12,
+      remoteSchema: [
+        "https://example.com/common": [
+          "$id": "https://example.com/common",
+          "type": "string",
+          "$defs": ["short": ["$id": "https://example.com/short", "maxLength": 3]],
+        ]
+      ]
+    )
+  }
+
+  @Test func branchesAreSelectedByOneEvaluation() throws {
+    let schema = JSONComposition.AnyOf(into: UnionValue.self) {
+      RawStringComponent(schemaValue: .object(["$ref": "https://example.com/short"]))
+        .map { UnionValue.short($0) }
+      RawStringComponent(schemaValue: .object(["$ref": "https://example.com/common"]))
+        .map { UnionValue.long($0) }
+    }
+    let output = try schema.parseAndValidate("hi", validationContext: contextWithNestedDocument)
+    #expect(output == .long("hi"))
+  }
+
+  @Test func validationErrorsAreFromTheEvaluationThatFailed() throws {
+    let schema = JSONObject {
+      JSONProperty(
+        key: "short",
+        value: RawStringComponent(schemaValue: .object(["$ref": "https://example.com/short"]))
+      )
+      JSONProperty(
+        key: "common",
+        value: RawStringComponent(schemaValue: .object(["$ref": "https://example.com/common"]))
+      )
+    }
+    do throws(ParseAndValidateIssue) {
+      _ = try schema.parseAndValidate(
+        ["short": "hi", "common": "hi"],
+        validationContext: contextWithNestedDocument
+      )
+      Issue.record("The evaluation can't find one of the schemas")
+    } catch {
+      guard case .validationFailed(let result) = error else { throw error }
+      #expect(result.errors?.map(\.keyword) == ["properties"])
+      #expect(result.errors?.first?.errors?.map(\.keyword) == ["$ref"])
+    }
+  }
+
+  /// `parts` isn't a keyword, so the identifier inside it is only known once a value leads there.
+  @Test func valuesDoNotAffectHowOthersAreParsed() throws {
+    var schema = JSONObject {
+      JSONProperty(
+        key: "byIdentifier",
+        value: RawStringComponent(schemaValue: .object(["$ref": "https://example.com/part"]))
+      )
+      JSONProperty(
+        key: "byPointer",
+        value: RawStringComponent(schemaValue: .object(["$ref": "#/parts/part"]))
+      )
+    }
+    schema.schemaValue["parts"] = ["part": ["$id": "https://example.com/part", "type": "string"]]
+
+    func isValid(_ value: JSONValue) -> Bool { (try? schema.parseAndValidate(value)) != nil }
+    let isValidAtFirst = isValid(["byIdentifier": "a"])
+    #expect(isValid(["byPointer": "a"]))
+    #expect(isValid(["byIdentifier": "a"]) == isValidAtFirst)
+  }
+
   @Test func dynamicReferencesUseTheEnclosingDynamicScope() throws {
     var schema = JSONComposition.AnyOf(into: UnionValue.self) {
       RawStringComponent(schemaValue: .object(["$dynamicRef": "inner#kind"]))

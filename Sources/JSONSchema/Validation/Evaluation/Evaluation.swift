@@ -45,6 +45,9 @@ package struct Evaluation: ~Copyable {
   private let excludedRisks: EvaluationRisks
   /// Whether a failure makes the whole instance invalid, so that nothing else can matter anymore.
   private var isFailureFinal = true
+  /// Whether the evaluation ended early, because it got to a reference that only one which records
+  /// everything can resolve.
+  private(set) var isUndecided = false
 
   private(set) var log = EvaluationLog()
   /// The memory of all position sets.
@@ -401,29 +404,27 @@ package struct Evaluation: ~Copyable {
 
   // MARK: - References
 
+  /// Ends the evaluation without an outcome.
+  mutating func giveUp() { isUndecided = true }
+
   /// Where a reference is known to lead.
   @inline(__always)
   func target(of reference: ObjectIdentifier, isDynamic: Bool) -> Unmanaged<CompiledSchema>? {
-    if let known = resolvedReferences[reference],
-      known.scope.map(dynamicScope.isUnchanged) ?? true
-    {
+    if let known = resolvedReferences[reference], dynamicScope.isUnchanged(known.scope) {
       return known.schema
     }
     guard isDynamic, let known = referencesResolvedInScope[reference],
-      known.scope.map(dynamicScope.isUnchanged) ?? true
+      dynamicScope.isUnchanged(known.scope)
     else { return nil }
     return known.schema
   }
 
   /// Remembers where a reference leads, also for later evaluations if they can make use of it.
   mutating func setTarget(_ target: ResolvedReferences.Target, of reference: ObjectIdentifier) {
-    guard let scope = target.scope else {
-      resolvedReferences[reference] = target
-      return
-    }
     // Evaluations that enter a context in different places would replace each other's target.
-    let isKnownElsewhere = resolvedReferences[reference]?.scope?.isAsRecent(as: scope) ?? false
-    if scope.isTransferable, !isKnownElsewhere {
+    let isKnownElsewhere =
+      resolvedReferences[reference]?.scope.isAsRecent(as: target.scope) ?? false
+    if target.scope.isTransferable, !isKnownElsewhere {
       resolvedReferences[reference] = target
     } else {
       referencesResolvedInScope[reference] = target

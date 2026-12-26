@@ -80,11 +80,10 @@ extension JSONSchemaComponent {
     _ value: JSONValue,
     validationContext: Context = .init(dialect: .draft2020_12)
   ) throws(ParseAndValidateIssue) -> Output {
-    let schema =
+    let evaluation =
       validationContext.isDefault
-      ? DefinitionCache.schema(definedBy: schemaValue.value)
-      : definition(context: validationContext.independentContext())
-    let evaluation = schema.evaluate(value)
+      ? DefinitionCache.evaluate(value, with: schemaValue.value)
+      : definition(context: validationContext.independentContext()).evaluate(value)
     var parser = ComponentParser(scope: ParsingScope(evaluation: evaluation))
     let output: Output
     do throws(ComponentFailure) {

@@ -65,6 +65,29 @@ nothing on the way of an evaluation is retained. These ownership boundaries make
 Preserve them when changing caching. Otherwise recursive references can create retain
 cycles, or evaluations can end up with schemas that are gone.
 
+## Evaluations that change the context
+
+Resolving a reference can load a document, or compile a part of one that no keyword refers to.
+Either can declare identifiers and anchors, and other references may lead elsewhere from then on.
+A result still has to describe the evaluation that it is from, although its errors and annotations
+are only worked out once someone reads them. So these rules apply:
+
+- An evaluation that only finds out about the outcome never changes the context. If it gets to a
+  reference that can't be resolved without that, it gives up. The instance is then evaluated again,
+  and that evaluation resolves references and records everything right away.
+- The context counts the versions of its `$dynamicAnchor`s. An evaluation only sees the ones that
+  there were when it started, until it resolves a reference itself. Schemas that it is already in
+  don't gain anchors, only the ones that it enters after that. Describing an outcome starts with
+  the same version again.
+- Typed parsing only uses a compiled definition again as long as no evaluation has declared
+  anything in its context, so a value never affects how another one is parsed.
+
+Evaluations that stop at a failure don't follow the references after it. A document that only
+those lead to is loaded when another evaluation gets to them, or when someone reads the errors.
+This only makes a difference for references to an `$id` inside such a document. They have never
+been able to find it before something else loaded the document. Supply the schema under its own
+URL as well if evaluations can get to it first.
+
 ## Measuring changes
 
 The [benchmark suite](Benchmarks/README.md) already includes reference-heavy construction,
