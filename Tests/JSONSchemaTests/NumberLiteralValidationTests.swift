@@ -301,7 +301,7 @@ struct NumberLiteralValidationTests {
   @Test(arguments: ["1.5", "-1", "-1e1000", "1e-1000"])
   func invalidCountBoundsReportNumericValidationFailures(token: String) throws {
     let bound = try JSONValue.parse(token)
-    let cases: [(String, any EvaluatedKeyword, JSONValue)] = [
+    let cases: [(String, any Keyword, JSONValue)] = [
       ("minLength", Keywords.MinLength(value: bound), "abc"),
       ("maxLength", Keywords.MaxLength(value: bound), "abc"),
       ("minItems", Keywords.MinItems(value: bound), [1, 2]),
@@ -340,7 +340,7 @@ struct NumberLiteralValidationTests {
     let bound = try JSONValue.parse(token)
     let siblings = SiblingResults(matchCount: 2)
 
-    let unsatisfiable: [(String, any EvaluatedKeyword, JSONValue)] = [
+    let unsatisfiable: [(String, any Keyword, JSONValue)] = [
       ("minLength", Keywords.MinLength(value: bound), "abc"),
       ("minItems", Keywords.MinItems(value: bound), [1, 2]),
       ("minContains", Keywords.MinContains(value: bound), [1, 2]),
@@ -365,7 +365,7 @@ struct NumberLiteralValidationTests {
     }
 
     // A bound this large can never be exceeded, so the failure path never narrows it.
-    let satisfiable: [(String, any EvaluatedKeyword, JSONValue)] = [
+    let satisfiable: [(String, any Keyword, JSONValue)] = [
       ("maxLength", Keywords.MaxLength(value: bound), "abc"),
       ("maxItems", Keywords.MaxItems(value: bound), [1, 2]),
       ("maxContains", Keywords.MaxContains(value: bound), [1, 2]),

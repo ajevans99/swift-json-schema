@@ -1,7 +1,7 @@
 import Foundation
 import OrderedCollections
 
-package protocol AnnotationProducingKeyword: EvaluatedKeyword {
+package protocol AnnotationProducingKeyword: Keyword {
   /// The type of the annoation value that can be produced as a result of this applying this keyword during validaiton.
   associatedtype AnnotationValue: AnnotationValueConvertible
 }

@@ -47,6 +47,13 @@ struct NameTable: Sendable {
     self.dictionary = nil
   }
 
+  /// Looks at the `expected` position first, which takes less time if the name is there.
+  @inline(__always)
+  func position(of name: JSONKey, expected: Int) -> Int? {
+    if expected < names.count, names[expected].hasSameRepresentation(as: name) { return expected }
+    return position(of: name)
+  }
+
   func position(of name: JSONKey) -> Int? {
     if let dictionary { return dictionary[name] }
     if let position = name.rawValue.utf8.withContiguousStorageIfAvailable({

@@ -1,6 +1,6 @@
 @testable import JSONSchema
 
-extension EvaluatedKeyword {
+extension Keyword {
   /// Evaluates the keyword alone and throws the issue that it reports, if any. The siblings are
   /// what the keywords before it in the same schema would have found out.
   func validate(
@@ -38,7 +38,7 @@ extension EvaluatedKeyword {
 
 extension SiblingResults {
   init(matchCount: Int? = nil, prefixItemCount: Int = 0) {
-    self.init(allowsNoMatches: false)
+    self.init(allowsNoMatches: false, countsMatches: true)
     self.matchCount = matchCount
     self.prefixItemCount = prefixItemCount
   }

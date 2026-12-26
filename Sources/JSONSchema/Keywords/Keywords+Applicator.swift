@@ -7,6 +7,8 @@ extension ApplicatorKeyword {
   package static var vocabulary: String {
     "https://json-schema.org/draft/2020-12/vocab/applicator"
   }
+
+  package var role: KeywordRole { .other([]) }
 }
 
 protocol UnevaluatedKeyword: ApplicatorKeyword {}
@@ -83,7 +85,11 @@ extension Keywords {
         let outcome = subschemas.withBorrowedElement(at: index) {
           evaluation.apply($0, to: elements[index], at: index)
         }
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
       }
       guard evaluation.failureCount == failures else {
         return evaluation.conclude(self, since: failures)
@@ -145,7 +151,11 @@ extension Keywords {
       let failures = evaluation.failureCount
       for index in siblings.prefixItemCount ..< elements.count {
         let outcome = evaluation.apply(subschema, to: elements[index], at: index)
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
       }
       guard evaluation.failureCount == failures else {
         return evaluation.conclude(self, since: failures)
@@ -218,9 +228,13 @@ extension Keywords {
       var matches = PositionSet()
       var matchCount = 0
       for index in 0 ..< elements.count {
-        switch evaluation.apply(subschema, to: elements[index], at: index) {
+        let outcome = evaluation.attempt { $0.apply(subschema, to: elements[index], at: index) }
+        switch outcome {
         case .valid:
-          matches.insert(index)
+          if !siblings.countsMatches, evaluation.canStop(afterSuccessDespite: context.risks) {
+            return .valid
+          }
+          matches.insert(index, of: elements.count, in: &evaluation.positionStorage)
           matchCount += 1
         case .invalid:
           evaluation.discardFailures(since: failures)
@@ -273,6 +287,7 @@ extension Keywords {
       let members = context.compileMembers(value, of: Self.name)
       self.names = NameTable(members.lazy.map(\.name))
       self.subschemas = members.map(\.schema)
+      context.propertyNames = names
     }
 
     func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
@@ -291,8 +306,14 @@ extension Keywords {
       let failures = evaluation.failureCount
       var matches = PositionSet()
       var matchCount = 0
+      var next = 0
       for position in 0 ..< members.count {
-        guard let index = names.position(of: members.keys[position]) else { continue }
+        // Members are often in the same order as their schemas.
+        guard let index = names.position(of: members.keys[position], expected: next) else {
+          continue
+        }
+        next = index + 1
+        if index < 64 { siblings.foundProperties |= 1 &<< UInt64(index) }
         let outcome = subschemas.withBorrowedElement(at: index) {
           evaluation.apply(
             $0,
@@ -301,8 +322,12 @@ extension Keywords {
             keepingAnnotations: .always
           )
         }
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
-        matches.insert(position)
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
+        matches.insert(position, of: members.count, in: &evaluation.positionStorage)
         matchCount += 1
       }
 
@@ -314,7 +339,7 @@ extension Keywords {
       // "unevaluated" and cascades a spurious error to every ancestor.
       // See JSON Schema 2020-12 core §10.3.2.1: the annotation is "the set
       // of instance property names matched by this keyword."
-      siblings.namedMembers.formUnion(matches)
+      siblings.namedMembers.formUnion(matches, in: &evaluation.positionStorage)
       evaluation.markEvaluated(matches)
       evaluation.annotate(self, positions: matches, count: matchCount, of: members.count)
       return evaluation.conclude(self, since: failures)
@@ -378,11 +403,15 @@ extension Keywords {
           let outcome = subschemas.withBorrowedElement(at: index) {
             evaluation.apply($0, to: members.values[position], at: position)
           }
-          if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+          if outcome != .valid,
+            let result = evaluation.settle(self, after: outcome, since: failures)
+          {
+            return result
+          }
           isMatched = true
         }
         if isMatched {
-          matches.insert(position)
+          matches.insert(position, of: members.count, in: &evaluation.positionStorage)
           matchCount += 1
         }
       }
@@ -390,7 +419,7 @@ extension Keywords {
       // See `Properties` for the rationale: `unevaluatedProperties` must see
       // the property names this keyword applied to, even when one or more
       // sub-validations failed.
-      siblings.namedMembers.formUnion(matches)
+      siblings.namedMembers.formUnion(matches, in: &evaluation.positionStorage)
       evaluation.markEvaluated(matches)
       evaluation.annotate(self, positions: matches, count: matchCount, of: members.count)
       return evaluation.conclude(self, since: failures)
@@ -429,10 +458,15 @@ extension Keywords {
       let failures = evaluation.failureCount
       var matches = PositionSet()
       var matchCount = 0
-      for position in 0 ..< members.count where !siblings.namedMembers.contains(position) {
+      for position in 0 ..< members.count
+      where !siblings.namedMembers.contains(position, in: evaluation.positionStorage) {
         let outcome = evaluation.apply(subschema, to: members.values[position], at: position)
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
-        matches.insert(position)
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
+        matches.insert(position, of: members.count, in: &evaluation.positionStorage)
         matchCount += 1
       }
 
@@ -476,7 +510,11 @@ extension Keywords {
       let failures = evaluation.failureCount
       for position in 0 ..< members.count {
         let outcome = evaluation.apply(subschema, toName: members.keys[position], at: position)
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
       }
       return evaluation.conclude(self, since: failures)
     }
@@ -523,7 +561,11 @@ extension Keywords {
         let outcome = subschemas.withBorrowedElement(at: index) {
           evaluation.apply($0, to: instance)
         }
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
       }
       return evaluation.conclude(self, since: failures)
     }
@@ -564,11 +606,16 @@ extension Keywords {
         // failing branches would cause sibling
         // `unevaluatedProperties`/`unevaluatedItems` to treat properties/indices
         // "matched" by a non-applicable branch as evaluated.
-        let outcome = subschemas.withBorrowedElement(at: index) {
-          evaluation.apply($0, to: instance)
+        let outcome = subschemas.withBorrowedElement(at: index) { subschema in
+          evaluation.attempt { $0.apply(subschema, to: instance) }
         }
         switch outcome {
-        case .valid: isValid = true
+        case .valid:
+          isValid = true
+          if evaluation.canStop(afterSuccessDespite: context.risks) {
+            evaluation.discardFailures(since: failures)
+            return .valid
+          }
         case .invalid: break
         case .incomplete: return evaluation.abandon(self, since: failures)
         }
@@ -616,11 +663,15 @@ extension Keywords {
       let failures = evaluation.failureCount
       var validCount = 0
       for index in subschemas.indices {
-        let outcome = subschemas.withBorrowedElement(at: index) {
-          evaluation.apply($0, to: instance)
+        let outcome = subschemas.withBorrowedElement(at: index) { subschema in
+          evaluation.attempt { $0.apply(subschema, to: instance) }
         }
         switch outcome {
-        case .valid: validCount += 1
+        case .valid:
+          validCount += 1
+          if validCount > 1, evaluation.canStop(afterFailureDespite: context.risks) {
+            return evaluation.fail(self, causedByFailuresSince: failures)
+          }
         case .invalid: break
         case .incomplete: return evaluation.abandon(self, since: failures)
         }
@@ -675,7 +726,7 @@ extension Keywords {
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
       let failures = evaluation.failureCount
-      switch evaluation.apply(subschema, to: instance) {
+      switch evaluation.attempt({ $0.apply(subschema, to: instance) }) {
       case .valid:
         return evaluation.fail(self)
       case .invalid:
@@ -724,7 +775,7 @@ extension Keywords {
       // otherwise sibling `unevaluatedProperties`/`unevaluatedItems` would
       // treat properties/indices "matched" by a failed `if` branch as
       // evaluated. Mirrors the filter already in `allOf`/`anyOf`/`oneOf`.
-      switch evaluation.apply(subschema, to: instance) {
+      switch evaluation.attempt({ $0.apply(subschema, to: instance) }) {
       case .valid:
         siblings.condition = true
       case .invalid:
@@ -866,7 +917,11 @@ extension Keywords {
         let outcome = subschemas.withBorrowedElement(at: index) {
           evaluation.apply($0, to: instance)
         }
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
       }
       return evaluation.conclude(self, since: failures)
     }
@@ -910,7 +965,8 @@ extension Keywords {
 
       let failures = evaluation.failureCount
       var hasUnevaluatedItems = false
-      for index in 0 ..< elements.count where !evaluated.contains(index) {
+      for index in 0 ..< elements.count
+      where !evaluated.contains(index, in: evaluation.positionStorage) {
         hasUnevaluatedItems = true
         let outcome = evaluation.apply(
           subschema,
@@ -918,7 +974,11 @@ extension Keywords {
           at: index,
           keepingAnnotations: .always
         )
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
       }
       if hasUnevaluatedItems, evaluation.failureCount == failures {
         evaluation.markAllEvaluated()
@@ -966,15 +1026,20 @@ extension Keywords {
       let failures = evaluation.failureCount
       var matches = PositionSet()
       var matchCount = 0
-      for position in 0 ..< members.count where !evaluated.contains(position) {
+      for position in 0 ..< members.count
+      where !evaluated.contains(position, in: evaluation.positionStorage) {
         let outcome = evaluation.apply(
           subschema,
           to: members.values[position],
           at: position,
           keepingAnnotations: .always
         )
-        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
-        matches.insert(position)
+        if outcome != .valid,
+          let result = evaluation.settle(self, after: outcome, since: failures)
+        {
+          return result
+        }
+        matches.insert(position, of: members.count, in: &evaluation.positionStorage)
         matchCount += 1
       }
       if evaluation.failureCount == failures {

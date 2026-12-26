@@ -16,32 +16,12 @@ package protocol Keyword: AnyObject, Sendable {
   var value: JSONValue { get }
   var context: KeywordContext { get }
 
-  /// This keyword as one that takes part in evaluation, unless it only affects compilation.
-  var evaluated: (any EvaluatedKeyword)? { get }
+  var role: KeywordRole { get }
 
   init(value: JSONValue, context: KeywordContext)
 
   /// Makes anything that the keyword declares known, so that references can find it.
   func register()
-}
-
-extension Keyword {
-  package static var appliesInPlace: Bool { false }
-  package var evaluated: (any EvaluatedKeyword)? { nil }
-  package func register() {}
-}
-
-/// A keyword whose value contains schemas that are compiled along with it.
-protocol SubschemaContainer: Keyword {
-  /// Returns a compiled schema that is a member or element of the value, or the value itself if
-  /// there is no member. Invalid schemas and any that the keyword can't find are `nil`.
-  func subschema(at member: JSONPointer.Component?) -> CompiledSchema?
-}
-
-/// A keyword that asserts or annotates something about an instance.
-package protocol EvaluatedKeyword: Keyword {
-  /// Whether the keyword never affects the outcome.
-  var onlyAnnotates: Bool { get }
 
   /// Evaluates the keyword and leaves its annotations and failures in the evaluation. The
   /// siblings are what the keywords before this one in the same schema object found out.
@@ -52,12 +32,53 @@ package protocol EvaluatedKeyword: Keyword {
   ) -> Evaluation.Outcome
 }
 
-extension EvaluatedKeyword {
-  package var evaluated: (any EvaluatedKeyword)? { self }
-  package var onlyAnnotates: Bool { false }
+extension Keyword {
+  package static var appliesInPlace: Bool { false }
+  package var role: KeywordRole { .informative }
+  package func register() {}
+
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome { .valid }
 }
 
-extension FailureSource where Self: EvaluatedKeyword {
+/// How a keyword affects whether an instance is valid.
+package enum KeywordRole {
+  /// It doesn't.
+  case informative
+  /// It only looks at the instance, and it always has an outcome.
+  case check(any InstanceCheck)
+  /// It depends on other schemas or keywords, or it has risks. Those of the schemas inside it are
+  /// already known.
+  case other(EvaluationRisks)
+}
+
+package protocol InstanceCheck: AnyObject, Sendable {
+  func accepts(_ instance: JSONValue) -> Bool
+}
+
+/// What may keep an evaluation of a schema from having an outcome.
+package struct EvaluationRisks: OptionSet, Sendable {
+  package let rawValue: UInt8
+
+  package init(rawValue: UInt8) { self.rawValue = rawValue }
+
+  /// References, which may lead in circles or to schemas with other risks.
+  static let references = EvaluationRisks(rawValue: 1)
+  /// Keywords that can't be evaluated, at least for some instances.
+  static let keywords = EvaluationRisks(rawValue: 2)
+}
+
+/// A keyword whose value contains schemas that are compiled along with it.
+protocol SubschemaContainer: Keyword {
+  /// Returns a compiled schema that is a member or element of the value, or the value itself if
+  /// there is no member. Invalid schemas and any that the keyword can't find are `nil`.
+  func subschema(at member: JSONPointer.Component?) -> CompiledSchema?
+}
+
+extension FailureSource where Self: Keyword {
   /// By default, a keyword fails because of its subschemas.
   func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
     .keywordFailure(keyword: Self.name, errors: [])

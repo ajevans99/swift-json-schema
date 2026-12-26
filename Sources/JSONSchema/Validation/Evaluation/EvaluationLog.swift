@@ -68,6 +68,8 @@ struct EvaluationLog: Sendable {
   var failures: ContiguousArray<Failure> = []
   /// Whether a reference was followed. Only then can a schema apply to the same location twice.
   var mayRepeatAnnotations = false
+  /// Whether the evaluation had an outcome.
+  var isComplete = true
 }
 
 /// A keyword that can leave an annotation.

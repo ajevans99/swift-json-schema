@@ -141,7 +141,7 @@ public struct Schema: ValidatableSchema {
         instance: instance,
         rootLocation: location,
         instanceLocation: location,
-        log: evaluation.isRecording ? evaluation.log : nil
+        log: evaluation.isRecording ? evaluation.log(endingWith: outcome) : nil
       ),
       outcome: outcome
     )
@@ -150,8 +150,8 @@ public struct Schema: ValidatableSchema {
   /// Evaluates an instance and records what a report describes.
   func record(_ instance: JSONValue) -> EvaluationLog {
     var evaluation = Evaluation(isRecording: true)
-    _ = evaluate(instance, in: &evaluation)
-    return evaluation.log
+    let outcome = evaluate(instance, in: &evaluation)
+    return evaluation.log(endingWith: outcome)
   }
 
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {

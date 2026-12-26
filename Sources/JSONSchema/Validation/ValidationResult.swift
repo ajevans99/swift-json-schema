@@ -44,10 +44,7 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
     self.isValid = outcome == .valid
     self.keywordLocation = report.schema.location
     self.instanceLocation = report.instanceLocation
-    self.details = .reported(
-      ReportedDetails(report, isValid: isValid),
-      isComplete: outcome != .incomplete
-    )
+    self.details = .reported(ReportedDetails(report, outcome: outcome))
   }
 
   private struct GivenDetails: Sendable {
@@ -59,19 +56,19 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
 
   private enum Details: Sendable {
     indirect case given(GivenDetails)
-    case reported(ReportedDetails, isComplete: Bool)
+    case reported(ReportedDetails)
 
     var absoluteKeywordLocation: URL? {
       switch self {
       case .given(let details): details.absoluteKeywordLocation
-      case .reported(let details, _): details.absoluteKeywordLocation
+      case .reported(let details): details.absoluteKeywordLocation
       }
     }
 
     var errors: [ValidationError]? {
       switch self {
       case .given(let details): details.errors
-      case .reported(let details, _): details.errors
+      case .reported(let details): details.errors
       }
     }
 
@@ -79,22 +76,22 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
       switch self {
       case .given(let details): details.evaluationErrors
       // Evaluation stops at the first failure to evaluate, so that is the last error.
-      case .reported(let details, let isComplete):
-        isComplete ? nil : details.errors.map { Array($0.suffix(1)) }
+      case .reported(let details):
+        details.isComplete ? nil : details.errors.map { Array($0.suffix(1)) }
       }
     }
 
     var annotations: [AnyAnnotation]? {
       switch self {
       case .given(let details): details.annotations
-      case .reported(let details, _): details.annotations
+      case .reported(let details): details.annotations
       }
     }
 
     var isEvaluationComplete: Bool {
       switch self {
       case .given(let details): details.evaluationErrors?.isEmpty ?? true
-      case .reported(_, let isComplete): isComplete
+      case .reported(let details): details.isComplete
       }
     }
   }
@@ -140,23 +137,38 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
 private struct ReportedDetails: Sendable {
   private struct State: Sendable {
     var report: EvaluationReport
+    var isComplete: Bool?
     var errors: [ValidationError]??
     var annotations: [AnyAnnotation]??
   }
 
   private let state: LockIsolated<State>
 
-  init(_ report: consuming EvaluationReport, isValid: Bool) {
+  init(_ report: consuming EvaluationReport, outcome: Evaluation.Outcome) {
     // If the instance is valid, there is no need to look for errors. But the result of a boolean
     // schema always has a list.
     let errors: [ValidationError]?? =
-      isValid ? .some(report.schema.schema.isBoolean ? [] : nil) : .none
-    state = LockIsolated(State(report: report, errors: errors))
+      outcome == .valid ? .some(report.schema.schema.isBoolean ? [] : nil) : .none
+    // An evaluation that stopped at a failure may have missed that the outcome is unknown.
+    let isComplete: Bool? =
+      switch outcome {
+      case .valid: true
+      case .invalid: report.schema.schema.risks.isEmpty ? true : report.log?.isComplete
+      case .incomplete: false
+      }
+    state = LockIsolated(State(report: report, isComplete: isComplete, errors: errors))
   }
 
   var absoluteKeywordLocation: URL? {
     let schema = state.read { $0.report.schema }
     return withExtendedLifetime(schema) { schema.schema.absoluteLocation }
+  }
+
+  var isComplete: Bool {
+    if let known = state.read({ $0.isComplete }) { return known }
+    let isComplete = recordedReport.log?.isComplete ?? true
+    state.withLock { $0.isComplete = isComplete }
+    return isComplete
   }
 
   // Everything is worked out outside the lock. What is stored first wins.

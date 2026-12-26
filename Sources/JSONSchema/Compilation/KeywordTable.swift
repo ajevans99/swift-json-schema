@@ -11,6 +11,7 @@ struct KeywordTable: Sendable {
   let vocabulary: Int
   let identifier: Int
   let minContains: Int
+  let maxContains: Int
   let unevaluatedItems: Int
   let unevaluatedProperties: Int
 
@@ -26,6 +27,7 @@ struct KeywordTable: Sendable {
     self.vocabulary = order(of: Keywords.Vocabulary.self)
     self.identifier = order(of: Keywords.Identifier.self)
     self.minContains = order(of: Keywords.MinContains.self)
+    self.maxContains = order(of: Keywords.MaxContains.self)
     self.unevaluatedItems = order(of: Keywords.UnevaluatedItems.self)
     self.unevaluatedProperties = order(of: Keywords.UnevaluatedProperties.self)
   }

@@ -35,6 +35,7 @@ package struct SchemaEvaluation: Sendable {
   ) {
     var log = recorded.log
     log.paths = paths
+    log.isComplete = recorded.outcome != .incomplete
     schema = recorded.schema.rawSchema
     instance = recorded.instance
     reference = recorded.reference
@@ -74,7 +75,7 @@ extension Schema {
     let outcome = evaluate(instance, in: &evaluation)
     let recorded = evaluation.finishRecording()
 
-    let log = evaluation.log
+    let log = evaluation.log(endingWith: outcome)
     let root: InstanceLocations.Location = (JSONPointer(), instance)
     var locations = InstanceLocations(paths: log.paths, root: root)
     return SchemaEvaluation(

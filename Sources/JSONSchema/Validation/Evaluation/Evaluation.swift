@@ -41,8 +41,14 @@ package struct Evaluation: ~Copyable {
 
   /// Whether to leave everything in the log that a report describes.
   let isRecording: Bool
+  /// The risks that are certain not to concern the schemas in this evaluation.
+  private let excludedRisks: EvaluationRisks
+  /// Whether a failure makes the whole instance invalid, so that nothing else can matter anymore.
+  private var isFailureFinal = true
 
   private(set) var log = EvaluationLog()
+  /// The memory of all position sets.
+  var positionStorage = PositionStorage()
   private var location = Location(position: 0, path: EvaluationLog.root)
   /// How deep in the instance the location is.
   private var depth = 0
@@ -62,8 +68,55 @@ package struct Evaluation: ~Copyable {
   /// being recorded.
   private var recordings: ContiguousArray<[RecordedEvaluation]> = []
 
-  init(isRecording: Bool) {
+  init(isRecording: Bool, excluding risks: EvaluationRisks = []) {
     self.isRecording = isRecording
+    self.excludedRisks = risks
+  }
+
+  /// The log of the whole evaluation.
+  consuming func log(endingWith outcome: Outcome) -> EvaluationLog {
+    var log = log
+    log.isComplete = outcome != .incomplete
+    return log
+  }
+
+  // MARK: - Stopping early
+
+  /// Whether the outcome of a schema is settled once something in it has failed.
+  ///
+  /// Everything has to be evaluated for a complete record. Otherwise all that could still change
+  /// is that the outcome turns out to be unknown, which only matters if a failure doesn't.
+  @inline(__always)
+  func canStop(afterFailureDespite risks: EvaluationRisks) -> Bool {
+    !isRecording && (isFailureFinal || risks.isSubset(of: excludedRisks))
+  }
+
+  /// Whether the outcome of a keyword is settled once a subschema that is enough has succeeded.
+  @inline(__always)
+  func canStop(afterSuccessDespite risks: EvaluationRisks) -> Bool {
+    !isRecording && !location.evaluated.isTracked && risks.isSubset(of: excludedRisks)
+  }
+
+  /// Runs `body`, which applies subschemas that the instance can be valid without.
+  @inline(__always)
+  mutating func attempt<Result>(_ body: (inout Evaluation) -> Result) -> Result {
+    let wasFailureFinal = isFailureFinal
+    isFailureFinal = false
+    defer { isFailureFinal = wasFailureFinal }
+    return body(&self)
+  }
+
+  /// Returns the outcome of a keyword if the failure of one of its subschemas settles it. The
+  /// failures since `mark` are the cause.
+  @inline(never)
+  mutating func settle(
+    _ keyword: any Keyword & FailureSource,
+    after outcome: Outcome,
+    since mark: Int
+  ) -> Outcome? {
+    if outcome == .incomplete { return abandon(keyword, since: mark) }
+    guard canStop(afterFailureDespite: keyword.context.risks) else { return nil }
+    return conclude(keyword, since: mark)
   }
 
   // MARK: - Subschemas
@@ -110,9 +163,14 @@ package struct Evaluation: ~Copyable {
     at position: Int,
     keepingAnnotations policy: AnnotationPolicy = .ifValid
   ) -> Outcome {
+    let storedCount = positionStorage.count
     depth += 1
-    defer { depth -= 1 }
+    defer {
+      depth -= 1
+      positionStorage.removeAll(from: storedCount)
+    }
     guard isRecording else {
+      guard location.evaluated.isTracked else { return schema.evaluate(child, in: &self) }
       let enclosingLocation = location
       location = Location(position: 0)
       let outcome = schema.evaluate(child, in: &self)
@@ -149,17 +207,27 @@ package struct Evaluation: ~Copyable {
   }
 
   /// Annotates the instance with the positions of some of its `total` members or elements.
+  @inline(__always)
   mutating func annotate(
     _ keyword: any AnnotatingKeyword,
     positions: PositionSet,
     count: Int,
     of total: Int
   ) {
-    guard isRecording else { return }
+    if isRecording { record(keyword, positions: positions, count: count, of: total) }
+  }
+
+  @inline(never)
+  private mutating func record(
+    _ keyword: any AnnotatingKeyword,
+    positions: PositionSet,
+    count: Int,
+    of total: Int
+  ) {
     guard count < total else { return annotate(keyword, .all) }
     let start = log.positions.count
     if count > 0 {
-      for position in 0 ..< total where positions.contains(position) {
+      for position in 0 ..< total where positions.contains(position, in: positionStorage) {
         log.positions.append(Int32(truncatingIfNeeded: position))
       }
     }
@@ -193,7 +261,7 @@ package struct Evaluation: ~Copyable {
     guard wasNecessary else { return }
     var evaluated = evaluated
     if evaluated.isTracked {
-      evaluated.positions.formUnion(location.evaluated.positions)
+      evaluated.positions.formUnion(location.evaluated.positions, in: &positionStorage)
       evaluated.isComplete = evaluated.isComplete || location.evaluated.isComplete
     }
     location.evaluated = evaluated
@@ -202,13 +270,15 @@ package struct Evaluation: ~Copyable {
   /// Takes note that a keyword applied subschemas to some children.
   @inline(__always)
   mutating func markEvaluated(_ positions: PositionSet) {
-    if location.evaluated.isTracked { location.evaluated.positions.formUnion(positions) }
+    guard location.evaluated.isTracked else { return }
+    location.evaluated.positions.formUnion(positions, in: &positionStorage)
   }
 
   /// Takes note that a keyword applied subschemas to the first children.
   @inline(__always)
   mutating func markEvaluated(allBelow count: Int) {
-    if location.evaluated.isTracked { location.evaluated.positions.insert(allBelow: count) }
+    guard location.evaluated.isTracked else { return }
+    location.evaluated.positions.insert(allBelow: count, in: &positionStorage)
   }
 
   /// Takes note that `unevaluatedProperties` or `unevaluatedItems` dealt with all other children.
@@ -228,14 +298,21 @@ package struct Evaluation: ~Copyable {
 
   /// Records that a schema or keyword failed, because of the failures since `cause` if given. The
   /// source can describe the failure from the instance and the detail.
+  @inline(__always)
   mutating func fail(
     _ source: any FailureSource,
     detail: Int = 0,
     causedByFailuresSince cause: Int? = nil,
     target: Unmanaged<CompiledSchema>? = nil
   ) -> Outcome {
-    let reason = EvaluationLog.Failure.Reason.described(detail: Int32(truncatingIfNeeded: detail))
-    record(source, reason, since: cause ?? failureCount, target: target)
+    if isRecording {
+      let reason = EvaluationLog.Failure.Reason.described(
+        detail: Int32(truncatingIfNeeded: detail)
+      )
+      record(source, reason, since: cause ?? failureCount, target: target)
+    } else {
+      failureCount += 1
+    }
     return .invalid
   }
 
@@ -246,6 +323,7 @@ package struct Evaluation: ~Copyable {
   }
 
   /// The outcome of a keyword that fails if any subschema it applied since `mark` did.
+  @inline(__always)
   mutating func conclude(_ keyword: any FailureSource, since mark: Int) -> Outcome {
     failureCount > mark ? fail(keyword, causedByFailuresSince: mark) : .valid
   }
@@ -266,6 +344,7 @@ package struct Evaluation: ~Copyable {
     return .incomplete
   }
 
+  @inline(never)
   private mutating func record(
     _ source: any FailureSource,
     _ reason: EvaluationLog.Failure.Reason,
@@ -434,6 +513,8 @@ package struct Evaluation: ~Copyable {
 package struct SiblingResults {
   /// Whether `minContains` allows `contains` to match nothing.
   let allowsNoMatches: Bool
+  /// Whether it matters how many elements `contains` matches.
+  let countsMatches: Bool
   /// Whether the instance is a string with a `contentMediaType`.
   var hasMediaType = false
   /// Whether `if` succeeded.
@@ -444,4 +525,6 @@ package struct SiblingResults {
   var matchCount: Int?
   /// The members that `properties` and `patternProperties` applied to.
   var namedMembers = PositionSet()
+  /// Which of the first 64 schemas of `properties` applied to a member.
+  var foundProperties: UInt64 = 0
 }

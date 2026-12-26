@@ -13,7 +13,13 @@ package final class SchemaPattern: Sendable {
   /// Whether any part of a string matches.
   package func matches(_ string: String) -> Bool {
     if let automaton { return automaton.matches(string) }
-    return regex.map { string.firstMatch(of: $0) != nil } ?? false
+    return matchesRegex(string)
+  }
+
+  // Inlining this would reserve memory for it even if there is an automaton.
+  @inline(never)
+  private func matchesRegex(_ string: String) -> Bool {
+    regex.map { string.firstMatch(of: $0) != nil } ?? false
   }
 
   static func regex(_ pattern: String) throws -> Regex<AnyRegexOutput> {

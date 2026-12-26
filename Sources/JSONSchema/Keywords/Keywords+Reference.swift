@@ -1,7 +1,7 @@
 import Foundation
 
 /// A keyword that applies a schema from somewhere else.
-protocol ReferenceKeyword: CoreKeyword, EvaluatedKeyword, FailureSource {
+protocol ReferenceKeyword: CoreKeyword, FailureSource {
   static var isDynamic: Bool { get }
   /// The target, if it is the same for all evaluations and already known.
   var connectedTarget: Unmanaged<CompiledSchema>? { get }
@@ -11,19 +11,15 @@ protocol ReferenceKeyword: CoreKeyword, EvaluatedKeyword, FailureSource {
 
 extension ReferenceKeyword {
   package static var appliesInPlace: Bool { true }
+  package var role: KeywordRole { .other(.references) }
 
   package func evaluate(
     _ instance: JSONValue,
     beside siblings: inout SiblingResults,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    let target: Unmanaged<CompiledSchema>
-    do {
-      target = try resolve(in: &evaluation)
-    } catch let error as ReferenceResolverError {
-      return evaluation.fail(self, .invalidReference(error.description))
-    } catch {
-      return evaluation.fail(self, .invalidReference("Unable to resolve schema -- \(error)"))
+    guard let target = knownTarget(in: evaluation) ?? resolve(in: &evaluation) else {
+      return .invalid
     }
 
     let failures = evaluation.failureCount
@@ -46,25 +42,37 @@ extension ReferenceKeyword {
     .referenceValidationFailure(ref: referenceURI, errors: [])
   }
 
-  private func resolve(in evaluation: inout Evaluation) throws -> Unmanaged<CompiledSchema> {
+  /// The target, if it was connected or if evaluations have followed the reference before.
+  @inline(__always)
+  private func knownTarget(in evaluation: borrowing Evaluation) -> Unmanaged<CompiledSchema>? {
     if let connectedTarget { return connectedTarget }
-
-    let reference = ObjectIdentifier(self)
-    if Self.isDynamic {
-      if let known = evaluation.resolvedDynamicReferences[reference],
-        known.scope.map(evaluation.dynamicScope.isUnchanged) ?? true
-      {
-        return known.schema
-      }
-      let target = try resolver.target(isDynamic: true, in: &evaluation)
-      evaluation.resolvedDynamicReferences[reference] = target
-      return target.schema
+    guard Self.isDynamic else {
+      return evaluation.resolvedReferences[ObjectIdentifier(self)]?.schema
     }
+    guard let known = evaluation.resolvedDynamicReferences[ObjectIdentifier(self)],
+      known.scope.map(evaluation.dynamicScope.isUnchanged) ?? true
+    else { return nil }
+    return known.schema
+  }
 
-    if let known = evaluation.resolvedReferences[reference] { return known.schema }
-    let target = try resolver.target(isDynamic: false, in: &evaluation)
-    evaluation.resolvedReferences[reference] = target
-    return target.schema
+  /// Finds the target, or fails if there is none.
+  // Inlining this would reserve memory for it even if the target is known.
+  @inline(never)
+  private func resolve(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
+    do {
+      let target = try resolver.target(isDynamic: Self.isDynamic, in: &evaluation)
+      if Self.isDynamic {
+        evaluation.resolvedDynamicReferences[ObjectIdentifier(self)] = target
+      } else {
+        evaluation.resolvedReferences[ObjectIdentifier(self)] = target
+      }
+      return target.schema
+    } catch let error as ReferenceResolverError {
+      _ = evaluation.fail(self, .invalidReference(error.description))
+    } catch {
+      _ = evaluation.fail(self, .invalidReference("Unable to resolve schema -- \(error)"))
+    }
+    return nil
   }
 }
 

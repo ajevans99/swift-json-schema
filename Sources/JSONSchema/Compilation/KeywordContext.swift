@@ -14,6 +14,9 @@ package final class KeywordContext: Sendable {
   let isFreeOfIdentifiers: Bool
   /// Connects references inside the document, if it is compiled as a whole.
   let linker: ReferenceLinker?
+  /// What may keep evaluations of the schema object from having an outcome. Only changes while it
+  /// is being compiled, before other threads can see it.
+  nonisolated(unsafe) private(set) var risks: EvaluationRisks = []
 
   /// A keyword as errors or annotations describe it. Both have the pointer from the root of the
   /// document, but the URLs differ if the schema belongs to a resource inside it.
@@ -73,10 +76,26 @@ package final class KeywordContext: Sendable {
     return location
   }
 
+  /// The names that `properties` has schemas for, once it has been compiled.
+  nonisolated(unsafe) var propertyNames: NameTable?
+
+  func add(_ risks: EvaluationRisks) { self.risks.formUnion(risks) }
+
   // MARK: - Subschemas
 
-  /// Compiles a schema in the value of a keyword.
+  /// Compiles a schema in the value of a keyword that applies it.
   func compile(
+    _ rawSchema: JSONValue,
+    in keyword: String,
+    at member: JSONPointer.Component? = nil
+  ) throws(SchemaIssue) -> CompiledSchema {
+    let schema = try compileSeparately(rawSchema, in: keyword, at: member)
+    add(schema.risks)
+    return schema
+  }
+
+  /// Compiles a schema in the value of a keyword that doesn't apply it.
+  func compileSeparately(
     _ rawSchema: JSONValue,
     in keyword: String,
     at member: JSONPointer.Component? = nil,

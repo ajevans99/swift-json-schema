@@ -60,7 +60,7 @@ extension Keywords {
       named name: JSONKey,
       isFreeOfIdentifiers: Bool
     ) -> CompiledSchema? {
-      let schema = try? context.compile(
+      let schema = try? context.compileSeparately(
         definition,
         in: Self.name,
         at: .key(name),

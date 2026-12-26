@@ -34,7 +34,9 @@ public struct JSONKey: RawRepresentable, Hashable, Sendable, ExpressibleByString
     return lhs.rawValue.utf8.elementsEqual(rhs.rawValue.utf8)
   }
 
-  private func hasSameRepresentation(as other: Self) -> Bool {
+  /// Whether two names are certain to be equal without looking at their characters.
+  @inlinable
+  package func hasSameRepresentation(as other: Self) -> Bool {
     withUnsafeBytes(of: rawValue) { lhs in
       withUnsafeBytes(of: other.rawValue) { rhs in
         memcmp(lhs.baseAddress!, rhs.baseAddress!, MemoryLayout<String>.size) == 0

@@ -16,15 +16,21 @@ final class CompiledSchema: Sendable {
   /// loop must.
   let appliesInPlace: Bool
 
+  /// What may keep evaluations from having an outcome.
+  let risks: EvaluationRisks
+
   /// What a boolean schema says about every instance.
   private let verdict: Bool?
-  /// The keywords that evaluation involves, in the order it needs them.
-  private let evaluatedKeywords: ContiguousArray<any EvaluatedKeyword>
-  /// The ones that can affect the outcome.
-  private let decisiveKeywords: ContiguousArray<any EvaluatedKeyword>
   /// Keywords without a definition, which are annotations with their own value, sorted by name.
   private let unknownKeywords: ContiguousArray<UnknownKeyword>
+  /// What the instance has to be for the keywords before and after it to matter.
+  private let types: TypeSet
+  /// The keywords that only look at the instance, apart from `type`.
+  private let checks: BorrowedList<TypedCheck>
+  /// The other keywords that affect the outcome, in the order that evaluation needs them.
+  private let otherKeywords: BorrowedList<TypedKeyword>
   private let allowsNoMatches: Bool
+  private let countsMatches: Bool
   /// Whether it has `unevaluatedProperties` or `unevaluatedItems`.
   private let dependsOnEvaluatedChildren: Bool
 
@@ -82,11 +88,14 @@ final class CompiledSchema: Sendable {
     self.resource = base
     self.keywords = []
     self.appliesInPlace = false
+    self.risks = []
     self.verdict = verdict
-    self.evaluatedKeywords = []
-    self.decisiveKeywords = []
     self.unknownKeywords = []
+    self.types = verdict ? .all : []
+    self.checks = BorrowedList()
+    self.otherKeywords = BorrowedList()
     self.allowsNoMatches = false
+    self.countsMatches = false
     self.dependsOnEvaluatedChildren = false
     self.inheritsVocabularies = false
     self.limitsVocabularies = false
@@ -145,16 +154,29 @@ final class CompiledSchema: Sendable {
     )
     var keywords: [any Keyword] = []
     keywords.reserveCapacity(known.count)
-    var evaluatedKeywords: ContiguousArray<any EvaluatedKeyword> = []
-    evaluatedKeywords.reserveCapacity(known.count)
+    var types = TypeSet.all
+    var checks = BorrowedList<TypedCheck>()
+    var otherKeywords = BorrowedList<TypedKeyword>()
     var appliesInPlace = false
     for order in known {
       let type = table.types[order]
       let keyword = type.init(value: schemaValue[table.names[order]]!, context: keywordContext)
       keyword.register()
       keywords.append(keyword)
-      if let evaluated = keyword.evaluated { evaluatedKeywords.append(evaluated) }
       if type.appliesInPlace { appliesInPlace = true }
+
+      switch keyword.role {
+      case .informative: break
+      case .check(let check):
+        if let keyword = check as? Keywords.TypeKeyword {
+          types = keyword.types
+        } else {
+          checks.append(TypedCheck(check), capacity: known.count)
+        }
+      case .other(let risks):
+        keywordContext.add(risks)
+        otherKeywords.append(TypedKeyword(keyword), capacity: known.count)
+      }
     }
 
     if case .root(let pointer) = position, pointer.isRoot, !known.contains(table.identifier) {
@@ -178,17 +200,23 @@ final class CompiledSchema: Sendable {
     self.resource = resource
     self.keywords = keywords
     self.appliesInPlace = appliesInPlace
+    self.risks = keywordContext.risks
     self.verdict = nil
-    self.evaluatedKeywords = evaluatedKeywords
-    self.decisiveKeywords =
-      evaluatedKeywords.contains(where: \.onlyAnnotates)
-      ? evaluatedKeywords.filter { !$0.onlyAnnotates } : evaluatedKeywords
     self.unknownKeywords = unknownKeywords
+    self.types = types
+    self.checks = checks
+    self.otherKeywords = otherKeywords
     self.allowsNoMatches = value(table.minContains)?.exactInteger == 0
+    self.countsMatches = known.contains(table.minContains) || known.contains(table.maxContains)
     self.dependsOnEvaluatedChildren =
       known.contains(table.unevaluatedItems) || known.contains(table.unevaluatedProperties)
     self.inheritsVocabularies = inherited != nil
     self.limitsVocabularies = inactive != nil
+  }
+
+  deinit {
+    checks.deallocate()
+    otherKeywords.deallocate()
   }
 
   /// Whether both were compiled from the same place, which can happen more than once.
@@ -221,32 +249,69 @@ final class CompiledSchema: Sendable {
   }
 
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {
-    if let verdict {
-      return verdict
-        ? .valid : evaluation.fail(self)
+    guard !evaluation.isRecording else { return record(instance, in: &evaluation) }
+
+    let isAccepted = accepts(instance)
+    if !isAccepted {
+      let outcome = evaluation.fail(self)
+      if otherKeywords.isEmpty || evaluation.canStop(afterFailureDespite: risks) { return outcome }
     }
+    if otherKeywords.isEmpty { return .valid }
+
+    // Only references depend on the dynamic scope.
+    guard dependsOnEvaluatedChildren || risks.contains(.references) else {
+      return applyOtherKeywords(to: instance, isAccepted: isAccepted, in: &evaluation)
+    }
+    let scope = evaluation.dynamicScope.enter(self)
+    let evaluated = evaluation.startTracking(if: dependsOnEvaluatedChildren)
+    let outcome = applyOtherKeywords(to: instance, isAccepted: isAccepted, in: &evaluation)
+    evaluation.stopTracking(dependsOnEvaluatedChildren, after: evaluated)
+    evaluation.dynamicScope.leave(to: scope)
+    return outcome
+  }
+
+  /// Whether the instance satisfies all keywords that only depend on it.
+  @inline(__always)
+  private func accepts(_ instance: JSONValue) -> Bool {
+    guard types.contains(typeOf: instance) else { return false }
+    // Loop over the properties themselves. Passing them on would retain them.
+    for index in 0 ..< checks.count where !checks[index].accepts(instance) { return false }
+    return true
+  }
+
+  private func applyOtherKeywords(
+    to instance: JSONValue,
+    isAccepted: Bool,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    var siblings = SiblingResults(allowsNoMatches: allowsNoMatches, countsMatches: countsMatches)
+    var outcome = isAccepted ? Evaluation.Outcome.valid : .invalid
+    for index in 0 ..< otherKeywords.count {
+      let result = otherKeywords[index].evaluate(instance, beside: &siblings, in: &evaluation)
+      guard result != .valid else { continue }
+      outcome = result
+      if result == .incomplete || evaluation.canStop(afterFailureDespite: risks) { break }
+    }
+    return outcome
+  }
+
+  /// Applies all keywords, so that the evaluation finds out about every failure and annotation.
+  private func record(
+    _ instance: JSONValue,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    if let verdict { return verdict ? .valid : evaluation.fail(self) }
 
     let scope = evaluation.dynamicScope.enter(self)
     let evaluated = evaluation.startTracking(if: dependsOnEvaluatedChildren)
-
-    var siblings = SiblingResults(allowsNoMatches: allowsNoMatches)
+    var siblings = SiblingResults(allowsNoMatches: allowsNoMatches, countsMatches: countsMatches)
     var outcome = Evaluation.Outcome.valid
-    // Loop over the properties themselves. Passing them on would retain them and their elements.
-    if evaluation.isRecording {
-      for keyword in evaluatedKeywords {
-        let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
-        if result != .valid { outcome = result }
-        if result == .incomplete { break }
-      }
-      for keyword in unknownKeywords { evaluation.annotate(keyword) }
-    } else {
-      for keyword in decisiveKeywords {
-        let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
-        if result != .valid { outcome = result }
-        if result == .incomplete { break }
-      }
+    for keyword in keywords {
+      let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
+      if result != .valid { outcome = result }
+      if result == .incomplete { break }
     }
-
+    for keyword in unknownKeywords { evaluation.annotate(keyword) }
     evaluation.stopTracking(dependsOnEvaluatedChildren, after: evaluated)
     evaluation.dynamicScope.leave(to: scope)
     return outcome

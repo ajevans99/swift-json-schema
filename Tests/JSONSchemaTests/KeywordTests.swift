@@ -849,7 +849,8 @@ struct KeywordTests {
       var siblings = SiblingResults()
       for name: JSONKey in ["a", "b"] {
         guard let position = instance.object?.keys.firstIndex(of: name) else { continue }
-        siblings.namedMembers.insert(position)
+        var storage = PositionStorage()
+        siblings.namedMembers.insert(position, of: 3, in: &storage)
       }
       var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.AdditionalProperties(value: schemaValue)
