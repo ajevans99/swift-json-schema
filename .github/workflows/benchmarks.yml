@@ -6,18 +6,13 @@ on:
   pull_request:
     branches: ["main"]
   workflow_dispatch:
-    inputs:
-      refresh_baselines:
-        description: Generate a baseline artifact instead of checking committed thresholds
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 jobs:
   benchmarks:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_baselines && 'Capture benchmark baselines' || 'Package benchmarks' }}
+    name: Package benchmarks
     runs-on: ubuntu-24.04
     container: swift:6.3.3-noble
     timeout-minutes: 45
@@ -35,9 +30,10 @@ jobs:
       run: |
         apt-get update
         apt-get install -y --no-install-recommends python3 curl ca-certificates libjemalloc-dev
-    - name: Test baseline coverage gate
+    - name: Test benchmark scripts
       run: |
-        python3 Benchmarks/Scripts/test_baseline_coverage.py
+        python3 Benchmarks/Scripts/test_benchmark_thresholds.py
+        python3 Benchmarks/Scripts/test_benchmark_pr.py
         python3 Benchmarks/Scripts/test_schema_corpus.py
     - name: Get swift version
       run: |
@@ -48,36 +44,44 @@ jobs:
         Benchmarks/Scripts/fetch-reference-corpus.sh
         python3 Benchmarks/Scripts/fetch_schema_corpus.py
         python3 Benchmarks/Scripts/fetch_schema_corpus.py --offline
-    - name: Check baseline coverage
-      id: baselines
+    - name: Discover benchmarks
       run: |
-        if Benchmarks/Scripts/check-baseline-coverage.sh; then
-          echo "complete=true" >> "$GITHUB_OUTPUT"
-        else
-          status=$?
-          if [[ $status -ne 1 ]]; then
-            exit "$status"
-          fi
-          echo "complete=false" >> "$GITHUB_OUTPUT"
-        fi
-    - name: Generate benchmark baselines
-      if: ${{ steps.baselines.outputs.complete == 'false' || (github.event_name == 'workflow_dispatch' && inputs.refresh_baselines) }}
+        python3 Benchmarks/Scripts/benchmark_thresholds.py discover \
+          --output "$RUNNER_TEMP/discovered-benchmarks.txt"
+    - name: Capture allocation counts
+      id: capture
       working-directory: Benchmarks
       run: |
+        rm -rf CapturedThresholds
         swift package --disable-automatic-resolution --allow-writing-to-package-directory benchmark \
           thresholds update \
           --metric mallocCountTotal \
-          --path Baselines \
+          --path CapturedThresholds \
           --no-progress
-    - name: Run OrderedJSON benchmarks
-      if: ${{ steps.baselines.outputs.complete == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.refresh_baselines) }}
-      run: Benchmarks/Scripts/check-thresholds.sh OrderedJSONBenchmarks
-    - name: Run JSONSchema benchmarks
-      if: ${{ !cancelled() && steps.baselines.outputs.complete == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.refresh_baselines) }}
-      run: Benchmarks/Scripts/check-thresholds.sh JSONSchemaBenchmarks
-    - name: Upload benchmark baselines
-      if: ${{ always() }}
+    - name: Record capture provenance
+      id: manifest
+      run: |
+        python3 Benchmarks/Scripts/benchmark_thresholds.py manifest \
+          --measured Benchmarks/CapturedThresholds \
+          --discovered "$RUNNER_TEMP/discovered-benchmarks.txt"
+    - name: Compare allocation thresholds
+      run: |
+        python3 Benchmarks/Scripts/benchmark_thresholds.py compare \
+          --committed Benchmarks/Baselines \
+          --measured Benchmarks/CapturedThresholds \
+          --discovered "$RUNNER_TEMP/discovered-benchmarks.txt" \
+          --report Benchmarks/CapturedThresholds/report.json
+    - name: Upload captured thresholds
+      if: ${{ !cancelled() && steps.manifest.outcome == 'success' }}
       uses: actions/upload-artifact@v4
       with:
-        name: benchmark-baselines-${{ runner.os }}-${{ runner.arch }}
-        path: Benchmarks/Baselines/*.json
+        name: benchmark-thresholds
+        path: Benchmarks/CapturedThresholds/
+        if-no-files-found: error
+        overwrite: true
+    - name: Report OrderedJSON benchmarks
+      if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+      run: Benchmarks/Scripts/report-benchmarks.sh OrderedJSONBenchmarks
+    - name: Report JSONSchema benchmarks
+      if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+      run: Benchmarks/Scripts/report-benchmarks.sh JSONSchemaBenchmarks
