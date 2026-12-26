@@ -53,8 +53,8 @@ extension JSONComponents {
         switch ParsingScope.parse(
           propertyNamesSchema,
           value: .string(key.rawValue),
-          schemaTokens: [Keywords.PropertyNames.name],
-          instanceTokens: [key.rawValue]
+          keyword: Keywords.PropertyNames.name,
+          appliedTo: .key(key)
         ) {
         case .valid(let name):
           seen.append(name)

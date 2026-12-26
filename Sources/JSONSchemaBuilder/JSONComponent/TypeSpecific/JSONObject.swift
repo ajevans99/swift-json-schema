@@ -20,11 +20,13 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
     self.properties = properties
 
     schemaValue[Keywords.TypeKeyword.name] = .string(JSONType.object.rawValue)
-    if !properties.requiredKeys.isEmpty {
-      schemaValue[Keywords.Required.name] = .array(properties.requiredKeys.map { .string($0) })
+    let requiredKeys = properties.requiredKeys
+    if !requiredKeys.isEmpty {
+      schemaValue[Keywords.Required.name] = .array(requiredKeys.map { .string($0) })
     }
-    if properties.schemaValue.object?.isEmpty == false {
-      schemaValue[Keywords.Properties.name] = properties.schemaValue.value
+    let propertiesValue = properties.schemaValue
+    if propertiesValue.object?.isEmpty == false {
+      schemaValue[Keywords.Properties.name] = propertiesValue.value
     }
   }
 
@@ -36,10 +38,11 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
   }
 
   private func parseProperties(_ input: JSONValue) -> Parsed<Props.Output, ParseIssue> {
-    if case .object(let dictionary) = input {
-      return properties.validate(
-        Dictionary(uniqueKeysWithValues: dictionary.map { ($0.key, $0.value) })
-      )
+    if case .object(let members) = input {
+      var dictionary: [JSONKey: JSONValue] = [:]
+      dictionary.reserveCapacity(members.count)
+      for (name, value) in members { dictionary[name] = value }
+      return properties.validate(dictionary)
     }
     return .error(.typeMismatch(expected: .object, actual: input))
   }

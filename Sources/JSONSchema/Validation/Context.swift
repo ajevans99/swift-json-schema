@@ -248,6 +248,11 @@ public final class Context: Sendable {
     self.retainedStorage = storage
   }
 
+  /// Whether there are no remote schemas or format validators.
+  package var isDefault: Bool {
+    formatValidators.isEmpty && lockedRemoteSchemaStorage.read { $0.isEmpty }
+  }
+
   package func independentContext() -> Context {
     Context(
       dialect: dialect,

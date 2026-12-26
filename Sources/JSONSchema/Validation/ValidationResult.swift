@@ -40,11 +40,17 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
     )
   }
 
-  init(_ report: consuming EvaluationReport, outcome: Evaluation.Outcome) {
+  /// Creates a result that describes the outcome when someone asks for more than that. If it is
+  /// already certain that nothing kept the evaluation from having an outcome, `isComplete` says so.
+  init(
+    _ report: consuming EvaluationReport,
+    outcome: Evaluation.Outcome,
+    isComplete: Bool? = nil
+  ) {
     self.isValid = outcome == .valid
     self.keywordLocation = report.schema.location
     self.instanceLocation = report.instanceLocation
-    self.details = .reported(ReportedDetails(report, outcome: outcome))
+    self.details = .reported(ReportedDetails(report, outcome: outcome, isComplete: isComplete))
   }
 
   private struct GivenDetails: Sendable {
@@ -144,24 +150,29 @@ private struct ReportedDetails: Sendable {
 
   private let state: LockIsolated<State>
 
-  init(_ report: consuming EvaluationReport, outcome: Evaluation.Outcome) {
+  init(
+    _ report: consuming EvaluationReport,
+    outcome: Evaluation.Outcome,
+    isComplete: Bool?
+  ) {
     // If the instance is valid, there is no need to look for errors. But the result of a boolean
     // schema always has a list.
     let errors: [ValidationError]?? =
-      outcome == .valid ? .some(report.schema.schema.isBoolean ? [] : nil) : .none
+      outcome == .valid ? .some(report.schema.isBoolean ? [] : nil) : .none
     // An evaluation that stopped at a failure may have missed that the outcome is unknown.
     let isComplete: Bool? =
       switch outcome {
       case .valid: true
-      case .invalid: report.schema.isFreeOfRisks ? true : report.log?.isComplete
+      case .invalid:
+        report.root.hasCertainOutcome(with: report.schema)
+          ? true : isComplete ?? report.log?.isComplete
       case .incomplete: false
       }
     state = LockIsolated(State(report: report, isComplete: isComplete, errors: errors))
   }
 
   var absoluteKeywordLocation: URL? {
-    let schema = state.read { $0.report.schema }
-    return withExtendedLifetime(schema) { schema.schema.absoluteLocation }
+    state.read { $0.report.schema }.absoluteLocation
   }
 
   var isComplete: Bool {

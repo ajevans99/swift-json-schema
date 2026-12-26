@@ -37,13 +37,13 @@ public struct Schema: ValidatableSchema {
   private let storage: Storage
 
   var schema: CompiledSchema { storage.schema }
-  var context: Context { storage.context }
+  package var context: Context { storage.context }
 
   /// The base URI of schemas that don't come from anywhere else.
   @usableFromInline
   static let inMemoryURI = URL(string: "https://swift-json-schema.invalid/in-memory")!
 
-  var rawSchema: JSONValue { schema.rawSchema }
+  package var rawSchema: JSONValue { schema.rawSchema }
   var location: JSONPointer { schema.location }
   var documentURL: URL { schema.documentURL }
 
@@ -143,7 +143,8 @@ public struct Schema: ValidatableSchema {
     let outcome = evaluate(instance, in: &evaluation)
     return ValidationResult(
       EvaluationReport(
-        schema: self,
+        root: self,
+        schema: schema,
         instance: instance,
         rootLocation: location,
         instanceLocation: location,
@@ -153,24 +154,85 @@ public struct Schema: ValidatableSchema {
     )
   }
 
+  // MARK: - Evaluation
+
+  // Each of these can also evaluate a part of an instance with a schema that evaluations of this
+  // one apply to it. The enclosing schemas are the ones that such an evaluation is in by then.
+
+  /// Whether evaluations have the same result every time.
+  var isRepeatable: Bool { storage.isRepeatable }
+
   /// Whether evaluations are certain to have an outcome.
-  var isFreeOfRisks: Bool { schema.risks.isSubset(of: storage.excludedRisks) }
+  func hasCertainOutcome(with schema: CompiledSchema) -> Bool {
+    schema.risks.isSubset(of: storage.excludedRisks)
+  }
 
   /// Evaluates an instance and records what a report describes.
-  func record(_ instance: JSONValue) -> EvaluationLog {
+  func record(
+    _ instance: JSONValue,
+    with schema: CompiledSchema,
+    inside enclosingSchemas: [CompiledSchema] = []
+  ) -> EvaluationLog {
     var evaluation = Evaluation(isRecording: true)
-    let outcome = evaluate(instance, in: &evaluation)
+    let outcome = evaluate(instance, with: schema, inside: enclosingSchemas, in: &evaluation)
     return evaluation.log(endingWith: outcome)
   }
 
-  func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {
+  /// Evaluates an instance and only finds out about the outcome, but tells an incomplete evaluation
+  /// from an invalid instance.
+  func decide(
+    _ instance: JSONValue,
+    with schema: CompiledSchema,
+    inside enclosingSchemas: [CompiledSchema] = []
+  ) -> Evaluation.Outcome {
+    var evaluation = Evaluation(isRecording: false, excluding: storage.excludedRisks)
+    return evaluation.attempt {
+      evaluate(instance, with: schema, inside: enclosingSchemas, in: &$0)
+    }
+  }
+
+  /// Finds the schema that a reference leads to.
+  func target(
+    of keyword: String,
+    in schema: CompiledSchema,
+    inside enclosingSchemas: [CompiledSchema] = []
+  ) -> CompiledSchema? {
+    var evaluation = Evaluation(isRecording: false)
+    return prepare(&evaluation, inside: enclosingSchemas + [schema]) {
+      schema.target(of: keyword, in: &$0)
+    }
+  }
+
+  private func evaluate(
+    _ instance: JSONValue,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    evaluate(instance, with: schema, in: &evaluation)
+  }
+
+  func evaluate(
+    _ instance: JSONValue,
+    with schema: CompiledSchema,
+    inside enclosingSchemas: [CompiledSchema] = [],
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    prepare(&evaluation, inside: enclosingSchemas) { schema.evaluate(instance, in: &$0) }
+  }
+
+  /// Shares what evaluations find out about references.
+  private func prepare<Result>(
+    _ evaluation: inout Evaluation,
+    inside enclosingSchemas: [CompiledSchema],
+    _ body: (inout Evaluation) -> Result
+  ) -> Result {
     withExtendedLifetime(storage) {
       guard let sharedKnowledge = storage.knowledge else {
         evaluation.dynamicScope = DynamicScope(
           context: storage.schema.context,
           anchorVersion: storage.anchorVersion
         )
-        return storage.schema.evaluate(instance, in: &evaluation)
+        for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
+        return body(&evaluation)
       }
 
       let knownVersion = sharedKnowledge.withLock {
@@ -181,8 +243,9 @@ public struct Schema: ValidatableSchema {
         context: storage.schema.context,
         anchorVersion: knownVersion
       )
+      for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
       let knownCount = evaluation.resolvedReferences.count
-      let outcome = storage.schema.evaluate(instance, in: &evaluation)
+      let result = body(&evaluation)
 
       let version = evaluation.dynamicScope.anchorVersion
       if evaluation.resolvedReferences.count > knownCount || version > knownVersion {
@@ -192,7 +255,7 @@ public struct Schema: ValidatableSchema {
           if $0.references.count < references.count { $0.references = references }
         }
       }
-      return outcome
+      return result
     }
   }
 

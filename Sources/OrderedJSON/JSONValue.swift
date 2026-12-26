@@ -106,6 +106,7 @@ public enum JSONValue: Hashable, Equatable, Sendable {
       // though we store keys in an OrderedDictionary for deterministic
       // emission. See issue #149.
       guard lhsValue.count == rhsValue.count else { return false }
+      if lhsValue.sharesStorage(with: rhsValue) { return true }
       for (key, value) in lhsValue {
         guard rhsValue[key] == value else { return false }
       }
@@ -119,6 +120,42 @@ public enum JSONValue: Hashable, Equatable, Sendable {
     default:
       return false
     }
+  }
+}
+
+extension JSONValue {
+  /// Whether two values are written the same way, including the order of members and the spelling
+  /// of numbers.
+  package func isIdentical(to other: JSONValue) -> Bool {
+    switch (self, other) {
+    case (.numberLiteral(let number), .numberLiteral(let other)):
+      return number.isSpelled(like: other)
+    case (.object(let members), .object(let others)):
+      guard members.count == others.count else { return false }
+      return members.sharesStorage(with: others)
+        || (0 ..< members.count)
+          .allSatisfy {
+            members.keys[$0] == others.keys[$0]
+              && members.values[$0].isIdentical(to: others.values[$0])
+          }
+    case (.array(let elements), .array(let others)):
+      return elements.count == others.count
+        && zip(elements, others).allSatisfy { $0.isIdentical(to: $1) }
+    default:
+      return self == other
+    }
+  }
+}
+
+extension JSONValue.Object {
+  /// Whether both are copies of the same object, so that they are certain to be equal.
+  fileprivate func sharesStorage(with other: Self) -> Bool {
+    values.withUnsafeBufferPointer { values in
+      other.values.withUnsafeBufferPointer { $0.baseAddress == values.baseAddress }
+    }
+      && keys.withContiguousStorageIfAvailable { keys in
+        other.keys.withContiguousStorageIfAvailable { $0.baseAddress == keys.baseAddress }
+      } == .some(true)
   }
 }
 

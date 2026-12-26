@@ -248,6 +248,58 @@ final class CompiledSchema: Sendable {
     return keyword.subschema(at: member)?.subschema(at: rest.dropFirst())
   }
 
+  private func keyword(named name: String) -> (any Keyword)? {
+    for keyword in keywords where type(of: keyword).name == name { return keyword }
+    return nil
+  }
+
+  /// Finds a schema in the value of a keyword that an evaluation applies to an instance, or to a
+  /// part of it.
+  func application(
+    of name: String,
+    at member: JSONPointer.Component?,
+    to part: JSONPointer.Component?,
+    of instance: JSONValue
+  ) -> SubschemaApplication {
+    guard let keyword = keyword(named: name) else { return .none }
+    switch keyword {
+    case let properties as Keywords.Properties:
+      guard let member, member == part, let schema = properties.subschema(at: member),
+        let value = instance.object?[member.key]
+      else { return .none }
+      return .schema(schema, instance: value)
+    case let items as Keywords.Items where !has(Keywords.PrefixItems.self):
+      guard let index = part?.arrayIndex, let elements = instance.array,
+        elements.indices.contains(index)
+      else { return .none }
+      return .schema(items.subschema, instance: elements[index])
+    case let keyword as Keywords.AdditionalProperties where !has(Keywords.PatternProperties.self):
+      guard let name = part?.key, keyword.context.propertyNames?.position(of: name) == nil,
+        let value = instance.object?[name]
+      else { return .none }
+      return .schema(keyword.subschema, instance: value)
+    case is Keywords.AllOf, is Keywords.AnyOf, is Keywords.OneOf, is Keywords.Not:
+      guard part == nil, let keyword = keyword as? any SubschemaContainer,
+        let schema = keyword.subschema(at: member)
+      else { return .unknown }
+      return .schema(schema, instance: instance)
+    default:
+      return .unknown
+    }
+  }
+
+  private func has(_ type: any Keyword.Type) -> Bool { keyword(named: type.name) != nil }
+
+  /// The schema that a reference of the schema leads to, if that is known without an evaluation.
+  func connectedTarget(of name: String) -> CompiledSchema? {
+    (keyword(named: name) as? Keywords.Reference)?.target
+  }
+
+  /// Finds the schema that a reference of the schema leads to.
+  func target(of name: String, in evaluation: inout Evaluation) -> CompiledSchema? {
+    (keyword(named: name) as? any ReferenceKeyword)?.target(in: &evaluation)?.takeUnretainedValue()
+  }
+
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {
     guard !evaluation.isRecording else { return record(instance, in: &evaluation) }
 

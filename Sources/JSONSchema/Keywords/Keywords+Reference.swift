@@ -13,14 +13,18 @@ extension ReferenceKeyword {
   package static var appliesInPlace: Bool { true }
   package var role: KeywordRole { .other(.references) }
 
+  /// Finds the target, or fails if there is none.
+  @inline(__always)
+  func target(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
+    knownTarget(in: evaluation) ?? resolve(in: &evaluation)
+  }
+
   package func evaluate(
     _ instance: JSONValue,
     beside siblings: inout SiblingResults,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    guard let target = knownTarget(in: evaluation) ?? resolve(in: &evaluation) else {
-      return .invalid
-    }
+    guard let target = target(in: &evaluation) else { return .invalid }
 
     let failures = evaluation.failureCount
     let outcome = target._withUnsafeGuaranteedRef {
@@ -55,7 +59,6 @@ extension ReferenceKeyword {
     return known.schema
   }
 
-  /// Finds the target, or fails if there is none.
   // Inlining this would reserve memory for it even if the target is known.
   @inline(never)
   private func resolve(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {

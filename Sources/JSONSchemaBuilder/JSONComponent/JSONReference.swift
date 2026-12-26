@@ -61,7 +61,7 @@ public struct JSONReference<T: Schemable>: JSONSchemaComponent {
       }
       return parse(schema, value: value)
     }
-    return parse(T.schema, value: value)
+    return parse(ParsingScope.current?.schema(of: T.self) ?? T.schema, value: value)
   }
 
   private func parse<C: JSONSchemaComponent>(_ schema: C, value: JSONValue) -> Parsed<T, ParseIssue>

@@ -75,8 +75,8 @@ extension JSONComponents {
         switch ParsingScope.parse(
           additionalPropertiesSchema,
           value: value,
-          schemaTokens: [Keywords.AdditionalProperties.name],
-          instanceTokens: [key.rawValue]
+          keyword: Keywords.AdditionalProperties.name,
+          appliedTo: .key(key)
         ) {
         case .valid(let output):
           if additionalProperties.updateValue(output, forKey: key.rawValue) != nil,

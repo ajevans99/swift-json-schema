@@ -158,6 +158,13 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
     return JSONNumberNormalized(lhs.token) == JSONNumberNormalized(rhs.token)
   }
 
+  func isSpelled(like other: Self) -> Bool {
+    if case .packed(let number) = token, case .packed(let other) = other.token {
+      return number == other
+    }
+    return rawValue == other.rawValue
+  }
+
   public func hash(into hasher: inout Hasher) {
     hasher.combine(JSONNumberNormalized(token))
   }

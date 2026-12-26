@@ -15,17 +15,7 @@ public protocol JSONSchemaComponent<Output> {
 
 extension JSONSchemaComponent {
   public func definition(context: Context = .init(dialect: .draft2020_12)) -> Schema {
-    do {
-      return try Schema(
-        rawSchema: schemaValue.value,
-        location: .init(),
-        context: context
-      )
-    } catch {
-      // If schema construction fails (e.g., vocabulary issues), fall back to a false schema.
-      // This conservative default maintains previous behavior.
-      return Schema(accepting: false, context: context)
-    }
+    Schema(definedBy: schemaValue, context: context)
   }
 
   public func parse(
@@ -81,10 +71,13 @@ extension JSONSchemaComponent {
     _ value: JSONValue,
     validationContext: Context = .init(dialect: .draft2020_12)
   ) throws(ParseAndValidateIssue) -> Output {
-    let context = validationContext.independentContext()
-    let evaluation = definition(context: context).evaluate(value)
+    let schema =
+      validationContext.isDefault
+      ? DefinitionCache.schema(definedBy: schemaValue)
+      : definition(context: validationContext.independentContext())
+    let evaluation = schema.evaluate(value)
     let parsingResult = ParsingScope.$current.withValue(
-      .init(evaluation: evaluation, context: context)
+      .init(evaluation: evaluation, context: schema.context)
     ) {
       parse(value)
     }

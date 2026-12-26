@@ -3,8 +3,13 @@ import OrderedCollections
 
 /// Describes what an evaluation found out.
 struct EvaluationReport: Sendable {
-  /// Keeps the keywords that the log refers to alive.
-  let schema: Schema
+  /// The schema of the whole evaluation, which keeps everything that the log refers to alive.
+  let root: Schema
+  /// The schema that this is about, which is the root or was applied by it.
+  let schema: CompiledSchema
+  /// The schemas that the evaluation was in when it got to this one, outermost first, as far as
+  /// they matter.
+  var enclosingSchemas: [CompiledSchema] = []
   /// The root of the instance and where it is, which the paths in the log start from.
   let instance: JSONValue
   let rootLocation: JSONPointer
@@ -17,11 +22,13 @@ struct EvaluationReport: Sendable {
   func recorded() -> EvaluationReport {
     guard log == nil else { return self }
     return EvaluationReport(
+      root: root,
       schema: schema,
+      enclosingSchemas: enclosingSchemas,
       instance: instance,
       rootLocation: rootLocation,
       instanceLocation: instanceLocation,
-      log: schema.record(instance)
+      log: root.record(instance, with: schema, inside: enclosingSchemas)
     )
   }
 

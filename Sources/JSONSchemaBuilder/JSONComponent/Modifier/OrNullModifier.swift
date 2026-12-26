@@ -144,7 +144,8 @@ where Wrapped.Output == WrappedValue {
       ParsingScope.parse(
         wrapped,
         value: value,
-        schemaTokens: [composition.keywordName, "0"]
+        keyword: composition.keywordName,
+        at: .index(0)
       )
       .map(Optional.some)
   }

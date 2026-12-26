@@ -3,11 +3,11 @@ import Foundation
 ///  JSON Pointer defines a string syntax for identifying a specific value within a JavaScript Object Notation (JSON) document.
 /// https://datatracker.ietf.org/doc/html/rfc6901
 public struct JSONPointer: Sendable, Hashable {
-  enum Component: Hashable {
+  package enum Component: Hashable, Sendable {
     case index(Int)
     case key(JSONKey)
 
-    static func key(_ value: String) -> Self { .key(JSONKey(value)) }
+    package static func key(_ value: String) -> Self { .key(JSONKey(value)) }
   }
 
   var path: [Component] = []
@@ -260,11 +260,11 @@ extension JSONPointer.Component {
   }
 
   // Parsed numeric tokens and object-key locations identify the same pointer.
-  static func == (lhs: Self, rhs: Self) -> Bool {
+  package static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.key == rhs.key
   }
 
-  func hash(into hasher: inout Hasher) {
+  package func hash(into hasher: inout Hasher) {
     hasher.combine(key)
   }
 

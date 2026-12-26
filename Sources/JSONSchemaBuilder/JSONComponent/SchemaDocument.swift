@@ -155,7 +155,7 @@ enum SchemaDocumentScope {
 /// Holds a registered component. `JSONSchemaComponent` is not `Sendable`, but a registered
 /// component is only stored and handed back, never mutated, and parsing only reads it after the
 /// document is frozen, so sharing it between threads is as safe as sharing the document itself.
-private struct SharedComponent: @unchecked Sendable {
+struct SharedComponent: @unchecked Sendable {
   let component: any JSONSchemaComponent
 
   init(_ component: any JSONSchemaComponent) {

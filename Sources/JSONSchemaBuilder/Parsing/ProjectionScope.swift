@@ -30,7 +30,7 @@ extension ParsingScope {
       return .error(.projectionFailure(reason: "could not construct parsing schema: \(error)"))
     }
     let evaluation = schema.evaluate(value)
-    guard let child = evaluation.child(schemaTokens: ["allOf", "0"], instance: value) else {
+    guard let child = evaluation.child(of: "allOf", at: .index(0), instance: value) else {
       return .error(.projectionFailure(reason: "parsing schema evaluation is unavailable"))
     }
     return $current.withValue(

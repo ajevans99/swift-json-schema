@@ -189,3 +189,66 @@ struct JSONPrimitiveParsingTests {
     )
   }
 }
+
+/// Definitions are only compiled once, however often components with the same one are built.
+struct RepeatedParsingTests {
+  private func maximum(_ literal: String) throws -> JSONNumber {
+    try JSONNumber().maximum(JSONNumberLiteral(literal))
+  }
+
+  @Test func equalDefinitionsKeepTheirSpelling() throws {
+    for literal in ["1", "1.0", "1", "10e-1"] {
+      let component = try maximum(literal)
+      let error = try #require(throws: ParseAndValidateIssue.self) {
+        try component.parseAndValidate(2)
+      }
+      guard case .validationFailed(let result) = error else {
+        Issue.record("\(error)")
+        continue
+      }
+      #expect(result.errors?.map(\.message) == ["2 exceeds maximum value of \(literal)"])
+    }
+  }
+
+  @Test func equalDefinitionsKeepTheirOrder() throws {
+    func messages(_ limits: KeyValuePairs<String, any JSONSchemaComponent>) throws -> [String]? {
+      let error = try #require(throws: ParseAndValidateIssue.self) {
+        try JSONObject().dependentSchemas(limits).parseAndValidate(["a": 1, "b": 2])
+      }
+      guard case .validationFailed(let result) = error else { return nil }
+      return result.errors?.first?.errors?.map(\.message)
+    }
+    let first = "Object has 2 properties which is less than minimum of 3"
+    let second = "Object has 2 properties which is less than minimum of 4"
+    let a = JSONObject().minProperties(3)
+    let b = JSONObject().minProperties(4)
+    #expect(try messages(["a": a, "b": b]) == [first, second])
+    #expect(try messages(["b": b, "a": a]) == [second, first])
+  }
+
+  @Test func formatValidatorsOnlyApplyWhereTheyWereGiven() throws {
+    let component = JSONString().format("email")
+    let context = Context(
+      dialect: .draft2020_12,
+      formatValidators: DefaultFormatValidators.all
+    )
+    for _ in 0 ..< 2 {
+      #expect(try component.parseAndValidate("no address") == "no address")
+      #expect(throws: ParseAndValidateIssue.self) {
+        try component.parseAndValidate("no address", validationContext: context)
+      }
+    }
+  }
+
+  @Test func moreDefinitionsThanAreRemembered() throws {
+    for round in 0 ..< 2 {
+      for limit in 0 ..< 200 {
+        let component = try maximum("\(limit)")
+        #expect(try component.parseAndValidate(.integer(limit)) == Double(limit), "\(round)")
+        #expect(throws: ParseAndValidateIssue.self) {
+          try component.parseAndValidate(.integer(limit + 1))
+        }
+      }
+    }
+  }
+}

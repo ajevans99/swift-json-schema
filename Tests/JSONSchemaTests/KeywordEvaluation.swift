@@ -11,8 +11,10 @@ extension Keyword {
     var siblings = siblings
     var evaluation = Evaluation(isRecording: true)
     let outcome = evaluate(instance, beside: &siblings, in: &evaluation)
+    let schema = Schema(accepting: true)
     let report = EvaluationReport(
-      schema: Schema(accepting: true),
+      root: schema,
+      schema: schema.schema,
       instance: instance,
       rootLocation: .init(),
       instanceLocation: .init(),

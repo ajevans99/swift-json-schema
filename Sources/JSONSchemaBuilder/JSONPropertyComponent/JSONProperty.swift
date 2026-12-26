@@ -37,17 +37,21 @@ public struct JSONProperty<Value: JSONSchemaComponent>: JSONPropertyComponent {
   }
 
   public func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output?, ParseIssue> {
-    if let jsonValue = input[key] {
-      return
-        ParsingScope.parse(
-          value,
-          value: jsonValue,
-          schemaTokens: [ParsingScope.propertyLocation?.keyword ?? Keywords.Properties.name, key],
-          instanceTokens: [ParsingScope.propertyLocation?.instanceKey ?? key]
-        )
-        .map(Optional.some)
+    let name = JSONKey(key)
+    guard let jsonValue = input[name] else { return .valid(nil) }
+    let location = ParsingScope.propertyLocation
+    let parsed = ParsingScope.parse(
+      value,
+      value: jsonValue,
+      keyword: location?.keyword ?? Keywords.Properties.name,
+      at: .key(name),
+      appliedTo: .key(location?.instanceKey ?? name)
+    )
+    // Mapping the output would look up more types while the program runs.
+    switch parsed {
+    case .valid(let output): return .valid(output)
+    case .invalid(let errors): return .invalid(errors)
     }
-    return .valid(nil)
   }
 
   /// By default, a property is not required and will validate as `.valid(nil)` if the key is not present in the input value.

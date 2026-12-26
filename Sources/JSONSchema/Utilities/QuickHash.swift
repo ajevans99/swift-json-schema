@@ -54,7 +54,7 @@ struct QuickHash {
 
 extension JSONValue {
   /// A quick hash that is the same for equal values.
-  var quickHash: UInt64 {
+  package var quickHash: UInt64 {
     var hash = QuickHash()
     switch self {
     case .string(let string):

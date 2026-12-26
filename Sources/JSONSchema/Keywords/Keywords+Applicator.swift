@@ -125,7 +125,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: CompiledSchema
+    let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -434,7 +434,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: CompiledSchema
+    let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value

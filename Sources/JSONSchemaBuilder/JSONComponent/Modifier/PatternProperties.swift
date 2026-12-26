@@ -70,7 +70,7 @@ extension JSONComponents {
         for (key, value) in dict where pattern.matches(key.rawValue) {
           let singleKeyDict = [patternString: value]
           let parsed = ParsingScope.$propertyLocation.withValue(
-            .init(keyword: Keywords.PatternProperties.name, instanceKey: key.rawValue)
+            .init(keyword: Keywords.PatternProperties.name, instanceKey: key)
           ) {
             patternPropertiesSchema.validate(singleKeyDict)
           }

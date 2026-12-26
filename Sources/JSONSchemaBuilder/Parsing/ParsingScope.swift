@@ -1,27 +1,53 @@
 import JSONSchema
 
 enum ParsingScope {
-  struct State: Sendable {
+  /// Where parsing is, as a class because it changes all the time.
+  final class State: Sendable {
     let evaluation: SchemaEvaluation?
     let context: Context
     let rootSchema: JSONValue
     let allowsIndependentEvaluation: Bool
+    /// The evaluation of a whole document, if the root schema is one.
+    private let document: SchemaEvaluation?
+    /// The components of types that references have led to. Recursive types would otherwise build
+    /// theirs for each value.
+    private let components: LockIsolated<[ObjectIdentifier: SharedComponent]>
 
     init(evaluation: SchemaEvaluation, context: Context, rootSchema: JSONValue? = nil) {
       self.evaluation = evaluation
       self.context = context
       self.rootSchema = rootSchema ?? evaluation.schema
       self.allowsIndependentEvaluation = !Self.hasCustomVocabulary(evaluation.schema)
+      self.document = rootSchema == nil ? evaluation : nil
+      self.components = LockIsolated([:])
     }
 
     private init(evaluation: SchemaEvaluation?, parent: State, throughReference: Bool) {
       self.evaluation = evaluation
       self.context = parent.context
       self.rootSchema = parent.rootSchema
-      self.allowsIndependentEvaluation =
-        parent.allowsIndependentEvaluation
-        && (!throughReference || evaluation != nil)
-        && !Self.hasCustomVocabulary(evaluation?.schema ?? .boolean(true))
+      self.document = parent.document
+      self.components = parent.components
+      if throughReference {
+        // A document has been looked through as a whole. Others have to be too.
+        self.allowsIndependentEvaluation =
+          parent.allowsIndependentEvaluation
+          && evaluation.map {
+            parent.document?.isInSameDocument(as: $0) == true
+              || !Self.hasCustomVocabulary($0.schema)
+          } ?? false
+      } else {
+        self.allowsIndependentEvaluation = parent.allowsIndependentEvaluation
+      }
+    }
+
+    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
+    func schema<T: Schemable>(of type: T.Type) -> T.Schema {
+      let id = ObjectIdentifier(type)
+      if let known = components.read({ $0[id] })?.component as? T.Schema { return known }
+      let schema = T.schema
+      components.withLock { $0[id] = SharedComponent(schema) }
+      return schema
     }
 
     func descending(
@@ -43,7 +69,7 @@ enum ParsingScope {
 
   struct PropertyLocation: Sendable {
     let keyword: String
-    let instanceKey: String
+    let instanceKey: JSONKey
   }
 
   @TaskLocal static var propertyLocation: PropertyLocation?
@@ -54,29 +80,34 @@ enum ParsingScope {
     operation: () -> Result
   ) -> Result {
     guard current == nil else { return operation() }
-    let context = Context(dialect: .draft2020_12)
+    let schema = DefinitionCache.schema(definedBy: component.schemaValue)
     return $current.withValue(
-      State(evaluation: component.definition(context: context).evaluate(value), context: context),
+      State(evaluation: schema.evaluate(value), context: schema.context),
       operation: operation
     )
   }
 
+  /// Parses the instance or a part of it with a component whose schema is in the value of a keyword.
   static func parse<Component: JSONSchemaComponent>(
     _ component: Component,
     value: JSONValue,
-    schemaTokens: [String],
-    instanceTokens: [String] = []
+    keyword: String,
+    at member: JSONPointer.Component? = nil,
+    appliedTo part: JSONPointer.Component? = nil
   ) -> Parsed<Component.Output, ParseIssue> {
-    guard let current else { return component.parse(value) }
+    guard !isIndependentOfScope(Component.self), let current else { return component.parse(value) }
     let child = current.evaluation?
-      .child(
-        schemaTokens: schemaTokens,
-        instanceTokens: instanceTokens,
-        instance: value
-      )
+      .child(of: keyword, at: member, appliedTo: part, instance: value)
     return $current.withValue(current.descending(to: child)) {
-      $propertyLocation.withValue(nil) { component.parse(value) }
+      guard propertyLocation != nil else { return component.parse(value) }
+      return $propertyLocation.withValue(nil) { component.parse(value) }
     }
+  }
+
+  /// Whether components of a type never ask for the scope, as most values in a document.
+  private static func isIndependentOfScope(_ component: Any.Type) -> Bool {
+    component == JSONString.self || component == JSONInteger.self || component == JSONNumber.self
+      || component == JSONBoolean.self || component == JSONNull.self
   }
 
   static func parseBranch<Component: JSONSchemaComponent>(
@@ -95,9 +126,8 @@ enum ParsingScope {
     ) {
     case .failure(let error): return .failure(error)
     case .success(let evaluation):
-      guard evaluation.result.isValid else {
-        return .success(.error(.runtimeValidationIssue(evaluation.result)))
-      }
+      let result = evaluation.result
+      guard result.isValid else { return .success(.error(.runtimeValidationIssue(result))) }
       return .success(
         $current.withValue(current?.descending(to: evaluation)) { component.parse(value) }
       )
@@ -111,7 +141,6 @@ enum ParsingScope {
     index: Int? = nil,
     composition: JSONComposition
   ) -> Result<SchemaEvaluation, ParseIssue> {
-    let tokens = [keyword] + (index.map { [String($0)] } ?? [])
     // Retained components still contain the references rewritten during document finalization.
     let matchingSchema: JSONValue
     do {
@@ -129,7 +158,8 @@ enum ParsingScope {
     }
     if let evaluation = current?.evaluation?
       .child(
-        schemaTokens: tokens,
+        of: keyword,
+        at: index.map(JSONPointer.Component.index),
         instance: value,
         schema: matchingSchema
       )
@@ -233,7 +263,7 @@ enum ParsingScope {
         // An inlined reference is evaluated directly at its use site.
         return component.parse(value)
       }
-      target = source.children.first { $0.reference == keyword && $0.instance == value }
+      target = source.target(of: keyword, instance: value)
     } else {
       target = nil
     }

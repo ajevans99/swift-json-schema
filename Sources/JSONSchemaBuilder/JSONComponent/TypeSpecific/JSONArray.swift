@@ -33,8 +33,8 @@ public struct JSONArray<T: JSONSchemaComponent>: JSONSchemaComponent {
         switch ParsingScope.parse(
           items,
           value: item,
-          schemaTokens: [Keywords.Items.name],
-          instanceTokens: [String(index)]
+          keyword: Keywords.Items.name,
+          appliedTo: .index(index)
         ) {
         case .valid(let value): outputs.append(value)
         case .invalid(let e): errors.append(contentsOf: e)
