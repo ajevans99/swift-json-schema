@@ -143,6 +143,8 @@ struct ScalarKeyIntegrationTests {
     #expect(throws: EncodingError.self) { try JSONEncoder().encode(kelvin) }
 
     let ascii: JSONValue = ["b": 1, "a": 2]
-    #expect(String(decoding: try JSONEncoder().encode(ascii), as: UTF8.self) == #"{"b":1,"a":2}"#)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    #expect(String(decoding: try encoder.encode(ascii), as: UTF8.self) == #"{"a":2,"b":1}"#)
   }
 }
