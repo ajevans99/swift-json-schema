@@ -5,11 +5,12 @@ import OrderedCollections
 struct EvaluationReport: Sendable {
   /// The schema of the whole evaluation, which keeps everything that the log refers to alive.
   let root: Schema
-  /// The schema that this is about, which is the root or was applied by it.
-  let schema: CompiledSchema
+  /// The schema that this is about, which is the root or was applied by it. As every result has a
+  /// report, retaining both would make threads that share the schema wait for each other longer.
+  private let unretainedSchema: Unmanaged<CompiledSchema>
   /// The schemas that the evaluation was in when it got to this one, outermost first, as far as
   /// they matter.
-  var enclosingSchemas: [CompiledSchema] = []
+  let enclosingSchemas: [CompiledSchema]
   /// The root of the instance and where it is, which the paths in the log start from.
   let instance: JSONValue
   let rootLocation: JSONPointer
@@ -17,6 +18,32 @@ struct EvaluationReport: Sendable {
   let instanceLocation: JSONPointer
   /// The log of the evaluation. If it is missing, the instance has to be evaluated again.
   let log: EvaluationLog?
+
+  var schema: CompiledSchema { unretainedSchema.takeUnretainedValue() }
+
+  init(
+    root: Schema,
+    schema: CompiledSchema,
+    enclosingSchemas: [CompiledSchema] = [],
+    instance: JSONValue,
+    rootLocation: JSONPointer,
+    instanceLocation: JSONPointer,
+    log: EvaluationLog?
+  ) {
+    self.root = root
+    self.unretainedSchema = Unmanaged.passUnretained(schema)
+    self.enclosingSchemas = enclosingSchemas
+    self.instance = instance
+    self.rootLocation = rootLocation
+    self.instanceLocation = instanceLocation
+    self.log = log
+  }
+
+  /// Calls `body` with the schema without retaining it.
+  @inline(__always)
+  func withSchema<Result>(_ body: (CompiledSchema) -> Result) -> Result {
+    unretainedSchema._withUnsafeGuaranteedRef(body)
+  }
 
   /// The report with a log.
   func recorded() -> EvaluationReport {

@@ -48,7 +48,7 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
     isComplete: Bool? = nil
   ) {
     self.isValid = outcome == .valid
-    self.keywordLocation = report.schema.location
+    self.keywordLocation = report.withSchema { $0.location }
     self.instanceLocation = report.instanceLocation
     self.details = .reported(ReportedDetails(report, outcome: outcome, isComplete: isComplete))
   }
@@ -158,13 +158,13 @@ private struct ReportedDetails: Sendable {
     // If the instance is valid, there is no need to look for errors. But the result of a boolean
     // schema always has a list.
     let errors: [ValidationError]?? =
-      outcome == .valid ? .some(report.schema.isBoolean ? [] : nil) : .none
+      outcome == .valid ? .some(report.withSchema { $0.isBoolean } ? [] : nil) : .none
     // An evaluation that stopped at a failure may have missed that the outcome is unknown.
     let isComplete: Bool? =
       switch outcome {
       case .valid: true
       case .invalid:
-        report.root.hasCertainOutcome(with: report.schema)
+        report.withSchema { report.root.hasCertainOutcome(with: $0) }
           ? true : isComplete ?? report.log?.isComplete
       case .incomplete: false
       }
