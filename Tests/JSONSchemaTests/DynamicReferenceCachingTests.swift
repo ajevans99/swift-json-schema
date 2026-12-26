@@ -163,6 +163,26 @@ struct DynamicReferenceCachingTests {
     }
   }
 
+  /// Evaluations only follow these without taking a lock if they are connected. The names are like
+  /// the ones of recursive types.
+  @Test(arguments: ["node", "Module.Tree", "Module.Outer.Tree-2_a"])
+  func referencesToTheRootAreConnected(anchor: String) throws {
+    let schema = try Schema(
+      instance: """
+        {"$dynamicAnchor": "\(anchor)", "items": {"$dynamicRef": "#\(anchor)"}, "type": "array"}
+        """
+    )
+    let items = try #require(schema.schema.subschema(at: [.key("items")]))
+    let target = items.connectedTarget(
+      of: Keywords.DynamicReference.self,
+      from: schema.schema.resource
+    )
+    #expect(target?.takeUnretainedValue() === schema.schema)
+    #expect(!schema.dependsOnDynamicScope)
+    #expect(schema.validate([[], [[]]]).isValid)
+    #expect(!schema.validate([[], [[1]]]).isValid)
+  }
+
   @Test func loopsOfDynamicReferencesAreNotFailures() throws {
     let schema = try Schema(
       rawSchema: [

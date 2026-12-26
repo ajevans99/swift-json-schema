@@ -126,10 +126,6 @@ public struct Schema: ValidatableSchema {
     return Schema(schema: schema, context: context.borrowing())
   }
 
-  func retainingContext() -> Schema {
-    Schema(schema: schema, context: context.retaining())
-  }
-
   /// Each call is an independent evaluation, including calls made reentrantly by a custom format
   /// validator.
   public func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
