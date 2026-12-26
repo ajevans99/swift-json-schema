@@ -369,6 +369,113 @@ sets plus the real corpora, requiring byte-identical output. New unit tests
 cover the string fast path and its error offsets, lenient overlong sequences,
 and `JSONValue` string equality and hashing.
 
+### Compiled evaluation, typed parsing, and threads
+
+After the speedups above, profiles showed three kinds of waste: describing errors and
+annotations that nobody reads, doing the same work for every validation or value again, and
+threads waiting for each other's reference counts and locks. Results, messages, and their order
+are unchanged, apart from a [fix for `\w`](#trade-offs).
+
+| Area | Hotspot | Change |
+|------|---------|--------|
+| Validation | Every error, annotation, and location was built during the evaluation | An evaluation only finds out about the outcome and stops once that is settled. If someone reads the errors or annotations, the instance is evaluated once more and everything is recorded. |
+| Validation | `$defs` and reference targets were compiled several times | Documents are compiled once. References are parts of the compiled document, and [connected](../ReferenceResolver.md#connected-references) with their target where that can't depend on the evaluation. |
+| Validation | Swift's `Regex` took most of the time of schemas with patterns | Patterns that only use common syntax run on a linear-time automaton, or a bit-parallel one if they are short. All others still use `Regex`. |
+| Validation | Threads with the same schema were slower together than one of them alone | Evaluations don't retain any part of a schema and share what they find out about references. |
+| Formats | Built-in validators split strings and used Foundation | They read the UTF-8 bytes once. |
+| Metaschema | Every check of a schema compiled the metaschema | It's compiled the first time and shared. |
+| JSON text | Number tokens and repeated keys needed an allocation each | Tokens of up to 32 characters are stored inline, objects with the same keys share them, and text is scanned eight bytes at a time. |
+| Typed parsing | Every value compiled the definition of its type and evaluated all of it | Definitions are remembered. Only the schemas that a composition or reference asks for are evaluated. |
+| Typed parsing | Unspecialized generic code looked up its types for every value, through a table that all threads share | Components return outputs directly instead of wrapped in a generic enumeration, and know the types that they need from the start. |
+
+Measured on an Apple M5 Max, macOS 27.3, Swift 6.4, with the commands from the previous section,
+one run per revision (`b53ceaf` and the last source change of this one). The machine wasn't idle:
+the Foundation-only controls moved by a median of 0%, but individually by -9% to +7%.
+
+| Case (p50) | Before | After | Change |
+|------------|-------:|------:|-------:|
+| parse Twitter | 1.49 ms | 0.65 ms | -56.2% |
+| parse CITM | 2.58 ms | 1.25 ms | -51.6% |
+| parse Canada | 8.15 ms | 2.97 ms | -63.6% |
+| parse users-array | 91 µs | 54 µs | -40.7% |
+| serialize Twitter | 567 µs | 267 µs | -52.9% |
+| serialize Canada | 1.39 ms | 0.85 ms | -38.7% |
+| validate Poll | 53 µs | 375 ns | -99.3% |
+| validate Poll, invalid | 57 µs | 84 ns | -99.9% |
+| validate regex-heavy, valid | 30 µs | 500 ns | -98.3% |
+| validate reference-heavy, valid | 46 µs | 458 ns | -99.0% |
+| validate draft 2020-12 meta-schema | 740 µs | 4.25 µs | -99.4% |
+| validate OpenAPI 3.1 (100 operations), valid | 10.3 ms | 82 µs | -99.2% |
+| validate OpenAPI 3.1 (100 operations), many errors | 10.9 ms | 1.83 µs | -99.98% |
+| validate Overlay 1.0 (100 actions), valid | 763 µs | 8.75 µs | -98.9% |
+| Poll with Basic output | 127 µs | 27 µs | -78.7% |
+| construct Poll | 137 µs | 25 µs | -81.8% |
+| construct regex-heavy | 126 µs | 6.96 µs | -94.5% |
+| construct OpenAPI 3.1 | 1.25 ms | 22 µs | -98.2% |
+
+Medians across the suite are -99.3% for validation, -82% for validation with output, -85% for
+construction, and -40% to -46% for OrderedJSON. None of these cases takes longer. Allocations drop
+from thousands to at most 4 per validation. They rise from 0 to 1 for the four enum cases with a
+match, because each result now keeps the schema and the instance, and by 14% for encoding Canada
+with `JSONEncoder`, which needs a string for each long number that isn't stored as one anymore.
+
+#### What the suite doesn't show
+
+All cases use one thread, and none of them parse into Swift types, check a schema against the
+metaschema, or use a schema only once. A temporary harness (not committed) covered these. The last
+column is for six threads, each with its own copies of the values and types:
+
+| Workload | Before | After | Throughput, 6 threads |
+|----------|-------:|------:|----------------------:|
+| validate Poll, valid | 53 µs | 0.33 µs | 263× |
+| validate OpenAPI 3.1 (100 operations), valid | 10.3 ms | 78 µs | 492× |
+| create the OpenAPI 3.1 schema and validate once | 4.5 ms | 96 µs | |
+| check Poll's schema against the metaschema | 3.3 ms | 12 µs | 324× |
+| check an RFC 3339 date-time | 5.2 µs | 16 ns | |
+| parse the arguments of a small tool call | 49 µs | 0.24 µs | 140× |
+| parse 100 users | 4.7 ms | 34 µs | 116× |
+| parse a recursive type, 31 nodes | 924 µs | 19 µs | 45× |
+| parse 20 enumerations with payloads | 1.04 ms | 19 µs | 55× |
+
+So a change that slows any of these down, or that makes threads share something new, doesn't fail
+CI. Measure them on their own. Two things to look for in a profile are `swift_retain` and
+`swift_release` on objects that belong to a schema, and `swift_getGenericMetadata`, which costs
+about 40 ns and gets slower the more threads call it.
+
+#### Tried and reverted
+
+| Idea | Result |
+|------|--------|
+| Create objects without checking their keys for duplicates again | `OrderedCollections` builds the hash table either way. |
+| Create the strings of a JSON text in another way | `String(decoding:as:)` already is the fastest. |
+| Hash only a part of a definition to find it in the cache | Hashing all of it takes about 1% of the time. |
+| Expand a stored tuple of properties through a pointer | Still copies the tuple. Keeping each property in an object doesn't. |
+| Find special cases with a cast to a protocol | A cast takes longer than most of what it would save. Comparing types is almost free. |
+
+Two ideas remain. Writing the outputs of properties straight into their tuple needs an unsafe layout
+for less than 10%. Splitting the reference count of a schema by thread would help threads that do
+nothing but validate tiny values, which get to about 9 million per second in total now, but it would
+make creating every schema slower.
+
+#### Trade-offs
+
+- A result keeps its schema and instance in memory until it's gone, and reading its errors or
+  annotations for the first time evaluates the instance again. With custom format validators,
+  everything is recorded right away.
+- Up to 64 compiled definitions of types and the compiled metaschema stay in memory.
+- `\w` now also matches a digit or underscore before a character outside of Latin-1, as documented.
+  `Regex` doesn't with Unicode scalar semantics.
+- Most allocation thresholds change, so the pull request has to
+  [adopt a capture](#updating-thresholds) from its own CI run.
+
+Correctness checks: all Swift tests pass on macOS, also under AddressSanitizer and ThreadSanitizer,
+and on Linux with Swift 6.1, 6.3, and 6.4. In addition, temporary tools rendered everything that the
+library returns with both revisions, for 245,292 validations (the JSON Schema test suite, its
+schemas checked against the metaschema, and random schemas and instances), 24,000 JSON texts, and
+80,000 typed parses. There was no difference, neither there nor in smaller samples on Linux and
+32-bit WebAssembly. Format validators, patterns, and equality were also compared with their previous
+implementations on random input.
+
 ### Real-world JSONSchema corpus
 
 Two **unmodified production schemas**, published by the OpenAPI Initiative, are

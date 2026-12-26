@@ -94,7 +94,7 @@ struct SchemaCorpus: Sendable {
       if isRealWorld {
         configuration.warmupIterations = 1
         configuration.maxIterations = 20
-        configuration.timeUnits = .microseconds
+        configuration.timeUnits = .nanoseconds
       }
       return configuration
     }

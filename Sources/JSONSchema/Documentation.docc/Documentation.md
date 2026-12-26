@@ -65,6 +65,12 @@ current evaluation's scope on every call.
 
 Custom format validators are also `Sendable`; synchronize any mutable state they own.
 
+Creating a schema takes longer than validating most instances, so keep it if you need it more than
+once. Validation only finds out whether the instance is valid at first. The errors and annotations
+of a ``ValidationResult`` are worked out when you first read them, which evaluates the instance once
+more, so a result keeps its schema and instance in memory. With custom format validators, everything
+is recorded right away instead, because they might not give the same answer twice.
+
 ## Exact numeric validation
 
 Numeric bounds and `multipleOf` compare exact `JSONNumberLiteral` values, without converting
