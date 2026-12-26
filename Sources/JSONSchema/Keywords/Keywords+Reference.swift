@@ -11,6 +11,22 @@ protocol ReferenceKeyword: CoreKeyword {
   ) throws(ValidationIssue)
 }
 
+extension ReferenceKeyword {
+  /// A loop has no outcome, so it must not count as a failure that `not` could turn into success.
+  fileprivate func infiniteLoop(at instanceLocation: JSONPointer) -> ValidationIssue {
+    .evaluationFailed(errors: [
+      ValidationError(
+        keyword: Self.name,
+        message:
+          "Cannot evaluate '\(Self.name)': '\(value.string ?? "")' is an infinite reference loop",
+        keywordLocation: context.location,
+        absoluteKeywordLocation: context.absoluteKeywordLocation(),
+        instanceLocation: instanceLocation
+      )
+    ])
+  }
+}
+
 extension Keywords {
   package struct Reference: ReferenceKeyword {
     package static let name = "$ref"
@@ -51,8 +67,13 @@ extension Keywords {
       }
 
       var refAnnotations = AnnotationContainer()
-      let result = SchemaEvaluation.withReferenceKeyword(Self.name) {
-        schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
+      let followed = Context.followingReference(to: schema, at: instanceLocation) {
+        SchemaEvaluation.withReferenceKeyword(Self.name) {
+          schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
+        }
+      }
+      guard let result = followed else {
+        throw infiniteLoop(at: instanceLocation)
       }
       if let evaluationErrors = result.evaluationErrors, !evaluationErrors.isEmpty {
         throw .evaluationFailed(
@@ -115,8 +136,13 @@ extension Keywords {
       }
 
       var refAnnotations = AnnotationContainer()
-      let result = SchemaEvaluation.withReferenceKeyword(Self.name) {
-        schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
+      let followed = Context.followingReference(to: schema, at: instanceLocation) {
+        SchemaEvaluation.withReferenceKeyword(Self.name) {
+          schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
+        }
+      }
+      guard let result = followed else {
+        throw infiniteLoop(at: instanceLocation)
       }
       if let evaluationErrors = result.evaluationErrors, !evaluationErrors.isEmpty {
         throw .evaluationFailed(

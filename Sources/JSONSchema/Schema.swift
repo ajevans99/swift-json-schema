@@ -219,6 +219,9 @@ package struct ObjectSchema: ValidatableSchema {
   let context: Context
   let keywords: [any Keyword]
   private let unknownKeywords: [String]
+  /// Whether a keyword applies another schema to the same instance, as every step of a
+  /// reference loop must.
+  let appliesInPlace: Bool
   let uri: URL?
   let documentURL: URL
   /// Name and base URI for any `$dynamicAnchor` declared on this schema.
@@ -245,12 +248,24 @@ package struct ObjectSchema: ValidatableSchema {
     )
     self.keywords = keywords
     let knownKeywords = Set(keywords.map { type(of: $0).name })
+    self.appliesInPlace = !knownKeywords.isDisjoint(with: Self.inPlaceKeywords)
     self.unknownKeywords = schemaValue.keys
       .filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
     self.uri = processedURI
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
   }
+
+  private static let inPlaceKeywords: Set<String> = [
+    Keywords.Reference.name,
+    Keywords.DynamicReference.name,
+    Keywords.AllOf.name,
+    Keywords.AnyOf.name,
+    Keywords.OneOf.name,
+    Keywords.Not.name,
+    Keywords.If.name,
+    Keywords.DependentSchemas.name,
+  ]
 
   private static func collectKeywords(
     from schemaValue: JSONValue.Object,
