@@ -76,7 +76,7 @@ extension JSONComponents {
           let matchIssueCount = parser.issues.count
           let mark = parser.scope?
             .enterProperties(
-              at: .init(keyword: Keywords.PatternProperties.name, instanceKey: key)
+              at: .init(keyword: Keywords.PatternProperties.self, instanceKey: key)
             )
           defer { if let mark { parser.scope?.leave(to: mark) } }
           do throws(ComponentFailure) {

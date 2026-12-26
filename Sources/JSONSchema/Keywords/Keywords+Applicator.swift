@@ -37,7 +37,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       subschemas.element(at: member, of: value)
     }
 
@@ -133,7 +133,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -182,7 +182,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -290,8 +290,9 @@ extension Keywords {
       context.propertyNames = names
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
-      member.flatMap { names.position(of: $0.key) }.map { subschemas[$0] }
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
+      guard let member, let position = names.position(of: member.key) else { return nil }
+      return subschemas.withBorrowedElement(at: position) { .passUnretained($0) }
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
@@ -442,7 +443,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -494,7 +495,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -540,7 +541,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       subschemas.element(at: member, of: value)
     }
 
@@ -587,7 +588,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       subschemas.element(at: member, of: value)
     }
 
@@ -645,7 +646,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       subschemas.element(at: member, of: value)
     }
 
@@ -710,7 +711,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -758,7 +759,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -804,7 +805,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -849,7 +850,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -896,8 +897,9 @@ extension Keywords {
       (names, subschemas) = context.compileMembers(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
-      member.flatMap { names.firstIndex(of: $0.key) }.map { subschemas[$0] }
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
+      guard let member, let index = names.firstIndex(of: member.key) else { return nil }
+      return subschemas.withBorrowedElement(at: index) { .passUnretained($0) }
     }
 
     package typealias AnnotationValue = Never
@@ -946,7 +948,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -1005,7 +1007,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -1079,10 +1081,10 @@ extension Bool: AnnotationValueConvertible {
 
 extension CompiledSchema {
   /// The schema itself, unless it stands in for a value that isn't a valid schema.
-  fileprivate func unlessInvalid(_ value: JSONValue) -> CompiledSchema? {
+  fileprivate func unlessInvalid(_ value: JSONValue) -> Unmanaged<CompiledSchema>? {
     switch value {
-    case .boolean: self
-    case .object: isBoolean ? nil : self
+    case .boolean: .passUnretained(self)
+    case .object: isBoolean ? nil : .passUnretained(self)
     default: nil
     }
   }
@@ -1094,9 +1096,10 @@ extension [CompiledSchema] {
   fileprivate func element(
     at member: JSONPointer.Component?,
     of value: JSONValue
-  ) -> CompiledSchema? {
-    guard let index = member?.arrayIndex, indices.contains(index), count == value.array?.count
+  ) -> Unmanaged<CompiledSchema>? {
+    guard let index = member?.arrayIndex, indices.contains(index),
+      case .array(let elements) = value, elements.count == count
     else { return nil }
-    return self[index]
+    return withBorrowedElement(at: index) { .passUnretained($0) }
   }
 }

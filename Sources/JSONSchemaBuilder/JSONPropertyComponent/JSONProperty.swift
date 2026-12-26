@@ -62,11 +62,11 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
 
   func output(
     from input: inout PropertyInput,
-    default missingOutput: Value.Output,
-    with parser: inout ComponentParser
+    with parser: inout ComponentParser,
+    orWhenMissing missingOutput: () -> Value.Output
   ) throws(ComponentFailure) -> Value.Output {
     let name = JSONKey(key)
-    guard let member = input.members[name] else { return missingOutput }
+    guard let member = input.members[name] else { return missingOutput() }
     return try output(of: member, named: name, with: &parser)
   }
 
@@ -80,7 +80,7 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
     return try parser.output(
       of: member,
       from: value,
-      keyword: location?.keyword ?? Keywords.Properties.name,
+      keyword: location?.keyword ?? Keywords.Properties.self,
       at: .key(name),
       appliedTo: .key(location?.instanceKey ?? name)
     )
@@ -105,7 +105,7 @@ protocol DirectPropertyComponent: JSONPropertyComponent {
   /// The output of the value, or another one if the property isn't there.
   func output(
     from input: inout PropertyInput,
-    default missingOutput: Value.Output,
-    with parser: inout ComponentParser
+    with parser: inout ComponentParser,
+    orWhenMissing missingOutput: () -> Value.Output
   ) throws(ComponentFailure) -> Value.Output
 }

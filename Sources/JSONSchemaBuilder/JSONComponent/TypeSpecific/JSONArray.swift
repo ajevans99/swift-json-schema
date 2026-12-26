@@ -33,25 +33,38 @@ public struct JSONArray<T: JSONSchemaComponent>: JSONSchemaComponent {
     guard case .array(let array) = value else {
       throw parser.failure(.typeMismatch(expected: .array, actual: value))
     }
-    var outputs: [T.Output] = []
-    outputs.reserveCapacity(array.count)
     let issueCount = parser.issues.count
-    for index in array.indices {
-      do throws(ComponentFailure) {
-        outputs.append(
-          try parser.output(
-            of: array[index],
-            from: items,
-            keyword: Keywords.Items.name,
-            appliedTo: .index(index)
-          )
-        )
-      } catch {
-        // The items after it may have issues too.
-      }
-    }
+    let outputs = parser.outputs(of: array, from: items)
     guard parser.issues.count == issueCount else { throw ComponentFailure() }
     return outputs
+  }
+}
+
+extension ComponentParser {
+  /// Parses the items of an array and returns the outputs of the valid ones.
+  fileprivate mutating func outputs<Item: JSONSchemaComponent>(
+    of array: [JSONValue],
+    from item: Item
+  ) -> [Item.Output] {
+    guard !array.isEmpty else { return Array() }
+    // Appending the outputs would look up types for each of them. So would a closure that needs
+    // to know the type of the component for the array.
+    return [Item.Output](unsafeUninitializedCapacity: array.count) { outputs, count in
+      for index in array.indices {
+        do throws(ComponentFailure) {
+          let output = try output(
+            of: array[index],
+            from: item,
+            keyword: Keywords.Items.self,
+            appliedTo: .index(index)
+          )
+          outputs.initializeElement(at: count, to: output)
+          count += 1
+        } catch {
+          // The items after it may have issues too.
+        }
+      }
+    }
   }
 }
 

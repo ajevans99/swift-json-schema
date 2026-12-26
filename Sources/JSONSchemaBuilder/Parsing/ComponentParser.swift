@@ -160,7 +160,7 @@ extension ComponentParser {
   mutating func output<Component: JSONSchemaComponent>(
     of value: JSONValue,
     from component: Component,
-    keyword: String,
+    keyword: any Keyword.Type,
     at member: JSONPointer.Component? = nil,
     appliedTo part: JSONPointer.Component? = nil
   ) throws(ComponentFailure) -> Component.Output {
@@ -185,14 +185,26 @@ extension ComponentParser {
   enum BranchFailure: Error {
     /// The branch can't be evaluated, so the composition can't be either.
     case unavailable(ParseIssue)
+    /// The schema of the branch doesn't allow the instance.
+    case rejected(SchemaEvaluation)
     case invalid([ParseIssue])
+
+    /// The issues with the branch. Describing them takes longer than parsing most values, so that
+    /// should only happen if they are reported.
+    var issues: [ParseIssue] {
+      switch self {
+      case .unavailable(let issue): [issue]
+      case .rejected(let evaluation): [.runtimeValidationIssue(evaluation.result)]
+      case .invalid(let issues): issues
+      }
+    }
   }
 
   /// Parses the instance with a branch of a composition if its schema allows that.
   mutating func outputOfBranch<Component: JSONSchemaComponent>(
     _ component: Component,
     value: JSONValue,
-    keyword: String,
+    keyword: any Keyword.Type,
     index: Int? = nil,
     composition: JSONComposition
   ) throws(BranchFailure) -> Component.Output {
@@ -208,7 +220,7 @@ extension ComponentParser {
     } catch {
       throw .unavailable(error)
     }
-    if let failure = evaluation.failure { throw .invalid([.runtimeValidationIssue(failure)]) }
+    guard evaluation.isValid else { throw .rejected(evaluation) }
 
     let issueCount = issues.count
     let mark = scope?.enterBranch(evaluation, instance: value)
@@ -225,7 +237,7 @@ extension ComponentParser {
   private mutating func branchEvaluation<Component: JSONSchemaComponent>(
     _ component: Component,
     value: JSONValue,
-    keyword: String,
+    keyword: any Keyword.Type,
     index: Int?,
     composition: JSONComposition
   ) throws(ParseIssue) -> SchemaEvaluation {
@@ -242,13 +254,8 @@ extension ComponentParser {
         nestedErrors: []
       )
     }
-    if let evaluation = scope?.evaluation?
-      .child(
-        of: keyword,
-        at: index.map(JSONPointer.Component.index),
-        instance: value,
-        schema: matchingSchema
-      )
+    if let evaluation = scope?
+      .branchEvaluation(of: matchingSchema, keyword: keyword, index: index, instance: value)
     {
       return evaluation
     }
@@ -276,7 +283,7 @@ extension ComponentParser {
   mutating func outputOfTarget<Component: JSONSchemaComponent>(
     _ component: Component,
     value: JSONValue,
-    keyword: String,
+    keyword: any Keyword.Type,
     referenceSchema: SchemaValue,
     documentContext: SchemaDocumentContext? = nil
   ) throws(ComponentFailure) -> Component.Output {
@@ -295,17 +302,11 @@ extension ComponentParser {
         )
       )
     }
-    func isInDocument(_ source: SchemaEvaluation) -> Bool {
-      guard let documentContext, let rootSchema = scope?.rootSchema else { return false }
-      return documentContext.matchesReference(
-        source: source.schema,
-        referenceSchema: referenceSchema,
-        rootSchema: rootSchema
-      )
-    }
     let target: SchemaEvaluation?
-    if let source = scope?.evaluation, source.schema == matchingSchema || isInDocument(source) {
-      if let uri = referenceSchema[keyword]?.string,
+    if let source = scope?.evaluation(of: matchingSchema)
+      ?? documentContext.flatMap({ evaluation(of: referenceSchema, in: $0) })
+    {
+      if let uri = referenceSchema[keyword.name]?.string,
         SchemaDocumentScope.current?.isInlined(uri) == true
       {
         // An inlined reference is evaluated directly at its use site.
@@ -319,6 +320,21 @@ extension ComponentParser {
     let mark = scope?.enterTarget(target, instance: value)
     defer { if let mark { scope?.leave(to: mark) } }
     return try component.output(of: value, with: &self)
+  }
+
+  /// The evaluation of the schema that the parser is in, if that is a reference in a document.
+  private mutating func evaluation(
+    of referenceSchema: SchemaValue,
+    in documentContext: SchemaDocumentContext
+  ) -> SchemaEvaluation? {
+    guard let source = scope?.evaluation, let rootSchema = scope?.rootSchema,
+      documentContext.matchesReference(
+        source: source.schema,
+        referenceSchema: referenceSchema,
+        rootSchema: rootSchema
+      )
+    else { return nil }
+    return source
   }
 
   /// The schema of a type that a reference leads to.

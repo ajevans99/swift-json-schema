@@ -19,12 +19,8 @@ extension ReferenceKeyword {
   package var role: KeywordRole { .other(.references) }
 
   /// Finds the target, or fails if there is none.
-  func target(in evaluation: inout Evaluation) -> CompiledSchema? {
-    findTarget(in: &evaluation)?.takeUnretainedValue()
-  }
-
   @inline(__always)
-  private func findTarget(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
+  func target(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
     knownTarget(in: evaluation) ?? resolve(in: &evaluation)
   }
 
@@ -33,7 +29,7 @@ extension ReferenceKeyword {
     beside siblings: inout SiblingResults,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    guard let target = findTarget(in: &evaluation) else { return .invalid }
+    guard let target = target(in: &evaluation) else { return .invalid }
 
     let failures = evaluation.failureCount
     let outcome = target._withUnsafeGuaranteedRef {
@@ -553,6 +549,7 @@ extension String {
     return first == "#" && !name.isEmpty
       && name.allSatisfy {
         $0.isASCIILetter || $0.isASCIIDigit || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-")
+          || $0 == UInt8(ascii: ".")
       }
   }
 }

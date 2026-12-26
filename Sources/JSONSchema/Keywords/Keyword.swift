@@ -75,7 +75,9 @@ package struct EvaluationRisks: OptionSet, Sendable {
 protocol SubschemaContainer: Keyword {
   /// Returns a compiled schema that is a member or element of the value, or the value itself if
   /// there is no member. Invalid schemas and any that the keyword can't find are `nil`.
-  func subschema(at member: JSONPointer.Component?) -> CompiledSchema?
+  ///
+  /// The keyword keeps the schema alive.
+  func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>?
 }
 
 extension FailureSource where Self: Keyword {

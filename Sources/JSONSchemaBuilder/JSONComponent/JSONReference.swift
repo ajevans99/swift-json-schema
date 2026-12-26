@@ -79,7 +79,7 @@ public struct JSONReference<T: Schemable>: JSONSchemaComponent {
     let output = try parser.outputOfTarget(
       schema,
       value: value,
-      keyword: Keywords.Reference.name,
+      keyword: Keywords.Reference.self,
       referenceSchema: schemaValue
     )
     guard let typedOutput = output as? T else {

@@ -151,6 +151,12 @@ struct JSONValueTests {
     // insertion order for emission.
     #expect(a == b)
     #expect(a.hashValue == b.hashValue)
+
+    // Members that aren't in the same place still have to match.
+    let c: JSONValue = ["x": 1, "y": 2, "z": ["a": 3, "b": 4]]
+    #expect(c == ["x": 1, "z": ["b": 4, "a": 3], "y": 2])
+    #expect(c != ["x": 1, "z": ["b": 3, "a": 4], "y": 2])
+    #expect(c != ["x": 1, "w": ["a": 3, "b": 4], "y": 2])
   }
 
   @Test

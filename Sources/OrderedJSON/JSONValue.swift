@@ -92,33 +92,30 @@ public enum JSONValue: Hashable, Equatable, Sendable {
   }
 
   public static func == (lhs: JSONValue, rhs: JSONValue) -> Bool {
-    switch (lhs, rhs) {
-    case (.string(let lhsValue), .string(let rhsValue)):
+    // Matching both at once would copy them, which takes longer than comparing most values.
+    switch lhs {
+    case .string(let value):
       // Swift uses canonical equality for strings, but JSON string equality is based on Unicode scalar equality.
-      // For example, "ä" (U+00E4) and "ä" (U+0061 U+0308) are canonically equal in Swift, but not in JSON.
+      // For example, "ä" (U+00E4) and "ä" (U+0061 U+0308) are canonically equal in Swift, but not in JSON.
       // See `const.json` test cases in JSON Schema Test Suite for more details.
       // Member names have the same kind of equality.
-      return JSONKey(lhsValue) == JSONKey(rhsValue)
-    case (.numberLiteral(let lhsValue), .numberLiteral(let rhsValue)):
-      return lhsValue == rhsValue
-    case (.object(let lhsValue), .object(let rhsValue)):
-      // JSON objects compare on key membership, not insertion order, even
-      // though we store keys in an OrderedDictionary for deterministic
-      // emission. See issue #149.
-      guard lhsValue.count == rhsValue.count else { return false }
-      if lhsValue.sharesStorage(with: rhsValue) { return true }
-      for (key, value) in lhsValue {
-        guard rhsValue[key] == value else { return false }
-      }
+      guard case .string(let other) = rhs else { return false }
+      return JSONKey(value) == JSONKey(other)
+    case .numberLiteral(let number):
+      guard case .numberLiteral(let other) = rhs else { return false }
+      return number == other
+    case .object(let members):
+      guard case .object(let others) = rhs else { return false }
+      return members.hasSameMembers(as: others)
+    case .array(let elements):
+      guard case .array(let others) = rhs else { return false }
+      return elements == others
+    case .boolean(let value):
+      guard case .boolean(let other) = rhs else { return false }
+      return value == other
+    case .null:
+      guard case .null = rhs else { return false }
       return true
-    case (.array(let lhsValue), .array(let rhsValue)):
-      return lhsValue == rhsValue
-    case (.boolean(let lhsValue), .boolean(let rhsValue)):
-      return lhsValue == rhsValue
-    case (.null, .null):
-      return true
-    default:
-      return false
     }
   }
 }
@@ -127,27 +124,52 @@ extension JSONValue {
   /// Whether two values are written the same way, including the order of members and the spelling
   /// of numbers.
   package func isIdentical(to other: JSONValue) -> Bool {
-    switch (self, other) {
-    case (.numberLiteral(let number), .numberLiteral(let other)):
+    switch self {
+    case .numberLiteral(let number):
+      guard case .numberLiteral(let other) = other else { return false }
       return number.isSpelled(like: other)
-    case (.object(let members), .object(let others)):
-      guard members.count == others.count else { return false }
-      return members.sharesStorage(with: others)
-        || (0 ..< members.count)
-          .allSatisfy {
-            members.keys[$0] == others.keys[$0]
-              && members.values[$0].isIdentical(to: others.values[$0])
-          }
-    case (.array(let elements), .array(let others)):
-      return elements.count == others.count
-        && zip(elements, others).allSatisfy { $0.isIdentical(to: $1) }
-    default:
+    case .object(let members):
+      guard case .object(let others) = other else { return false }
+      return members.isIdentical(to: others)
+    case .array(let elements):
+      guard case .array(let others) = other, elements.count == others.count else { return false }
+      return elements.indices.allSatisfy { elements[$0].isIdentical(to: others[$0]) }
+    case .string, .boolean, .null:
       return self == other
     }
+  }
+
+  /// Whether both are objects and copies of each other, so that they are certain to be equal.
+  package func isCopy(of other: JSONValue) -> Bool {
+    guard case .object(let members) = self, case .object(let others) = other else { return false }
+    return members.count == others.count && members.sharesStorage(with: others)
   }
 }
 
 extension JSONValue.Object {
+  /// Whether both have equal members. JSON objects are unordered, even though we store members in
+  /// an OrderedDictionary for deterministic emission. See issue #149.
+  fileprivate func hasSameMembers(as other: Self) -> Bool {
+    guard count == other.count else { return false }
+    if sharesStorage(with: other) { return true }
+    return (0 ..< count)
+      .allSatisfy { index in
+        // Equal objects usually have their members in the same order.
+        if keys[index] == other.keys[index] { return values[index] == other.values[index] }
+        guard let position = other.index(forKey: keys[index]) else { return false }
+        return values[index] == other.values[position]
+      }
+  }
+
+  fileprivate func isIdentical(to other: Self) -> Bool {
+    guard count == other.count else { return false }
+    return sharesStorage(with: other)
+      || (0 ..< count)
+        .allSatisfy {
+          keys[$0] == other.keys[$0] && values[$0].isIdentical(to: other.values[$0])
+        }
+  }
+
   /// Whether both are copies of the same object, so that they are certain to be equal.
   fileprivate func sharesStorage(with other: Self) -> Bool {
     values.withUnsafeBufferPointer { values in

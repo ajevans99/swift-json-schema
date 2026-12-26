@@ -172,7 +172,7 @@ public struct JSONReusable<Component: JSONSchemaComponent>: JSONSchemaComponent 
       return try parser.outputOfTarget(
         component,
         value: value,
-        keyword: "$ref",
+        keyword: Keywords.Reference.self,
         referenceSchema: schemaValue,
         documentContext: context
       )

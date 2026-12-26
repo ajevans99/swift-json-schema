@@ -14,7 +14,7 @@ struct ParsingScope: Sendable {
     enum Origin: Sendable {
       case root(definition: JSONValue)
       /// The schema is in the value of a keyword. It may apply to a part of the instance.
-      case keyword(String, member: JSONPointer.Component?, part: JSONPointer.Component?)
+      case keyword(any Keyword.Type, member: JSONPointer.Component?, part: JSONPointer.Component?)
       case branch
       case reference
     }
@@ -28,11 +28,12 @@ struct ParsingScope: Sendable {
 
   /// Where the schemas of properties are, if they aren't in the value of `properties`.
   struct PropertyLocation: Sendable {
-    let keyword: String
+    let keyword: any Keyword.Type
     let instanceKey: JSONKey
   }
 
   private var steps: ContiguousArray<Step>
+  private var matches = SchemaMatches()
   /// The schema that references lead into, if it isn't the one that the root step evaluated.
   private let enclosingSchema: JSONValue?
   private(set) var propertyLocation: PropertyLocation?
@@ -62,7 +63,7 @@ struct ParsingScope: Sendable {
   /// Enters a schema in the value of a keyword.
   @inline(__always)
   mutating func enter(
-    keyword: String,
+    keyword: any Keyword.Type,
     at member: JSONPointer.Component?,
     appliedTo part: JSONPointer.Component?,
     instance: JSONValue
@@ -134,6 +135,27 @@ struct ParsingScope: Sendable {
       steps[index].evaluation = .some(evaluation)
     }
     return evaluation
+  }
+
+  /// The evaluation of the schema that the parser is in, if that is equal to another one.
+  mutating func evaluation(of schema: JSONValue) -> SchemaEvaluation? {
+    guard let evaluation, evaluation.hasSchema(schema, comparedBefore: &matches) else { return nil }
+    return evaluation
+  }
+
+  /// The evaluation of a branch of a composition, if its schema is equal to another one.
+  mutating func branchEvaluation(
+    of schema: JSONValue,
+    keyword: any Keyword.Type,
+    index: Int?,
+    instance: JSONValue
+  ) -> SchemaEvaluation? {
+    guard
+      let branch = evaluation?
+        .child(of: keyword, at: index.map(JSONPointer.Component.index), instance: instance),
+      branch.hasSchema(schema, comparedBefore: &matches)
+    else { return nil }
+    return branch
   }
 
   /// The evaluation of the whole document.

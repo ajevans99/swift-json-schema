@@ -57,7 +57,7 @@ extension JSONComponents {
           let name = try parser.output(
             of: .string(key.rawValue),
             from: propertyNamesSchema,
-            keyword: Keywords.PropertyNames.name,
+            keyword: Keywords.PropertyNames.self,
             appliedTo: .key(key)
           )
           seen.append(name)

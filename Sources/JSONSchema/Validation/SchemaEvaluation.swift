@@ -43,6 +43,14 @@ package struct SchemaEvaluation: Sendable {
     }
   }
 
+  /// Whether the schema allows the instance, which takes less time than getting the result.
+  package var isValid: Bool {
+    switch source {
+    case .application(let application): application.outcome == .valid
+    case .recording(let recording): recording.result.isValid
+    }
+  }
+
   /// The result if it isn't valid, which takes less time than getting the result first.
   package var failure: ValidationResult? {
     switch source {
@@ -54,7 +62,7 @@ package struct SchemaEvaluation: Sendable {
     }
   }
 
-  /// The keyword that applied the schema, if it was a reference.
+  /// The name of the keyword that applied the schema, if it was a reference.
   package var reference: String? {
     switch source {
     case .application(let application): application.reference
@@ -78,26 +86,25 @@ package struct SchemaEvaluation: Sendable {
     return application.schema.base === otherApplication.schema.base
   }
 
+  /// Whether the evaluation is of a schema that is equal to another one.
+  package func hasSchema(_ schema: JSONValue, comparedBefore matches: inout SchemaMatches) -> Bool {
+    switch source {
+    case .application(let application): matches.contains(application.compiledSchema, schema)
+    case .recording(let recording): recording.schema == schema
+    }
+  }
+
   /// The evaluation of a schema in the value of a keyword. It has to apply to `instance`, which is
   /// either the same one or its `part`.
   package func child(
-    of keyword: String,
+    of keyword: any Keyword.Type,
     at member: JSONPointer.Component? = nil,
     appliedTo part: JSONPointer.Component? = nil,
-    instance: JSONValue,
-    schema: JSONValue? = nil
+    instance: JSONValue
   ) -> SchemaEvaluation? {
     if case .application(let application) = source {
-      switch application.schema.application(
-        of: keyword,
-        at: member,
-        to: part,
-        of: application.instance
-      ) {
-      case .schema(let subschema, let expected):
-        guard expected == instance,
-          schema.map({ $0 == subschema._withUnsafeGuaranteedRef { $0.rawSchema } }) ?? true
-        else { return nil }
+      switch application.subschema(of: keyword, at: member, to: part, ifEqualTo: instance) {
+      case .schema(let subschema):
         return SchemaEvaluation(
           source: .application(application.applying(subschema, to: instance, at: part))
         )
@@ -107,7 +114,7 @@ package struct SchemaEvaluation: Sendable {
     }
 
     let schemaLocation = result.keywordLocation.appending(
-      pointer: JSONPointer(path: [.key(keyword)] + (member.map { [$0] } ?? []))
+      pointer: JSONPointer(path: [.key(keyword.name)] + (member.map { [$0] } ?? []))
     )
     let instanceLocation = result.instanceLocation.appending(
       pointer: JSONPointer(path: part.map { [$0] } ?? [])
@@ -117,34 +124,61 @@ package struct SchemaEvaluation: Sendable {
         && $0.result.keywordLocation == schemaLocation
         && $0.result.instanceLocation == instanceLocation
         && $0.instance == instance
-        && (schema == nil || $0.schema == schema)
     }
   }
 
   /// The evaluation of the schema that a reference leads to.
-  package func target(of keyword: String, instance: JSONValue) -> SchemaEvaluation? {
+  package func target(of keyword: any Keyword.Type, instance: JSONValue) -> SchemaEvaluation? {
     guard case .application(let application) = source else {
-      return children.first { $0.reference == keyword && $0.instance == instance }
+      return children.first { $0.reference == keyword.name && $0.instance == instance }
     }
     guard application.instance == instance, let target = application.target(of: keyword) else {
       return nil
     }
     return SchemaEvaluation(
-      source: .application(
-        application.applying(.passUnretained(target), to: instance, reference: keyword)
-      )
+      source: .application(application.applying(target, to: instance, reference: keyword.name))
     )
+  }
+}
+
+/// Remembers which schemas turned out to be equal to compiled ones.
+///
+/// Comparing them takes longer than parsing most values with the schema. It also touches the
+/// reference counts of everything inside the compiled one, which threads would compete for.
+package struct SchemaMatches: Sendable {
+  /// The schemas that compiled ones were compared with last.
+  private var schemas = IdentityTable<JSONValue>()
+  /// Keeps the identities of the compiled ones unique.
+  private var compiledSchemas: [CompiledSchema] = []
+
+  package init() {}
+
+  fileprivate mutating func contains(
+    _ compiledSchema: Unmanaged<CompiledSchema>,
+    _ schema: JSONValue
+  ) -> Bool {
+    let identifier = compiledSchema._withUnsafeGuaranteedRef { ObjectIdentifier($0) }
+    if let match = schemas[identifier], match.isCopy(of: schema) { return true }
+    let compiledSchema = compiledSchema.takeUnretainedValue()
+    guard compiledSchema.rawSchema == schema else { return false }
+    schemas.set(schema, for: identifier)
+    compiledSchemas.append(compiledSchema)
+    return true
   }
 }
 
 /// A subschema that was found without evaluating anything.
 enum SubschemaApplication {
   /// The schema that contains it keeps it alive.
-  case schema(Unmanaged<CompiledSchema>, instance: JSONValue)
+  case schema(Unmanaged<CompiledSchema>)
   /// The keyword doesn't apply a subschema there.
   case none
   /// That depends on more than the keyword.
   case unknown
+
+  init(_ schema: Unmanaged<CompiledSchema>?) {
+    self = if let schema { .schema(schema) } else { .none }
+  }
 }
 
 /// A schema on the way from the root of a document, and the part of an instance that it applies to.
@@ -155,7 +189,7 @@ enum SubschemaApplication {
 private final class SchemaApplication: Sendable {
   private let ownSchema: Schema?
   private let rootApplication: Unmanaged<SchemaApplication>?
-  private let compiledSchema: Unmanaged<CompiledSchema>
+  let compiledSchema: Unmanaged<CompiledSchema>
   let instance: JSONValue
   /// How the schema around it applied it.
   let reference: String?
@@ -164,9 +198,9 @@ private final class SchemaApplication: Sendable {
   private let knownOutcome: Evaluation.Outcome?
   /// The schemas that evaluations are in when they get to this one, outermost first. Dynamic
   /// references depend on the resources of these schemas, so there is only one from each, and none
-  /// if there are no dynamic anchors.
+  /// if the targets of all references are known.
   private let enclosingSchemas: [CompiledSchema]
-  private let hasDynamicAnchors: Bool
+  private let dependsOnDynamicScope: Bool
 
   /// Creates the application of a whole schema. The outcome must be known, so that there is one for
   /// all subschemas too.
@@ -181,7 +215,7 @@ private final class SchemaApplication: Sendable {
     self.part = nil
     self.knownOutcome = outcome
     self.enclosingSchemas = []
-    self.hasDynamicAnchors = root.context.dynamicAnchorVersion > 0
+    self.dependsOnDynamicScope = root.dependsOnDynamicScope
   }
 
   private init(
@@ -199,21 +233,27 @@ private final class SchemaApplication: Sendable {
     self.parent = parent
     self.part = part
     self.knownOutcome = nil
-    self.hasDynamicAnchors = parent.hasDynamicAnchors
+    self.dependsOnDynamicScope = parent.dependsOnDynamicScope
     self.enclosingSchemas =
-      parent.hasDynamicAnchors
+      parent.dependsOnDynamicScope
         && !parent.enclosingSchemas.contains(where: { $0.resource === parent.schema.resource })
       ? parent.enclosingSchemas + [parent.schema] : parent.enclosingSchemas
   }
 
-  /// The schema of the whole document.
-  private var root: Schema {
-    (ownSchema ?? rootApplication?._withUnsafeGuaranteedRef { $0.ownSchema }).unsafelyUnwrapped
+  /// Calls `body` with the schema of the whole document and this one.
+  @inline(__always)
+  private func withSchemas<Result>(
+    _ body: (_ root: Schema, _ schema: CompiledSchema) -> Result
+  ) -> Result {
+    (rootApplication ?? .passUnretained(self))
+      ._withUnsafeGuaranteedRef { root in
+        compiledSchema._withUnsafeGuaranteedRef { body(root.ownSchema.unsafelyUnwrapped, $0) }
+      }
   }
 
   var schema: CompiledSchema { compiledSchema.takeUnretainedValue() }
 
-  var context: Context { root.context }
+  var context: Context { withSchemas { root, _ in root.context } }
 
   func applying(
     _ subschema: Unmanaged<CompiledSchema>,
@@ -236,38 +276,59 @@ private final class SchemaApplication: Sendable {
   }
 
   var outcome: Evaluation.Outcome {
-    knownOutcome ?? root.decide(instance, with: schema, inside: enclosingSchemas)
+    if let knownOutcome { return knownOutcome }
+    return withSchemas { root, schema in
+      root.decide(instance, with: schema, inside: enclosingSchemas)
+    }
   }
 
   func result(with outcome: Evaluation.Outcome) -> ValidationResult {
     let location = instanceLocation
-    return ValidationResult(
-      EvaluationReport(
-        root: root,
-        schema: schema,
-        enclosingSchemas: enclosingSchemas,
-        instance: instance,
-        rootLocation: location,
-        instanceLocation: location,
-        log: nil
-      ),
-      outcome: outcome,
-      isComplete: true
-    )
+    return withSchemas { root, schema in
+      ValidationResult(
+        EvaluationReport(
+          root: root,
+          schema: schema,
+          enclosingSchemas: enclosingSchemas,
+          instance: instance,
+          rootLocation: location,
+          instanceLocation: location,
+          log: nil
+        ),
+        outcome: outcome,
+        isComplete: true
+      )
+    }
   }
 
-  func target(of keyword: String) -> CompiledSchema? {
-    schema.connectedTarget(of: keyword, from: root.schema.resource)
-      ?? root.target(of: keyword, in: schema, inside: enclosingSchemas)
+  /// Finds a schema in the value of a keyword that applies to the instance or to a part of it.
+  func subschema(
+    of keyword: any Keyword.Type,
+    at member: JSONPointer.Component?,
+    to part: JSONPointer.Component?,
+    ifEqualTo value: JSONValue
+  ) -> SubschemaApplication {
+    compiledSchema._withUnsafeGuaranteedRef {
+      $0.application(of: keyword, at: member, to: part, of: instance, ifEqualTo: value)
+    }
+  }
+
+  func target(of keyword: any Keyword.Type) -> Unmanaged<CompiledSchema>? {
+    withSchemas { root, schema in
+      schema.connectedTarget(of: keyword, from: root.schema.resource)
+        ?? root.target(of: keyword, in: schema, inside: enclosingSchemas)
+    }
   }
 
   var recordedChildren: [SchemaEvaluation] {
-    root.recordedEvaluation(
-      of: instance,
-      at: instanceLocation,
-      with: schema,
-      inside: enclosingSchemas
-    )
+    withSchemas { root, schema in
+      root.recordedEvaluation(
+        of: instance,
+        at: instanceLocation,
+        with: schema,
+        inside: enclosingSchemas
+      )
+    }
     .children
   }
 }

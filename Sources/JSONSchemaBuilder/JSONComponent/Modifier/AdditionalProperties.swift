@@ -80,7 +80,7 @@ extension JSONComponents {
           let output = try parser.output(
             of: value,
             from: additionalPropertiesSchema,
-            keyword: Keywords.AdditionalProperties.name,
+            keyword: Keywords.AdditionalProperties.self,
             appliedTo: .key(key)
           )
           if additionalProperties.updateValue(output, forKey: key.rawValue) != nil,

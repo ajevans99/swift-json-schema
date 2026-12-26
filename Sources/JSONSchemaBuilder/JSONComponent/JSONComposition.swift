@@ -55,26 +55,28 @@ public enum JSONComposition: Sendable {
       with parser: inout ComponentParser
     ) throws(ComponentFailure) -> Output {
       guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
-      var allIssues: [ParseIssue] = []
-      for index in components.indices {
+      var failures: [ComponentParser.BranchFailure] = []
+      for index in 0 ..< components.count {
         let component = components[index]
         do throws(ComponentParser.BranchFailure) {
           return try parser.outputOfBranch(
             component,
             value: value,
-            keyword: Keywords.AnyOf.name,
+            keyword: Keywords.AnyOf.self,
             index: index,
             composition: .anyOf
           )
         } catch {
-          switch error {
-          case .unavailable(let issue): throw parser.failure(issue)
-          case .invalid(let issues): allIssues.append(contentsOf: issues)
-          }
+          if case .unavailable(let issue) = error { throw parser.failure(issue) }
+          failures.append(error)
         }
       }
       throw parser.failure(
-        .compositionFailure(type: .anyOf, reason: "did not match any", nestedErrors: allIssues)
+        .compositionFailure(
+          type: .anyOf,
+          reason: "did not match any",
+          nestedErrors: failures.flatMap(\.issues)
+        )
       )
     }
   }
@@ -105,32 +107,31 @@ public enum JSONComposition: Sendable {
       with parser: inout ComponentParser
     ) throws(ComponentFailure) -> Output {
       guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
-      var allIssues: [ParseIssue] = []
+      var failures: [ComponentParser.BranchFailure] = []
       var firstOutput: Output?
-      var hasFailure = false
-      for index in components.indices {
+      for index in 0 ..< components.count {
         let component = components[index]
         do throws(ComponentParser.BranchFailure) {
           let output = try parser.outputOfBranch(
             component,
             value: value,
-            keyword: Keywords.AllOf.name,
+            keyword: Keywords.AllOf.self,
             index: index,
             composition: .allOf
           )
           if firstOutput == nil { firstOutput = output }
         } catch {
-          switch error {
-          case .unavailable(let issue): throw parser.failure(issue)
-          case .invalid(let issues):
-            hasFailure = true
-            allIssues.append(contentsOf: issues)
-          }
+          if case .unavailable(let issue) = error { throw parser.failure(issue) }
+          failures.append(error)
         }
       }
-      guard let firstOutput, !hasFailure else {
+      guard let firstOutput, failures.isEmpty else {
         throw parser.failure(
-          .compositionFailure(type: .allOf, reason: "did not match all", nestedErrors: allIssues)
+          .compositionFailure(
+            type: .allOf,
+            reason: "did not match all",
+            nestedErrors: failures.flatMap(\.issues)
+          )
         )
       }
       return firstOutput
@@ -163,31 +164,33 @@ public enum JSONComposition: Sendable {
       with parser: inout ComponentParser
     ) throws(ComponentFailure) -> Output {
       guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
-      var allIssues: [ParseIssue] = []
+      var failures: [ComponentParser.BranchFailure] = []
       var firstOutput: Output?
       var matchCount = 0
-      for index in components.indices {
+      for index in 0 ..< components.count {
         let component = components[index]
         do throws(ComponentParser.BranchFailure) {
           let output = try parser.outputOfBranch(
             component,
             value: value,
-            keyword: Keywords.OneOf.name,
+            keyword: Keywords.OneOf.self,
             index: index,
             composition: .oneOf
           )
           if matchCount == 0 { firstOutput = output }
           matchCount += 1
         } catch {
-          switch error {
-          case .unavailable(let issue): throw parser.failure(issue)
-          case .invalid(let issues): allIssues.append(contentsOf: issues)
-          }
+          if case .unavailable(let issue) = error { throw parser.failure(issue) }
+          failures.append(error)
         }
       }
       guard let firstOutput else {
         throw parser.failure(
-          .compositionFailure(type: .oneOf, reason: "no match found", nestedErrors: allIssues)
+          .compositionFailure(
+            type: .oneOf,
+            reason: "no match found",
+            nestedErrors: failures.flatMap(\.issues)
+          )
         )
       }
       guard matchCount == 1 else {
@@ -223,14 +226,12 @@ public enum JSONComposition: Sendable {
         _ = try parser.outputOfBranch(
           component,
           value: value,
-          keyword: Keywords.Not.name,
+          keyword: Keywords.Not.self,
           composition: .not
         )
       } catch {
-        switch error {
-        case .unavailable(let issue): throw parser.failure(issue)
-        case .invalid: return value
-        }
+        if case .unavailable(let issue) = error { throw parser.failure(issue) }
+        return value
       }
       throw parser.failure(
         .compositionFailure(type: .not, reason: "valid against not schema", nestedErrors: [])

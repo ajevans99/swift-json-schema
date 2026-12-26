@@ -31,7 +31,8 @@ extension ComponentParser {
       throw failure(.projectionFailure(reason: "could not construct parsing schema: \(error)"))
     }
     let evaluation = schema.evaluate(value)
-    guard let child = evaluation.child(of: "allOf", at: .index(0), instance: value) else {
+    guard let child = evaluation.child(of: Keywords.AllOf.self, at: .index(0), instance: value)
+    else {
       throw failure(.projectionFailure(reason: "parsing schema evaluation is unavailable"))
     }
     let enclosingScope = scope

@@ -47,11 +47,12 @@ extension Keywords {
       }
     }
 
-    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
       guard let name = member?.key else { return nil }
-      if let definition = definitions.read({ $0[name] }) { return definition }
+      if let definition = definitions.read({ $0[name] }) { return .passUnretained(definition) }
       guard let definition = value.object?[name] else { return nil }
       return compile(definition, named: name, isFreeOfIdentifiers: true)
+        .map(Unmanaged.passUnretained)
     }
 
     /// Racing evaluations may each compile a definition. All of them use the first one.

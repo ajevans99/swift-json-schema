@@ -253,83 +253,127 @@ final class CompiledSchema: Sendable {
     else { return nil }
 
     let rest = path.dropFirst()
-    if let schema = keyword.subschema(at: nil) { return schema.subschema(at: rest) }
+    if let schema = keyword.subschema(at: nil) {
+      return schema.takeUnretainedValue().subschema(at: rest)
+    }
     guard let member = rest.first,
       // On the way to a target, any `$id` counts as an identifier, even if it is only the name
       // of a member. Leave that to the reference resolver.
       keyword.value.object?[Keywords.Identifier.name]?.string == nil
     else { return nil }
-    return keyword.subschema(at: member)?.subschema(at: rest.dropFirst())
+    return keyword.subschema(at: member)?.takeUnretainedValue().subschema(at: rest.dropFirst())
   }
 
-  private func keyword(named name: String) -> (any Keyword)? {
-    for keyword in keywords where type(of: keyword).name == name { return keyword }
+  /// A keyword that affects the outcome.
+  @inline(__always)
+  private func keyword<Definition: Keyword>(
+    ofType type: Definition.Type
+  ) -> Unmanaged<Definition>? {
+    for index in 0 ..< otherKeywords.count {
+      if let keyword = otherKeywords[index].keyword(ofType: type) { return keyword }
+    }
     return nil
   }
 
   /// Finds a schema in the value of a keyword that an evaluation applies to an instance, or to a
-  /// part of it.
+  /// part of it, which has to equal the given value.
   func application(
-    of name: String,
+    of type: any Keyword.Type,
     at member: JSONPointer.Component?,
     to part: JSONPointer.Component?,
-    of instance: JSONValue
+    of instance: JSONValue,
+    ifEqualTo value: JSONValue
   ) -> SubschemaApplication {
-    guard let keyword = keyword(named: name) else { return .none }
-    switch keyword {
-    case let properties as Keywords.Properties:
-      guard let member, member == part, let schema = properties.subschema(at: member),
-        let value = instance.object?[member.key]
+    if type == Keywords.Properties.self {
+      guard let member, member == part, case .object(let members) = instance,
+        members[member.key] == value
       else { return .none }
-      return .schema(.passUnretained(schema), instance: value)
-    case let items as Keywords.Items where !has(Keywords.PrefixItems.self):
-      guard let index = part?.arrayIndex, let elements = instance.array,
-        elements.indices.contains(index)
-      else { return .none }
-      return .schema(.passUnretained(items.subschema), instance: elements[index])
-    case let keyword as Keywords.AdditionalProperties where !has(Keywords.PatternProperties.self):
-      guard let name = part?.key, keyword.context.propertyNames?.position(of: name) == nil,
-        let value = instance.object?[name]
-      else { return .none }
-      return .schema(.passUnretained(keyword.subschema), instance: value)
-    default:
-      // Casting to a protocol takes much longer than casting to a class.
-      let schema =
-        switch keyword {
-        case let allOf as Keywords.AllOf: allOf.subschema(at: member)
-        case let anyOf as Keywords.AnyOf: anyOf.subschema(at: member)
-        case let oneOf as Keywords.OneOf: oneOf.subschema(at: member)
-        case let not as Keywords.Not: not.subschema(at: member)
-        default: CompiledSchema?.none
-        }
-      guard part == nil, let schema else { return .unknown }
-      return .schema(.passUnretained(schema), instance: instance)
+      return SubschemaApplication(
+        keyword(ofType: Keywords.Properties.self)?
+          ._withUnsafeGuaranteedRef { $0.subschema(at: member) }
+      )
     }
+    if type == Keywords.Items.self, keyword(ofType: Keywords.PrefixItems.self) == nil {
+      guard let index = part?.arrayIndex, case .array(let elements) = instance,
+        elements.indices.contains(index), elements[index] == value
+      else { return .none }
+      return SubschemaApplication(
+        keyword(ofType: Keywords.Items.self)?
+          ._withUnsafeGuaranteedRef { .passUnretained($0.subschema) }
+      )
+    }
+    if type == Keywords.AdditionalProperties.self,
+      keyword(ofType: Keywords.PatternProperties.self) == nil
+    {
+      guard let name = part?.key, case .object(let members) = instance, members[name] == value
+      else { return .none }
+      return SubschemaApplication(
+        keyword(ofType: Keywords.AdditionalProperties.self)?
+          ._withUnsafeGuaranteedRef {
+            $0.context.propertyNames?.position(of: name) == nil
+              ? .passUnretained($0.subschema) : nil
+          }
+      )
+    }
+
+    let branch =
+      if type == Keywords.OneOf.self {
+        branch(of: Keywords.OneOf.self, at: member)
+      } else if type == Keywords.AnyOf.self {
+        branch(of: Keywords.AnyOf.self, at: member)
+      } else if type == Keywords.AllOf.self {
+        branch(of: Keywords.AllOf.self, at: member)
+      } else if type == Keywords.Not.self {
+        branch(of: Keywords.Not.self, at: member)
+      } else {
+        keywords.contains { Swift.type(of: $0) == type } ? .unknown : SubschemaApplication.none
+      }
+    guard case .schema = branch else { return branch }
+    guard part == nil else { return .unknown }
+    return instance == value ? branch : .none
   }
 
-  private func has(_ type: any Keyword.Type) -> Bool { keyword(named: type.name) != nil }
+  private func branch<Composition: SubschemaContainer>(
+    of type: Composition.Type,
+    at member: JSONPointer.Component?
+  ) -> SubschemaApplication {
+    guard let composition = keyword(ofType: type) else { return .none }
+    return composition._withUnsafeGuaranteedRef { $0.subschema(at: member) }
+      .map(SubschemaApplication.schema) ?? .unknown
+  }
 
   /// The schema that a reference of the schema leads to, if that is known without an evaluation.
   ///
   /// Dynamic references are only certain to lead there if evaluations start in the same resource.
-  func connectedTarget(of name: String, from start: SchemaResource) -> CompiledSchema? {
-    let target =
-      switch keyword(named: name) {
-      case let reference as Keywords.Reference: reference.connectedTarget
-      case let reference as Keywords.DynamicReference where resource === start:
-        reference.connectedTarget
-      default: Unmanaged<CompiledSchema>?.none
-      }
-    return target?.takeUnretainedValue()
+  func connectedTarget(
+    of type: any Keyword.Type,
+    from start: SchemaResource
+  ) -> Unmanaged<CompiledSchema>? {
+    if type == Keywords.Reference.self {
+      return keyword(ofType: Keywords.Reference.self)?
+        ._withUnsafeGuaranteedRef { $0.connectedTarget }
+    }
+    if type == Keywords.DynamicReference.self, resource === start {
+      return keyword(ofType: Keywords.DynamicReference.self)?
+        ._withUnsafeGuaranteedRef { $0.connectedTarget }
+    }
+    return nil
   }
 
   /// Finds the schema that a reference of the schema leads to.
-  func target(of name: String, in evaluation: inout Evaluation) -> CompiledSchema? {
-    switch keyword(named: name) {
-    case let reference as Keywords.Reference: reference.target(in: &evaluation)
-    case let reference as Keywords.DynamicReference: reference.target(in: &evaluation)
-    default: nil
+  func target(
+    of type: any Keyword.Type,
+    in evaluation: inout Evaluation
+  ) -> Unmanaged<CompiledSchema>? {
+    if type == Keywords.Reference.self {
+      return keyword(ofType: Keywords.Reference.self)?.takeUnretainedValue()
+        .target(in: &evaluation)
     }
+    if type == Keywords.DynamicReference.self {
+      return keyword(ofType: Keywords.DynamicReference.self)?.takeUnretainedValue()
+        .target(in: &evaluation)
+    }
+    return nil
   }
 
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {

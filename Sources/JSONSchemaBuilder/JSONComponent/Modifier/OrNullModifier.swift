@@ -125,7 +125,7 @@ where Wrapped.Output == WrappedValue {
   public var schemaValue: SchemaValue {
     get {
       .object([
-        JSONKey(composition.keywordName): .array([
+        JSONKey(composition.keyword.name): .array([
           wrapped.schemaValue.value,
           JSONNull().schemaValue.value,
         ])
@@ -150,19 +150,19 @@ where Wrapped.Output == WrappedValue {
     return try parser.output(
       of: value,
       from: wrapped,
-      keyword: composition.keywordName,
+      keyword: composition.keyword,
       at: .index(0)
     )
   }
 }
 
 extension SchemaComposition {
-  fileprivate var keywordName: String {
+  fileprivate var keyword: any Keyword.Type {
     switch self {
     case .oneOf:
-      return Keywords.OneOf.name
+      return Keywords.OneOf.self
     case .anyOf:
-      return Keywords.AnyOf.name
+      return Keywords.AnyOf.self
     }
   }
 }

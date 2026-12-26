@@ -162,6 +162,11 @@ public struct Schema: ValidatableSchema {
   /// Whether evaluations have the same result every time.
   var isRepeatable: Bool { storage.isRepeatable }
 
+  /// Whether it matters for evaluations of a subschema which schemas they start inside of.
+  var dependsOnDynamicScope: Bool {
+    storage.knowledge != nil && context.dynamicAnchorVersion > 0
+  }
+
   /// Whether evaluations are certain to have an outcome.
   func hasCertainOutcome(with schema: CompiledSchema) -> Bool {
     schema.risks.isSubset(of: storage.excludedRisks)
@@ -191,12 +196,12 @@ public struct Schema: ValidatableSchema {
     }
   }
 
-  /// Finds the schema that a reference leads to.
+  /// Finds the schema that a reference leads to, which the context keeps alive.
   func target(
-    of keyword: String,
+    of keyword: any Keyword.Type,
     in schema: CompiledSchema,
     inside enclosingSchemas: [CompiledSchema] = []
-  ) -> CompiledSchema? {
+  ) -> Unmanaged<CompiledSchema>? {
     var evaluation = Evaluation(isRecording: false)
     return prepare(&evaluation, inside: enclosingSchemas + [schema]) {
       schema.target(of: keyword, in: &$0)

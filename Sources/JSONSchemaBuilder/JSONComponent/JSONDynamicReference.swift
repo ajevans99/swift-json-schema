@@ -62,7 +62,7 @@ public struct JSONDynamicReference<T: Schemable>: JSONSchemaComponent {
     let output = try parser.outputOfTarget(
       schema,
       value: value,
-      keyword: Keywords.DynamicReference.name,
+      keyword: Keywords.DynamicReference.self,
       referenceSchema: schemaValue
     )
     guard let typedOutput = output as? T else {

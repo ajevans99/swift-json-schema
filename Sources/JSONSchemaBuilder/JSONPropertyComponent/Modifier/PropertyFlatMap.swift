@@ -54,25 +54,33 @@ extension JSONPropertyComponents {
       with parser: inout ComponentParser
     ) throws(ComponentFailure) -> Wrapped? {
       switch self.parser {
-      case .flattening:
-        // Flatten T?? to T?
-        // If output is nil (property missing), return nil
-        // If output is .some(nil) (property present but null), return nil
-        // If output is .some(.some(value)), return value
-        try upstream.output(from: &input, with: &parser) ?? nil
-      case .direct(let output):
-        try output(upstream, &input, &parser)
+      case .flattening: try flattenedOutput(from: &input, with: &parser)
+      case .direct(let output): try output(upstream, &input, &parser)
       }
+    }
+
+    // Inlining this would look up its types even if it isn't needed.
+    @inline(never)
+    private func flattenedOutput(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Wrapped? {
+      // Flatten T?? to T?
+      // If output is nil (property missing), return nil
+      // If output is .some(nil) (property present but null), return nil
+      // If output is .some(.some(value)), return value
+      try upstream.output(from: &input, with: &parser) ?? nil
     }
   }
 }
 
 extension JSONPropertyComponents.FlatMapOptional.Parser
 where Upstream: DirectPropertyComponent, Upstream.Value.Output == Wrapped? {
-  // Like ``CompactMap/Parser/required``, this knows the type of upstream as a whole.
+  // Like ``CompactMap/Parser/required``, this knows the type of upstream as a whole. Passing `nil`
+  // instead of a closure would look up the type of the optional.
   static var optional: Self {
     .direct { (upstream, input, parser) throws(ComponentFailure) in
-      try upstream.output(from: &input, default: nil, with: &parser)
+      try upstream.output(from: &input, with: &parser, orWhenMissing: { nil })
     }
   }
 }

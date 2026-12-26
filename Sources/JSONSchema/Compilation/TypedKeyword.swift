@@ -12,6 +12,12 @@ struct TypedKeyword: Sendable {
     self.keywordType = type(of: keyword)
   }
 
+  /// The keyword, if it has the given type.
+  @inline(__always)
+  func keyword<Definition: Keyword>(ofType type: Definition.Type) -> Unmanaged<Definition>? {
+    keywordType == type ? Unmanaged.fromOpaque(keyword.toOpaque()) : nil
+  }
+
   @inline(__always)
   func evaluate(
     _ instance: JSONValue,
