@@ -9,16 +9,17 @@ import Foundation
 struct AnnotationContainer {
   /// Where a keyword is. Different pointers can lead to the same one, so its absolute location
   /// comes first.
-  private enum KeywordLocation: Hashable {
-    case absolute(String)
-    case relative(JSONPointer)
+  private struct KeywordLocation: Hashable {
+    let absolute: String?
+    let relative: JSONPointer?
+    /// A vocabulary can make a keyword an unknown one, which a schema that a reference leads
+    /// directly to doesn't notice.
+    let type: ObjectIdentifier
 
     init(_ annotation: any AnyAnnotation) {
-      if let url = annotation.absoluteSchemaLocation {
-        self = .absolute(url.absoluteString)
-      } else {
-        self = .relative(annotation.schemaLocation)
-      }
+      absolute = annotation.absoluteSchemaLocation?.absoluteString
+      relative = absolute == nil ? annotation.schemaLocation : nil
+      type = ObjectIdentifier(Swift.type(of: annotation))
     }
   }
 

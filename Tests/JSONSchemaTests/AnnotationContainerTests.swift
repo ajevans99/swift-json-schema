@@ -147,6 +147,28 @@ struct AnnotationContainerTests {
     #expect(annotations[1].jsonValue == ["x": ["$ref": "urn:missing"]])
   }
 
+  /// The vocabulary doesn't have the keyword, but the target of a reference doesn't know about it.
+  @Test func unknownKeywordsAreNotTheSameAsKnownOnes() throws {
+    let schema = try Schema(
+      instance: """
+        {
+          "$schema": "https://example.com/applicators-only",
+          "allOf": [{"title": "A"}, {"$ref": "#/allOf/0"}]
+        }
+        """,
+      remoteSchemas: [
+        "https://example.com/applicators-only": [
+          "$vocabulary": [
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+          ]
+        ]
+      ]
+    )
+    let titles = try #require(schema.validate(.null).annotations).filter { $0.keyword == "title" }
+    #expect(titles.map(\.jsonValue) == ["A", "A"])
+  }
+
   @Test func repeatedSourcesMergeIntoTheirFirstAnnotation() throws {
     let root = JSONPointer()
     let child = JSONPointer(tokens: ["child"])
