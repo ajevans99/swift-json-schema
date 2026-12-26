@@ -54,4 +54,20 @@ struct Draft7Tests {
     let target = try resolver.resolveSchema(isDynamic: false)
     #expect(target.context.sharesStorage(with: metaSchema.context))
   }
+
+  @Test func dependenciesReportsMissingPropertiesWithSchemaFailures() throws {
+    let schema = try Schema(
+      rawSchema: ["dependencies": ["a": ["b", "c"], "d": ["minProperties": 5]]],
+      context: .init(dialect: .draft7)
+    )
+    let output = try schema.validate(["a": 1, "d": 2]).renderedOutput(level: .basic)
+    let messages = output.object?["errors"]?.array?.compactMap { $0.object?["error"]?.string }
+    #expect(
+      messages == [
+        "Property 'b' is missing, which is required when 'a' is present",
+        "Property 'c' is missing, which is required when 'a' is present",
+        "Object has 2 properties which is less than minimum of 5",
+      ]
+    )
+  }
 }

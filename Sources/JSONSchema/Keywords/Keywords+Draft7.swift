@@ -200,20 +200,20 @@ extension Keywords.Draft7 {
     package let context: KeywordContext
 
     private enum Dependency: Sendable {
-      case properties([String])
+      case properties([JSONKey])
       case schema(Schema)
     }
 
-    private let dependencies: OrderedDictionary<String, Dependency>
+    private let dependencies: OrderedDictionary<JSONKey, Dependency>
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
       self.dependencies = OrderedDictionary(
         uniqueKeysWithValues: value.object?
-          .compactMap { (key, rawValue) -> (String, Dependency)? in
+          .compactMap { (key, rawValue) -> (JSONKey, Dependency)? in
             if let array = rawValue.array {
-              return (key, .properties(array.compactMap { $0.string }))
+              return (key, .properties(array.compactMap { $0.string.map(JSONKey.init(_:)) }))
             }
             guard
               let schema = try? Schema(
@@ -237,12 +237,15 @@ extension Keywords.Draft7 {
     ) throws(ValidationIssue) {
       guard let object = input.object else { return }
 
+      var missing: [ValidationIssue] = []
       var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-      for (key, dependency) in dependencies where object[key] != nil {
+      for (key, dependency) in dependencies where object.keys.contains(key) {
         switch dependency {
         case .properties(let names):
-          for name in names where object[name] == nil {
-            throw ValidationIssue.missingDependentProperty(key: name, dependentOn: key)
+          for name in names where !object.keys.contains(name) {
+            missing.append(
+              .missingDependentProperty(key: name.rawValue, dependentOn: key.rawValue)
+            )
           }
         case .schema(let schema):
           var subAnnotations = AnnotationContainer()
@@ -254,7 +257,14 @@ extension Keywords.Draft7 {
         }
       }
 
-      try builder.throwIfErrors()
+      let schemaErrors = builder.collectedErrors
+      guard !schemaErrors.isEmpty else {
+        return try throwMissingProperties(missing, at: instanceLocation)
+      }
+      throw .keywordFailure(
+        keyword: Self.name,
+        errors: missingPropertyErrors(missing, at: instanceLocation) + schemaErrors
+      )
     }
   }
 }

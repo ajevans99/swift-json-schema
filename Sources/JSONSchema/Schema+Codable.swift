@@ -101,7 +101,7 @@ extension ObjectSchema: Codable {
     return schemaValue
   }
 
-  private static func declaredDialect(in schemaValue: [String: JSONValue]) -> Dialect? {
+  private static func declaredDialect(in schemaValue: JSONValue.Object) -> Dialect? {
     schemaValue[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:))
   }
 
