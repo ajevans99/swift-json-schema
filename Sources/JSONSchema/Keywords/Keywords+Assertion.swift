@@ -500,6 +500,7 @@ extension Keywords {
     package let context: KeywordContext
 
     private let validator: (any FormatValidator)?
+    private let isCustom: Bool
 
     package var role: KeywordRole { validator == nil ? .informative : .check(self) }
 
@@ -507,6 +508,7 @@ extension Keywords {
       self.value = value
       self.context = context
       self.validator = value.string.flatMap { context.context.formatValidators[$0] }
+      self.isCustom = validator.map { !($0 is any PureFormatValidator) } ?? false
     }
 
     package func accepts(_ instance: JSONValue) -> Bool {
@@ -523,7 +525,10 @@ extension Keywords {
       beside siblings: inout SiblingResults,
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
-      guard accepts(instance) else { return evaluation.fail(self) }
+      let isAccepted = accepts(instance)
+      // A custom validator may have validated something else, which can add anchors to the context.
+      if isCustom { evaluation.dynamicScope.refresh(context.context) }
+      guard isAccepted else { return evaluation.fail(self) }
       evaluation.annotate(self)
       return .valid
     }
