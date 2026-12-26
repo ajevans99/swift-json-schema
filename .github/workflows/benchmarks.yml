@@ -33,6 +33,7 @@ jobs:
     - name: Test benchmark scripts
       run: |
         python3 Benchmarks/Scripts/test_benchmark_thresholds.py
+        python3 Benchmarks/Scripts/test_benchmark_pr.py
         python3 Benchmarks/Scripts/test_schema_corpus.py
     - name: Get swift version
       run: |
@@ -63,6 +64,13 @@ jobs:
         python3 Benchmarks/Scripts/benchmark_thresholds.py manifest \
           --measured Benchmarks/CapturedThresholds \
           --discovered "$RUNNER_TEMP/discovered-benchmarks.txt"
+    - name: Compare allocation thresholds
+      run: |
+        python3 Benchmarks/Scripts/benchmark_thresholds.py compare \
+          --committed Benchmarks/Baselines \
+          --measured Benchmarks/CapturedThresholds \
+          --discovered "$RUNNER_TEMP/discovered-benchmarks.txt" \
+          --report Benchmarks/CapturedThresholds/report.json
     - name: Upload captured thresholds
       if: ${{ !cancelled() && steps.manifest.outcome == 'success' }}
       uses: actions/upload-artifact@v4
@@ -71,12 +79,6 @@ jobs:
         path: Benchmarks/CapturedThresholds/
         if-no-files-found: error
         overwrite: true
-    - name: Compare allocation thresholds
-      run: |
-        python3 Benchmarks/Scripts/benchmark_thresholds.py compare \
-          --committed Benchmarks/Baselines \
-          --measured Benchmarks/CapturedThresholds \
-          --discovered "$RUNNER_TEMP/discovered-benchmarks.txt"
     - name: Report OrderedJSON benchmarks
       if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
       run: Benchmarks/Scripts/report-benchmarks.sh OrderedJSONBenchmarks

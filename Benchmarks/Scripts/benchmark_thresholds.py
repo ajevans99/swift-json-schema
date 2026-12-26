@@ -49,6 +49,10 @@ class AdoptionError(Exception):
     """An artifact that must not be adopted (exit 1)."""
 
 
+class RunPending(AdoptionError):
+    """The Benchmarks run for the commit has not finished yet."""
+
+
 def parse_listing(text):
     identifiers = []
     target = None
@@ -216,6 +220,16 @@ def command_compare(arguments):
         )
     committed = read_thresholds(arguments.committed)
     rows = differences(committed, measured)
+    if arguments.report:
+        Path(arguments.report).write_text(json.dumps({
+            "schema": 1,
+            "metric": METRIC,
+            "benchmarks": len(measured),
+            "differences": [
+                {"status": status, "name": name, "committed": old, "measured": new}
+                for status, name, old, new in rows
+            ],
+        }, indent=2) + "\n")
     report = render_report(committed, measured, rows)
     print(report, end="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -316,13 +330,14 @@ def select_run(root, head):
     ))
     runs = [entry for entry in runs if entry.get("headSha") == head]
     if not runs:
-        raise AdoptionError(
-            f"No {WORKFLOW_FILE} run found for HEAD {head}. Push the commit and wait for "
+        # GitHub can take a moment to list the run for a commit that was just pushed.
+        raise RunPending(
+            f"No {WORKFLOW_FILE} run found for HEAD {head} yet. Push the commit and wait for "
             "its Benchmarks run, or pass --run."
         )
     latest = max(runs, key=lambda entry: entry.get("createdAt", ""))
     if latest.get("status") != "completed":
-        raise AdoptionError(
+        raise RunPending(
             f"Benchmarks run {latest['databaseId']} for HEAD {head} has not completed yet."
         )
     return str(latest["databaseId"])
@@ -377,14 +392,18 @@ def sync(source, baselines, measured):
     return changes
 
 
-def command_adopt(arguments):
+def adopt_run(run_id=None):
+    """Makes the checkout's `Baselines` equal to a verified CI capture of its `HEAD`.
+
+    Returns the run id, the head commit, the changes and the adopted counts.
+    """
     root = Path(run(["git", "rev-parse", "--show-toplevel"])).resolve()
     head = run(["git", "rev-parse", "HEAD"], cwd=root)
     baselines = root / "Benchmarks/Baselines"
     repository = run(
         ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], cwd=root,
     )
-    run_id = arguments.run or select_run(root, head)
+    run_id = run_id or select_run(root, head)
     swift = pinned_swift_version(root)
     with tempfile.TemporaryDirectory() as temporary:
         run(["gh", "run", "download", run_id, "--name", ARTIFACT, "--dir", temporary],
@@ -405,15 +424,24 @@ def command_adopt(arguments):
             changes = sync(source, baselines, measured)
         except InputError as error:
             raise AdoptionError(str(error)) from error
+    return run_id, head, changes, measured
+
+
+def describe_adoption(run_id, head, changes, measured):
     unchanged = len(measured) - len(changes["updated"]) - len(changes["added"])
-    print(
+    lines = [
         f"Adopted run {run_id} ({head}): {len(changes['updated'])} updated, "
         f"{len(changes['added'])} added, {len(changes['removed'])} removed, "
         f"{unchanged} unchanged."
-    )
+    ]
     for kind in ("updated", "added", "removed"):
         for name, old, new in changes[kind]:
-            print(f"  {kind:7} {name}: {format_count(old)} -> {format_count(new)}")
+            lines.append(f"  {kind:7} {name}: {format_count(old)} -> {format_count(new)}")
+    return "\n".join(lines)
+
+
+def command_adopt(arguments):
+    print(describe_adoption(*adopt_run(arguments.run)))
     return 0
 
 
@@ -426,6 +454,7 @@ def main(argv=None):
     compare.add_argument("--committed", required=True)
     compare.add_argument("--measured", required=True)
     compare.add_argument("--discovered", required=True)
+    compare.add_argument("--report", help="also write the differences as JSON")
     manifest = commands.add_parser("manifest", help="record capture provenance")
     manifest.add_argument("--measured", required=True)
     manifest.add_argument("--discovered", required=True)

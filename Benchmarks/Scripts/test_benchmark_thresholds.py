@@ -218,6 +218,24 @@ class CompareTests(ToolTestCase):
         self.assertIn(command, result.stdout)
         self.assertIn(command, self.summary.read_text())
 
+    def test_report_records_every_difference_for_the_pr_tools(self):
+        report = self.root / "report.json"
+        (self.committed / f"{IDENTIFIERS[2]}.p90.json").unlink()
+        write_thresholds(self.measured, {IDENTIFIERS[0]: 3783})
+        result = self.tool(
+            "compare", "--committed", str(self.committed), "--measured", str(self.measured),
+            "--discovered", str(self.discovered), "--report", str(report),
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(report.read_text()), {
+            "schema": 1, "metric": "mallocCountTotal", "benchmarks": 3,
+            "differences": [
+                {"status": "regression", "name": IDENTIFIERS[0], "committed": 3782,
+                 "measured": 3783},
+                {"status": "missing", "name": IDENTIFIERS[2], "committed": None, "measured": 0},
+            ],
+        })
+
     def test_capture_must_match_discovery(self):
         (self.measured / f"{IDENTIFIERS[1]}.p90.json").unlink()
         result = self.compare()
@@ -442,12 +460,12 @@ class WorkflowTests(ToolTestCase):
         self.assertNotIn("refresh_baselines", workflow)
         self.assertNotIn("continue-on-error", workflow)
 
-    def test_step_order_captures_once_and_uploads_before_comparing(self):
+    def test_step_order_captures_once_and_uploads_the_comparison(self):
         workflow = WORKFLOW.read_text()
         order = [
             "Test benchmark scripts", "Fetch reference corpus", "Discover benchmarks",
             "Capture allocation counts", "Record capture provenance",
-            "Upload captured thresholds", "Compare allocation thresholds",
+            "Compare allocation thresholds", "Upload captured thresholds",
             "Report OrderedJSON benchmarks", "Report JSONSchema benchmarks",
         ]
         positions = [workflow.index(f"    - name: {name}\n") for name in order]
@@ -478,7 +496,12 @@ class WorkflowTests(ToolTestCase):
         self.assertIn("name: benchmark-thresholds", upload)
         self.assertIn("path: Benchmarks/CapturedThresholds/", upload)
         self.assertIn("overwrite: true", upload)
-        self.assertNotIn("if:", workflow_step("Compare allocation thresholds"))
+        compare = workflow_step("Compare allocation thresholds")
+        self.assertNotIn("if:", compare)
+        self.assertIn("--report Benchmarks/CapturedThresholds/report.json", compare)
+        for script in ("test_benchmark_thresholds.py", "test_benchmark_pr.py"):
+            self.assertIn(f"python3 Benchmarks/Scripts/{script}\n",
+                          workflow_command("Test benchmark scripts"))
         for name in ("Report OrderedJSON benchmarks", "Report JSONSchema benchmarks"):
             self.assertIn("if: ${{ !cancelled() && steps.capture.outcome == 'success' }}",
                           workflow_step(name))
