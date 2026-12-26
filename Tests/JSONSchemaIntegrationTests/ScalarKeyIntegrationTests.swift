@@ -110,6 +110,21 @@ struct ScalarKeyIntegrationTests {
     )
   }
 
+  @Test func inlinedDefinitionsRetainBothNames() throws {
+    let document = try SchemaDocument(references: .reusedTypes) {
+      JSONObject {
+        JSONProperty(key: "first") { JSONReusable(ScalarNamedFirst.self) }.required()
+        JSONProperty(key: "second") { JSONReusable(ScalarNamedSecond.self) }.required()
+      }
+    }
+    #expect(document.schemaValue["$defs"] == nil)
+    let input: JSONValue = ["first": ["value": 1], "second": ["value": "two"]]
+    #expect(document.definition().validate(input).isValid)
+    #expect(
+      !document.definition().validate(["first": ["value": "wrong"], "second": ["value": 2]]).isValid
+    )
+  }
+
   @Test func nestedCodableCollisionHasPathAndUnderlyingCause() throws {
     let collision = try JSONValue.parse(#"{"\u00e9":1,"e\u0301":2}"#)
     do {

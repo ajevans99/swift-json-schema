@@ -43,7 +43,9 @@ extension KeywordContext {
     guard let locations, case .key(let name)? = location.path.last else {
       return computeAbsoluteKeywordLocation(for: location)
     }
-    return locations.keywordLocation(named: name) { computeAbsoluteKeywordLocation(for: location) }
+    return locations.keywordLocation(named: name.rawValue) {
+      computeAbsoluteKeywordLocation(for: location)
+    }
   }
 
   /// The absolute location of another keyword in the same schema object.
