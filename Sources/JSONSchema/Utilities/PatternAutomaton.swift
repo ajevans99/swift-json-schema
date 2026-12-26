@@ -18,15 +18,24 @@ final class PatternAutomaton: Sendable {
     var successors = States()
   }
 
-  private let states: [State]
-  /// The states that can consume the first character of a match which begins anywhere.
-  private let starts: States
-  /// The same for a match at the beginning of the string.
-  private let startsAtBeginning: States
-  /// The states that can consume the last character of a match which ends anywhere.
-  private let ends: States
-  /// The same for a match that has to end where the string does.
-  private let endsAtEnd: States
+  /// The states that a match can begin and end with.
+  fileprivate struct Boundaries<States: Sendable>: Sendable {
+    /// The states that can consume the first character of a match which begins anywhere.
+    var starts: States
+    /// The same for a match at the beginning of the string.
+    var startsAtBeginning: States
+    /// The states that can consume the last character of a match which ends anywhere.
+    var ends: States
+    /// The same for a match that has to end where the string does.
+    var endsAtEnd: States
+  }
+
+  private enum Machine {
+    case small(SmallMachine)
+    case large([State], Boundaries<States>)
+  }
+
+  private let machine: Machine
   private let matchesEverything: Bool
   private let matchesEmptyString: Bool
 
@@ -38,11 +47,9 @@ final class PatternAutomaton: Sendable {
       return parser.parse(into: &builder)
     }
     guard isUnderstood else { return nil }
-    states = builder.states
-    starts = builder.starts
-    startsAtBeginning = builder.startsAtBeginning
-    ends = builder.ends
-    endsAtEnd = builder.endsAtEnd
+    machine =
+      SmallMachine(builder.states, builder.boundaries).map(Machine.small)
+      ?? .large(builder.states, builder.boundaries)
     matchesEverything = builder.matchesEverything
     matchesEmptyString = builder.matchesEmptyString
   }
@@ -56,23 +63,119 @@ final class PatternAutomaton: Sendable {
 
   private func matches(_ string: UnsafeBufferPointer<UInt8>) -> Bool {
     guard !string.isEmpty else { return matchesEmptyString }
-    return states.withUnsafeBufferPointer { states in
-      var candidates = startsAtBeginning
+    switch machine {
+    case .small(let machine): return machine.matches(string)
+    case .large(let states, let boundaries):
+      return Self.matches(string, states: states, boundaries: boundaries)
+    }
+  }
+
+  private static func matches(
+    _ string: UnsafeBufferPointer<UInt8>,
+    states: [State],
+    boundaries: Boundaries<States>
+  ) -> Bool {
+    states.withUnsafeBufferPointer { states in
+      var candidates = boundaries.startsAtBeginning
       var index = 0
       while true {
         let character = CharacterSet.Element(in: string, at: &index)
         var consumers = States()
-        var next = starts
+        var next = boundaries.starts
         for state in StatesIterator(candidates)
         where states[state].characters.contains(character) {
           consumers.insert(state)
           next |= states[state].successors
         }
-        if consumers.intersects(ends) { return true }
-        if index == string.count { return consumers.intersects(endsAtEnd) }
+        if consumers.intersects(boundaries.ends) { return true }
+        if index == string.count { return consumers.intersects(boundaries.endsAtEnd) }
         if next == States() { return false }
         candidates = next
       }
+    }
+  }
+}
+
+// MARK: - Small automata
+
+/// An automaton with up to 64 states, which takes the steps of all of them at once.
+private struct SmallMachine: Sendable {
+  private let boundaries: PatternAutomaton.Boundaries<UInt64>
+  /// The states that can consume each character, by the value of its element.
+  private let consumers: ContiguousArray<UInt64>
+  /// The states that can be followed by the one after them, as most are.
+  private let advancing: UInt64
+  /// The states that can be followed by themselves.
+  private let repeating: UInt64
+  /// The states that can be followed by others.
+  private let branching: UInt64
+  /// The states that can follow each branching one.
+  private let successors: ContiguousArray<UInt64>
+
+  init?(
+    _ states: [PatternAutomaton.State],
+    _ boundaries: PatternAutomaton.Boundaries<PatternAutomaton.States>
+  ) {
+    guard states.count <= 64 else { return nil }
+    self.boundaries = PatternAutomaton.Boundaries(
+      starts: boundaries.starts[0],
+      startsAtBeginning: boundaries.startsAtBeginning[0],
+      ends: boundaries.ends[0],
+      endsAtEnd: boundaries.endsAtEnd[0]
+    )
+
+    var consumers = ContiguousArray<UInt64>(
+      repeating: 0,
+      count: PatternAutomaton.CharacterSet.Element.count
+    )
+    var advancing: UInt64 = 0
+    var repeating: UInt64 = 0
+    var branching: UInt64 = 0
+    var successors: ContiguousArray<UInt64> = []
+    // Repetitions make many states with the same characters, which are added together.
+    var run: UInt64 = 0
+    for (index, state) in states.enumerated() {
+      let bit: UInt64 = 1 &<< UInt64(index)
+      let next = state.successors[0]
+      if next & bit << 1 != 0 { advancing |= bit }
+      if next & bit != 0 { repeating |= bit }
+      if next & ~(bit | bit << 1) != 0 {
+        branching |= bit
+        while successors.count < index { successors.append(0) }
+        successors.append(next)
+      }
+
+      run |= bit
+      if index + 1 == states.count || states[index + 1].characters != state.characters {
+        state.characters.add(run, to: &consumers)
+        run = 0
+      }
+    }
+    self.consumers = consumers
+    self.advancing = advancing
+    self.repeating = repeating
+    self.branching = branching
+    self.successors = successors
+  }
+
+  func matches(_ string: UnsafeBufferPointer<UInt8>) -> Bool {
+    consumers.withUnsafeBufferPointer { consumers in
+      var candidates = boundaries.startsAtBeginning
+      var index = 0
+      repeat {
+        let character = PatternAutomaton.CharacterSet.Element(in: string, at: &index)
+        let states = candidates & consumers[Int(character.value)]
+        if states & boundaries.ends != 0 { return true }
+        if index == string.count { return states & boundaries.endsAtEnd != 0 }
+
+        candidates = boundaries.starts | (states & advancing) << 1 | states & repeating
+        var others = states & branching
+        while others != 0 {
+          candidates |= successors[others.trailingZeroBitCount]
+          others &= others &- 1
+        }
+      } while candidates != 0
+      return false
     }
   }
 }
@@ -89,6 +192,8 @@ extension PatternAutomaton {
       static let newline = Element(value: 128)
       static let whitespace = Element(value: 129)
       static let other = Element(value: 130)
+      /// How many different ones there are.
+      static let count = 131
 
       init(value: UInt8) { self.value = value }
 
@@ -151,6 +256,20 @@ extension PatternAutomaton {
       first |= other.first
       second |= other.second
       third |= other.third
+    }
+
+    /// Adds states to the ones that can consume each of the characters.
+    func add(_ states: UInt64, to consumers: inout ContiguousArray<UInt64>) {
+      func add(_ word: UInt64, from start: Int) {
+        var remaining = word
+        while remaining != 0 {
+          consumers[start + remaining.trailingZeroBitCount] |= states
+          remaining &= remaining &- 1
+        }
+      }
+      add(first, from: 0)
+      add(second, from: 64)
+      add(third, from: 128)
     }
 
     var inverted: CharacterSet {
@@ -245,10 +364,12 @@ extension PatternAutomaton {
 
   fileprivate struct Builder {
     var states: [State] = []
-    var starts = States()
-    var startsAtBeginning = States()
-    var ends = States()
-    var endsAtEnd = States()
+    var boundaries = Boundaries(
+      starts: States(),
+      startsAtBeginning: States(),
+      ends: States(),
+      endsAtEnd: States()
+    )
     var matchesEverything = false
     var matchesEmptyString = false
 
@@ -304,12 +425,12 @@ extension PatternAutomaton {
         let isAnchoredAtEnd = skip("$")
         guard isAnchoredAtStart || isAnchoredAtEnd || !fragment.isEmpty else { return false }
 
-        builder.startsAtBeginning |= fragment.first
-        if !isAnchoredAtStart { builder.starts |= fragment.first }
+        builder.boundaries.startsAtBeginning |= fragment.first
+        if !isAnchoredAtStart { builder.boundaries.starts |= fragment.first }
         if isAnchoredAtEnd {
-          builder.endsAtEnd |= fragment.last
+          builder.boundaries.endsAtEnd |= fragment.last
         } else {
-          builder.ends |= fragment.last
+          builder.boundaries.ends |= fragment.last
         }
         if fragment.isOptional {
           builder.matchesEmptyString = true
