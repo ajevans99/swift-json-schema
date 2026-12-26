@@ -350,6 +350,41 @@ struct JSONNumberLiteralTests {
     }
   }
 
+  /// Numbers without an exponent and with up to 16 characters are read all at once, all others one
+  /// digit after the other.
+  @Test func bothWaysToReadDigitsAgree() throws {
+    var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+    func random(_ bound: Int) -> Int {
+      state = state &* 6_364_136_223_846_793_005 &+ 1
+      return Int(truncatingIfNeeded: state >> 33) % bound
+    }
+    func digits(_ count: Int) -> String {
+      String((0 ..< count).map { _ in "0000123456789".randomElement(at: random(13)) })
+    }
+
+    var previous = (JSONNumberLiteral(0), JSONNumberLiteral(0))
+    for _ in 0 ..< 4096 {
+      let integer = digits(random(9)).drop { $0 == "0" }
+      let fraction = digits(random(8))
+      let text =
+        (random(2) == 0 ? "-" : "") + (integer.isEmpty ? "0" : integer)
+        + (fraction.isEmpty ? "" : "." + fraction)
+      let number = try JSONNumberLiteral(text)
+      let longer = try JSONNumberLiteral(text + "e0")
+
+      #expect(number == longer)
+      #expect(number.hashValue == longer.hashValue)
+      #expect(number.isInteger == longer.isInteger)
+      #expect((try? number.integerValue()) == (try? longer.integerValue()))
+      #expect(try number.doubleValue() == longer.doubleValue())
+      #expect((number < previous.0) == (longer < previous.1))
+      #expect((previous.0 < number) == (previous.1 < longer))
+      let bound = NumberBound(previous.0)
+      #expect(bound.order(of: number) == bound.order(of: longer))
+      previous = (number, longer)
+    }
+  }
+
   @Test func fullWidthCoefficientsAgreeWithUnsignedArithmetic() throws {
     var state: UInt64 = 0x9E37_79B9_7F4A_7C15
     for _ in 0 ..< 256 {
@@ -416,5 +451,11 @@ struct JSONNumberLiteralTests {
     let value = JSONValue.numberLiteral(original)
     #expect(try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) == value)
     #expect(try JSONValue.parse(JSONEncoder().encode(value)) == value)
+  }
+}
+
+extension String {
+  fileprivate func randomElement(at offset: Int) -> Character {
+    self[index(startIndex, offsetBy: offset)]
   }
 }

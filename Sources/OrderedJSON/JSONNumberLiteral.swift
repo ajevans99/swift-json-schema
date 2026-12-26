@@ -151,8 +151,9 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
   }
 
   public static func == (lhs: Self, rhs: Self) -> Bool {
-    if case .packed(let left) = lhs.token, case .packed(let right) = rhs.token, left == right {
-      return true
+    if case .packed(let left) = lhs.token, case .packed(let right) = rhs.token {
+      if left == right { return true }
+      if let left = left.shortInteger, let right = right.shortInteger { return left == right }
     }
     return JSONNumberNormalized(lhs.token) == JSONNumberNormalized(rhs.token)
   }
@@ -186,16 +187,35 @@ extension JSONNumberLiteral: CustomReflectable {
   }
 }
 
-/// A number prepared once for repeated exact comparisons, such as a schema's bound.
-package struct ComparableNumber: Comparable, Sendable {
+/// A number that others are compared with exactly, such as a limit in a schema.
+package struct NumberBound: Sendable {
   private let normalized: JSONNumberNormalized
+  /// The number again if it is an integer that can be compared directly.
+  private let integer: Int64?
 
   package init(_ literal: JSONNumberLiteral) {
     normalized = JSONNumberNormalized(literal.token)
+    integer = if case .packed(let number) = literal.token { number.shortInteger } else { nil }
   }
 
-  package static func < (lhs: Self, rhs: Self) -> Bool {
-    lhs.normalized < rhs.normalized
+  /// Returns a negative number, zero or a positive number if `other` is less than, equal to or
+  /// greater than this.
+  package func order(of other: JSONNumberLiteral) -> Int {
+    if let integer, case .packed(let other) = other.token, let other = other.shortInteger {
+      return other < integer ? -1 : other == integer ? 0 : 1
+    }
+    let other = JSONNumberNormalized(other.token)
+    return other < normalized ? -1 : normalized < other ? 1 : 0
+  }
+}
+
+extension JSONNumberLiteral {
+  /// A number that takes much less time to calculate than a hash, but that is just as independent
+  /// of how the value is written. Other values can be made to have the same.
+  package var quickHash: UInt64 {
+    guard case .compact(let number) = JSONNumberNormalized(token) else { return 0 }
+    let hash = (number.coefficient ^ (number.negative ? .max : 1)) &* 0xFF51_AFD7_ED55_8CCD
+    return hash ^ hash >> 32 ^ UInt64(truncatingIfNeeded: number.exponent) << 32
   }
 }
 
@@ -356,6 +376,15 @@ private struct JSONNumberCompact: Hashable, Comparable, Sendable {
   }
 
   init?(_ number: PackedNumber) {
+    if let (coefficient, exponent, digitCount) = number.shortDecimal {
+      self.init(
+        negative: coefficient != 0 && number.first == PackedNumber.minus,
+        coefficient: coefficient,
+        exponent: exponent,
+        digitCount: digitCount
+      )
+      return
+    }
     var number = number
     self.init(nextSymbol: { number.next() })
   }

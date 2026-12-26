@@ -23,11 +23,11 @@ public struct JSONKey: RawRepresentable, Hashable, Sendable, ExpressibleByString
     // Short strings with the same characters usually have the same representation, and long ones
     // often share their storage.
     if lhs.hasSameRepresentation(as: rhs) { return true }
+    guard lhs.rawValue.utf8.count == rhs.rawValue.utf8.count else { return false }
     let fast = lhs.rawValue.utf8.withContiguousStorageIfAvailable { l in
       rhs.rawValue.utf8.withContiguousStorageIfAvailable { r in
-        l.count == r.count
-          && (l.isEmpty || l.baseAddress == r.baseAddress
-            || memcmp(l.baseAddress!, r.baseAddress!, l.count) == 0)
+        l.isEmpty || l.baseAddress == r.baseAddress
+          || memcmp(l.baseAddress!, r.baseAddress!, l.count) == 0
       }
     }
     if let fast, let fast { return fast }

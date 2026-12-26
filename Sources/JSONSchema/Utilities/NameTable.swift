@@ -25,8 +25,7 @@ struct NameTable: Sendable {
     while capacity < names.count * 2 { capacity *= 2 }
     var slots = ContiguousArray(repeating: Slot(hash: 0, position: -1), count: capacity)
     for (position, name) in names.enumerated() {
-      var name = name.rawValue
-      let hash = name.withUTF8(Self.hash)
+      let hash = Self.hash(name)
       var index = Int(truncatingIfNeeded: hash) & (capacity - 1)
       var probes = 0
       while slots[index].position >= 0 {
@@ -56,13 +55,7 @@ struct NameTable: Sendable {
 
   func position(of name: JSONKey) -> Int? {
     if let dictionary { return dictionary[name] }
-    if let position = name.rawValue.utf8.withContiguousStorageIfAvailable({
-      self.position(of: name, hash: Self.hash($0))
-    }) {
-      return position
-    }
-    var spelling = name.rawValue
-    return position(of: name, hash: spelling.withUTF8(Self.hash))
+    return position(of: name, hash: Self.hash(name))
   }
 
   @inline(__always)
@@ -79,36 +72,9 @@ struct NameTable: Sendable {
   }
 
   @inline(__always)
-  private static func hash(_ name: UnsafeBufferPointer<UInt8>) -> UInt64 {
-    var hash = UInt64(truncatingIfNeeded: name.count) &* 0x9E37_79B9_7F4A_7C15
-    func combine(_ word: UInt64) {
-      hash = (hash ^ word) &* 0xFF51_AFD7_ED55_8CCD
-      hash ^= hash >> 32
-    }
-
-    // Words may overlap, so that there is no need to go through the last few characters.
-    let characters = UnsafeRawBufferPointer(name)
-    switch characters.count {
-    case 8...:
-      var offset = 0
-      while offset + 8 <= characters.count {
-        combine(characters.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
-        offset += 8
-      }
-      if offset < characters.count {
-        combine(characters.loadUnaligned(fromByteOffset: characters.count - 8, as: UInt64.self))
-      }
-    case 4...:
-      let start = characters.loadUnaligned(fromByteOffset: 0, as: UInt32.self)
-      let end = characters.loadUnaligned(fromByteOffset: characters.count - 4, as: UInt32.self)
-      combine(UInt64(start) | UInt64(end) << 32)
-    case 1...:
-      let middle = characters[characters.count / 2]
-      combine(
-        UInt64(characters[0]) | UInt64(middle) << 8 | UInt64(characters[characters.count - 1]) << 16
-      )
-    default: break
-    }
-    return hash
+  private static func hash(_ name: JSONKey) -> UInt64 {
+    var hash = QuickHash()
+    hash.combine(name.rawValue)
+    return hash.value
   }
 }

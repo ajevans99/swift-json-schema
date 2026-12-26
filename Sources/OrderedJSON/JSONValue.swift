@@ -45,17 +45,6 @@ public enum JSONValue: Hashable, Equatable, Sendable {
     }
   }
 
-  private static func hasEqualUTF8(_ lhs: String, _ rhs: String) -> Bool {
-    var lhs = lhs
-    var rhs = rhs
-    return lhs.withUTF8 { lhs in
-      rhs.withUTF8 { rhs in
-        lhs.count == rhs.count
-          && (lhs.count == 0 || memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0)
-      }
-    }
-  }
-
   public var primitive: JSONType {
     switch self {
     case .string: return .string
@@ -108,8 +97,8 @@ public enum JSONValue: Hashable, Equatable, Sendable {
       // Swift uses canonical equality for strings, but JSON string equality is based on Unicode scalar equality.
       // For example, "ä" (U+00E4) and "ä" (U+0061 U+0308) are canonically equal in Swift, but not in JSON.
       // See `const.json` test cases in JSON Schema Test Suite for more details.
-      // Equal scalar sequences are exactly the strings with equal UTF-8 bytes.
-      return JSONValue.hasEqualUTF8(lhsValue, rhsValue)
+      // Member names have the same kind of equality.
+      return JSONKey(lhsValue) == JSONKey(rhsValue)
     case (.numberLiteral(let lhsValue), .numberLiteral(let rhsValue)):
       return lhsValue == rhsValue
     case (.object(let lhsValue), .object(let rhsValue)):

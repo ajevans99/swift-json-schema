@@ -130,12 +130,12 @@ extension Keywords {
 /// The value of a keyword that limits numbers.
 struct NumericLimit {
   let literal: JSONNumberLiteral
-  let comparable: ComparableNumber
+  let bound: NumberBound
 
   init?(_ value: JSONValue) {
     guard case .numberLiteral(let literal) = value else { return nil }
     self.literal = literal
-    self.comparable = ComparableNumber(literal)
+    self.bound = NumberBound(literal)
   }
 }
 
@@ -144,7 +144,9 @@ protocol NumericLimitKeyword: ValidationVocabularyKeyword, InstanceCheck {
   /// `nil` if the value isn't a number, which makes it impossible to evaluate any instance.
   var limit: NumericLimit? { get }
 
-  static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool
+  /// Whether a number is accepted that is less than, equal to or greater than the limit, which is
+  /// the case if `order` is negative, zero or positive.
+  static func accepts(order: Int) -> Bool
   static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue
 }
 
@@ -153,7 +155,7 @@ extension NumericLimitKeyword {
 
   package func accepts(_ instance: JSONValue) -> Bool {
     guard case .numberLiteral(let number) = instance, let limit else { return true }
-    return Self.accepts(ComparableNumber(number), limit: limit.comparable)
+    return Self.accepts(order: limit.bound.order(of: number))
   }
 
   package func evaluate(
@@ -242,9 +244,7 @@ extension Keywords {
       self.limit = NumericLimit(value)
     }
 
-    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
-      number <= limit
-    }
+    static func accepts(order: Int) -> Bool { order <= 0 }
 
     static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
       .exceedsMaximum(number: number, maximum: limit)
@@ -264,9 +264,7 @@ extension Keywords {
       self.limit = NumericLimit(value)
     }
 
-    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
-      number < limit
-    }
+    static func accepts(order: Int) -> Bool { order < 0 }
 
     static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
       .exceedsExclusiveMaximum(number: number, maximum: limit)
@@ -287,9 +285,7 @@ extension Keywords {
       self.limit = NumericLimit(value)
     }
 
-    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
-      number >= limit
-    }
+    static func accepts(order: Int) -> Bool { order >= 0 }
 
     static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
       .belowMinimum(number: number, minimum: limit)
@@ -309,9 +305,7 @@ extension Keywords {
       self.limit = NumericLimit(value)
     }
 
-    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
-      number > limit
-    }
+    static func accepts(order: Int) -> Bool { order > 0 }
 
     static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
       .belowExclusiveMinimum(number: number, minimum: limit)
@@ -635,13 +629,7 @@ extension Keywords {
 
     package func accepts(_ instance: JSONValue) -> Bool {
       guard uniqueItemsRequired, case .array(let elements) = instance else { return true }
-      // Comparing a few elements with each other takes less time than hashing them.
-      guard elements.count <= 8 else { return Set(elements).count == elements.count }
-      for index in elements.indices.dropFirst()
-      where elements[..<index].contains(elements[index]) {
-        return false
-      }
-      return true
+      return !elements.hasDuplicates
     }
 
     func issue(with instance: JSONValue) -> ValidationIssue { .itemsNotUnique }
