@@ -1,0 +1,279 @@
+import Foundation
+import OrderedCollections
+
+extension Keywords {
+  /// Keywords whose draft 7 meaning differs from, or was removed in, draft 2020-12.
+  package enum Draft7 {}
+}
+
+extension Keywords.Draft7 {
+  /// https://json-schema.org/draft-07/draft-handrews-json-schema-01#rfc.section.8.2
+  ///
+  /// Unlike draft 2020-12, a fragment declares a plain-name anchor, so `"#foo"` only names its
+  /// schema and keeps the parent's base URI.
+  package struct Identifier: IdentifierKeyword {
+    package static let name = "$id"
+
+    package let value: JSONValue
+    package let context: KeywordContext
+
+    package init(value: JSONValue, context: KeywordContext) {
+      self.value = value
+      self.context = context
+    }
+
+    func processIdentifier() {}
+
+    func processSubschema(baseURI: URL) -> URL? {
+      guard let string = value.string,
+        let url = URL(string: string, relativeTo: baseURI)?.absoluteURL
+      else { return nil }
+
+      let pointer = context.location.dropLast()
+      var resource: URL?
+      if !string.hasPrefix("#") {
+        let resourceURL = url.withoutFragment ?? url
+        let documentURL = context.uri.withoutFragment ?? context.uri
+        context.context.registerIdentifier(
+          resourceURL,
+          location: .init(document: documentURL, pointer: pointer)
+        )
+        resource = resourceURL
+      }
+
+      if let fragment = url.fragment, !fragment.isEmpty,
+        var components = URLComponents(url: resource ?? baseURI, resolvingAgainstBaseURL: true)
+      {
+        components.fragment = fragment
+        if let anchorURL = components.url {
+          context.context.registerAnchor(anchorURL, at: pointer)
+        }
+      }
+      return resource
+    }
+  }
+
+  /// https://json-schema.org/draft-07/draft-handrews-json-schema-validation-01#rfc.section.9
+  package struct Definitions: IdentifierKeyword {
+    package static let name = "definitions"
+
+    package let value: JSONValue
+    package let context: KeywordContext
+
+    package init(value: JSONValue, context: KeywordContext) {
+      self.value = value
+      self.context = context
+    }
+
+    func processIdentifier() { registerDefinitions() }
+  }
+
+  /// https://json-schema.org/draft-07/draft-handrews-json-schema-validation-01#rfc.section.6.4.1
+  ///
+  /// A schema value applies to every item; an array value applies its schemas by position and
+  /// leaves the remaining items to `additionalItems`.
+  package struct Items: ApplicatorKeyword {
+    package static let name = "items"
+
+    package let value: JSONValue
+    package let context: KeywordContext
+
+    private enum Subschemas: Sendable {
+      case every(Schema)
+      case positional([Schema])
+    }
+
+    private let subschemas: Subschemas
+
+    package init(value: JSONValue, context: KeywordContext) {
+      self.value = value
+      self.context = context
+      if let array = value.array {
+        self.subschemas = .positional(array.extractSubschemas(using: context))
+      } else {
+        self.subschemas = .every(value.extractSubschema(using: context))
+      }
+    }
+
+    package typealias AnnotationValue = Keywords.PrefixItems.AnnotationValue
+
+    package func validate(
+      _ input: JSONValue,
+      at instanceLocation: JSONPointer,
+      using annotations: inout AnnotationContainer
+    ) throws(ValidationIssue) {
+      guard let instances = input.array, !instances.isEmpty else { return }
+
+      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
+      let annotation: AnnotationValue
+      switch subschemas {
+      case .every(let schema):
+        for (index, instance) in instances.enumerated() {
+          try validate(
+            instance,
+            at: index,
+            of: instanceLocation,
+            against: schema,
+            &builder,
+            &annotations
+          )
+        }
+        annotation = .everyIndex
+      case .positional(let schemas):
+        guard !schemas.isEmpty else { return }
+        for (index, (instance, schema)) in zip(instances, schemas).enumerated() {
+          try validate(
+            instance,
+            at: index,
+            of: instanceLocation,
+            against: schema,
+            &builder,
+            &annotations
+          )
+        }
+        annotation =
+          schemas.count >= instances.count ? .everyIndex : .largestIndex(schemas.count - 1)
+      }
+
+      try builder.throwIfErrors()
+      annotations.insert(keyword: self, at: instanceLocation, value: annotation)
+    }
+  }
+
+  /// https://json-schema.org/draft-07/draft-handrews-json-schema-validation-01#rfc.section.6.4.2
+  ///
+  /// Applies only to items after those matched by an array-valued sibling `items`.
+  package struct AdditionalItems: ApplicatorKeyword {
+    package static let name = "additionalItems"
+
+    package let value: JSONValue
+    package let context: KeywordContext
+
+    private let subschema: Schema
+
+    package init(value: JSONValue, context: KeywordContext) {
+      self.value = value
+      self.context = context
+      self.subschema = value.extractSubschema(using: context)
+    }
+
+    package typealias AnnotationValue = Bool
+
+    package func validate(
+      _ input: JSONValue,
+      at instanceLocation: JSONPointer,
+      using annotations: inout AnnotationContainer
+    ) throws(ValidationIssue) {
+      guard let instances = input.array,
+        case .largestIndex(let lastPositional)? = annotations.annotation(
+          for: Items.self,
+          at: instanceLocation,
+          adjacentTo: context
+        )?
+        .value
+      else { return }
+
+      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
+      for index in instances.indices.dropFirst(lastPositional + 1) {
+        try validate(
+          instances[index],
+          at: index,
+          of: instanceLocation,
+          against: subschema,
+          &builder,
+          &annotations
+        )
+      }
+
+      try builder.throwIfErrors()
+      annotations.insert(keyword: self, at: instanceLocation, value: true)
+    }
+  }
+
+  /// https://json-schema.org/draft-07/draft-handrews-json-schema-validation-01#rfc.section.6.5.7
+  ///
+  /// Draft 2020-12 splits this keyword into `dependentRequired` and `dependentSchemas`.
+  package struct Dependencies: ApplicatorKeyword {
+    package static let name = "dependencies"
+
+    package let value: JSONValue
+    package let context: KeywordContext
+
+    private enum Dependency: Sendable {
+      case properties([String])
+      case schema(Schema)
+    }
+
+    private let dependencies: OrderedDictionary<String, Dependency>
+
+    package init(value: JSONValue, context: KeywordContext) {
+      self.value = value
+      self.context = context
+      self.dependencies = OrderedDictionary(
+        uniqueKeysWithValues: value.object?
+          .compactMap { (key, rawValue) -> (String, Dependency)? in
+            if let array = rawValue.array {
+              return (key, .properties(array.compactMap { $0.string }))
+            }
+            guard
+              let schema = try? Schema(
+                rawSchema: rawValue,
+                location: context.location.appending(.key(key)),
+                context: context.context,
+                baseURI: context.uri
+              )
+            else { return nil }
+            return (key, .schema(schema))
+          } ?? []
+      )
+    }
+
+    package typealias AnnotationValue = Never
+
+    package func validate(
+      _ input: JSONValue,
+      at instanceLocation: JSONPointer,
+      using annotations: inout AnnotationContainer
+    ) throws(ValidationIssue) {
+      guard let object = input.object else { return }
+
+      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
+      for (key, dependency) in dependencies where object[key] != nil {
+        switch dependency {
+        case .properties(let names):
+          for name in names where object[name] == nil {
+            throw ValidationIssue.missingDependentProperty(key: name, dependentOn: key)
+          }
+        case .schema(let schema):
+          var subAnnotations = AnnotationContainer()
+          let result =
+            try schema.validate(input, at: instanceLocation, annotations: &subAnnotations)
+            .requiringComplete()
+          builder.merging(result)
+          if result.isValid { annotations.merge(subAnnotations) }
+        }
+      }
+
+      try builder.throwIfErrors()
+    }
+  }
+}
+
+extension ApplicatorKeyword {
+  fileprivate func validate(
+    _ item: JSONValue,
+    at index: Int,
+    of instanceLocation: JSONPointer,
+    against schema: Schema,
+    _ builder: inout ValidationResultBuilder,
+    _ annotations: inout AnnotationContainer
+  ) throws(ValidationIssue) {
+    var subAnnotations = AnnotationContainer()
+    let result =
+      try schema
+      .validate(item, at: instanceLocation.appending(.index(index)), annotations: &subAnnotations)
+      .requiringComplete()
+    builder.merging(result)
+    if result.isValid { annotations.merge(subAnnotations) }
+  }
+}

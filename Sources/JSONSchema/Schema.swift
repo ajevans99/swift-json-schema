@@ -19,7 +19,12 @@ public struct Schema: ValidatableSchema {
 
     let documentURL = baseURI.withoutFragment ?? baseURI
     self.documentURL = documentURL
-    context.registerDocument(rawSchema, at: documentURL)
+    context.registerDocument(
+      rawSchema,
+      at: documentURL,
+      declaredDialect: location.isRoot
+        ? rawSchema.object?[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:)) : nil
+    )
 
     let context = context.borrowing()
     switch rawSchema {
@@ -240,17 +245,27 @@ package struct ObjectSchema: ValidatableSchema {
     self.location = location
     self.context = context
     self.documentURL = documentURL
+    let dialect = context.dialect
+    // Draft 7 ignores every sibling of `$ref`, so they are neither validated nor annotated.
+    let referenceOverridesSiblings =
+      dialect.referenceOverridesSiblings && schemaValue[Keywords.Reference.name] != nil
     let (processedURI, keywords, dynamicAnchorInfo, cache) = try Self.collectKeywords(
       from: schemaValue,
       location: location,
       context: context,
+      dialect: dialect,
+      referenceOverridesSiblings: referenceOverridesSiblings,
       baseURI: baseURI
     )
     self.keywords = keywords
     let knownKeywords = Set(keywords.map { type(of: $0).name })
-    self.appliesInPlace = !knownKeywords.isDisjoint(with: Self.inPlaceKeywords)
-    self.unknownKeywords = schemaValue.keys
-      .filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
+    self.appliesInPlace = !knownKeywords.isDisjoint(
+      with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords
+    )
+    self.unknownKeywords =
+      referenceOverridesSiblings
+      ? []
+      : schemaValue.keys.filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
     self.uri = processedURI
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
@@ -267,10 +282,17 @@ package struct ObjectSchema: ValidatableSchema {
     Keywords.DependentSchemas.name,
   ]
 
+  /// Draft 2020-12 reserves `dependencies`; draft 7 applies its schemas in place.
+  private static let draft7InPlaceKeywords = inPlaceKeywords.union([
+    Keywords.Draft7.Dependencies.name
+  ])
+
   private static func collectKeywords(
     from schemaValue: JSONValue.Object,
     location: JSONPointer,
     context: Context,
+    dialect: Dialect,
+    referenceOverridesSiblings: Bool,
     baseURI: URL
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
@@ -303,13 +325,13 @@ package struct ObjectSchema: ValidatableSchema {
       )
       keywords.append(schemaKeyword)
 
-      if let vocabularies = schemaKeyword.resolvedVocabularies() {
+      if dialect.hasVocabularies, let vocabularies = schemaKeyword.resolvedVocabularies() {
         activeVocabularies = vocabularies
       }
     }
 
     // Next, process vocabulary keyword to determine active vocabularies declared on schema
-    if let vocabularyValue = schemaValue[Keywords.Vocabulary.name] {
+    if dialect.hasVocabularies, let vocabularyValue = schemaValue[Keywords.Vocabulary.name] {
       let keywordLocation = location.appending(.key(Keywords.Vocabulary.name))
       let vocabulary = Keywords.Vocabulary(
         value: vocabularyValue,
@@ -330,7 +352,7 @@ package struct ObjectSchema: ValidatableSchema {
     }
 
     // Get keywords filtered by active vocabularies (either from $vocabulary or context)
-    let availableKeywords = context.dialect.keywords(activeVocabularies: activeVocabularies)
+    let availableKeywords = dialect.keywords(activeVocabularies: activeVocabularies)
 
     return context.withActiveVocabularies(activeVocabularies) {
       // Second pass: Process all other keywords using filtered keyword list
@@ -341,6 +363,7 @@ package struct ObjectSchema: ValidatableSchema {
         {
           continue
         }
+        if referenceOverridesSiblings && keywordType.name != Keywords.Reference.name { continue }
 
         let value = schemaValue[keywordType.name]!
         let keywordLocation = location.appending(.key(keywordType.name))
@@ -358,8 +381,8 @@ package struct ObjectSchema: ValidatableSchema {
         if let identifier = keyword as? (any IdentifierKeyword) {
           identifier.processIdentifier()
 
-          if let id = identifier as? Keywords.Identifier {
-            processedURI = id.processSubschema(baseURI: baseURI)
+          if let resourceURI = identifier.processSubschema(baseURI: baseURI) {
+            processedURI = resourceURI
             didProcessIdentiferKeyword = true
             locations = SchemaCache()
           }

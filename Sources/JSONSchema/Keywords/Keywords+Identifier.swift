@@ -10,6 +10,14 @@ extension CoreKeyword {
 
 protocol IdentifierKeyword: CoreKeyword {
   func processIdentifier()
+
+  /// Registers a resource identifier and returns the schema's new base URI, or `nil` to keep its
+  /// parent's.
+  func processSubschema(baseURI: URL) -> URL?
+}
+
+extension IdentifierKeyword {
+  func processSubschema(baseURI: URL) -> URL? { nil }
 }
 
 extension Keywords {
@@ -27,7 +35,7 @@ extension Keywords {
 
     func processIdentifier() {}
 
-    func processSubschema(baseURI: URL) -> URL {
+    func processSubschema(baseURI: URL) -> URL? {
       guard let string = value.string, let newURL = URL(string: string, relativeTo: baseURI) else {
         return baseURI
       }
@@ -56,19 +64,7 @@ extension Keywords {
       self.context = context
     }
 
-    func processIdentifier() {
-      guard case .object(let object) = value else { return }
-      for (key, value) in object {
-        // It is important to process defs to update context
-        let subschemaLocation = context.location.appending(.key(key))
-        _ = try? Schema(
-          rawSchema: value,
-          location: subschemaLocation,
-          context: context.context,
-          baseURI: context.uri
-        )
-      }
-    }
+    func processIdentifier() { registerDefinitions() }
   }
 
   package struct Anchor: IdentifierKeyword {
@@ -111,6 +107,21 @@ extension Keywords {
       let location = context.location.dropLast()
       context.context.registerAnchor(newURL, at: location)
       context.context.registerDynamicAnchor(anchorName, at: location, baseURI: context.uri)
+    }
+  }
+}
+
+extension IdentifierKeyword {
+  /// Compiles each named subschema so the identifiers it declares can be referenced.
+  func registerDefinitions() {
+    guard case .object(let object) = value else { return }
+    for (key, value) in object {
+      _ = try? Schema(
+        rawSchema: value,
+        location: context.location.appending(.key(key)),
+        context: context.context,
+        baseURI: context.uri
+      )
     }
   }
 }

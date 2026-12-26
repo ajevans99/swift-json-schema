@@ -347,9 +347,12 @@ struct ReferenceResolver {
   }
 
   private func loadMetaSchemaIfNeeded(_ referenceURL: URL) throws -> Schema? {
-    guard context.dialect.rawValue == referenceURL.absoluteString else { return nil }
+    guard let dialect = Dialect(uri: referenceURL.absoluteString) else { return nil }
+    if dialect.metaSchemaReferencesItself, context.identifierRegistry[referenceURL] != nil {
+      return nil
+    }
     do {
-      return try context.dialect.loadMetaSchema()
+      return try dialect.loadMetaSchema()
     } catch {
       throw ReferenceResolverError.metaSchemaLoadFailed(error)
     }
