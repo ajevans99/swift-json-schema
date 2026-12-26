@@ -7,6 +7,9 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
   public let instanceLocation: JSONPointer
   public let errors: [ValidationError]?
   /// Operational failures that prevented evaluation, rather than ordinary constraint mismatches.
+  ///
+  /// Examples are arithmetic that exceeds a resource limit and a `$ref` that leads back to itself
+  /// without moving into the instance.
   public let evaluationErrors: [ValidationError]?
   public let annotations: [AnyAnnotation]?
 
