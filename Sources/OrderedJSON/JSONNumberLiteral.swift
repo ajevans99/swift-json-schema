@@ -5,7 +5,10 @@ import Foundation
 /// Equality, hashing, ordering, and integrality use the mathematical value, not its spelling.
 /// Exponents may contain arbitrarily many digits; these operations never expand powers of ten.
 public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringConvertible {
-  public let rawValue: String
+  let token: JSONNumberToken
+
+  /// The number exactly as it was written.
+  public var rawValue: String { token.text }
 
   public enum ConversionError: Error, Equatable, Sendable, CustomStringConvertible {
     case invalidLiteral(String)
@@ -75,7 +78,12 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
 
   /// The caller must have already established the complete JSON number grammar.
   internal init(validatedLiteral: String) {
-    rawValue = validatedLiteral
+    token = JSONNumberToken(validated: validatedLiteral)
+  }
+
+  /// The caller must have already established the complete JSON number grammar.
+  init(validated token: JSONNumberToken) {
+    self.token = token
   }
 
   public init(_ value: Int) {
@@ -104,16 +112,21 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
   }
 
   public var description: String { rawValue }
-  public var isZero: Bool { JSONNumberNormalized(rawValue).isZero }
-  public var isInteger: Bool { JSONNumberNormalized(rawValue).isInteger }
+  public var isZero: Bool { JSONNumberNormalized(token).isZero }
+  public var isInteger: Bool {
+    if case .packed(let number) = token, number.isPlainInteger { return true }
+    return JSONNumberNormalized(token).isInteger
+  }
 
   public func integerValue() throws -> Int {
-    try JSONNumberNormalized(rawValue).integerValue()
+    try JSONNumberNormalized(token).integerValue()
   }
 
   /// Permits ordinary binary rounding, but rejects overflow and nonzero values rounded to zero.
   public func doubleValue() throws -> Double {
-    if isZero { return rawValue.hasPrefix("-") ? -Double.zero : Double.zero }
+    let normalized = JSONNumberNormalized(token)
+    if normalized.isZero { return token.isNegative ? -Double.zero : Double.zero }
+    if let value = normalized.exactlyRoundedDouble { return value }
     guard let value = Double(rawValue), value.isFinite, value != 0 else {
       throw ConversionError.outOfRange
     }
@@ -122,7 +135,7 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
 
   /// Parses directly as `Float`, permitting rounding but rejecting overflow and nonzero underflow.
   public func floatValue() throws -> Float {
-    if isZero { return rawValue.hasPrefix("-") ? -Float.zero : Float.zero }
+    if isZero { return token.isNegative ? -Float.zero : Float.zero }
     guard let value = Float(rawValue), value.isFinite, value != 0 else {
       throw ConversionError.outOfRange
     }
@@ -134,19 +147,22 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
   /// Uses checked decimal arithmetic for compact values. Larger values use a POSIX-locale parse
   /// and an exact decimal round-trip check. Foundation's silent decimal rounding is never accepted.
   public func decimalValue() throws -> Decimal {
-    try JSONNumberNormalized(rawValue).decimalValue()
+    try JSONNumberNormalized(token).decimalValue()
   }
 
   public static func == (lhs: Self, rhs: Self) -> Bool {
-    JSONNumberNormalized(lhs.rawValue) == JSONNumberNormalized(rhs.rawValue)
+    if case .packed(let left) = lhs.token, case .packed(let right) = rhs.token, left == right {
+      return true
+    }
+    return JSONNumberNormalized(lhs.token) == JSONNumberNormalized(rhs.token)
   }
 
   public func hash(into hasher: inout Hasher) {
-    hasher.combine(JSONNumberNormalized(rawValue))
+    hasher.combine(JSONNumberNormalized(token))
   }
 
   public static func < (lhs: Self, rhs: Self) -> Bool {
-    JSONNumberNormalized(lhs.rawValue) < JSONNumberNormalized(rhs.rawValue)
+    JSONNumberNormalized(lhs.token) < JSONNumberNormalized(rhs.token)
   }
 
   /// Tests exact mathematical divisibility; the divisor must be strictly positive.
@@ -159,7 +175,14 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
   /// Factors of two and five are handled separately so even enormous powers of ten need not
   /// be expanded. No floating-point approximations are used.
   public func isMultiple(of divisor: Self) throws -> Bool {
-    try JSONNumberNormalized(rawValue).isMultiple(of: JSONNumberNormalized(divisor.rawValue))
+    try JSONNumberNormalized(token).isMultiple(of: JSONNumberNormalized(divisor.token))
+  }
+}
+
+// Present the spelling, not how it is stored.
+extension JSONNumberLiteral: CustomReflectable {
+  public var customMirror: Mirror {
+    Mirror(self, children: ["rawValue": rawValue], displayStyle: .struct)
   }
 }
 
@@ -168,11 +191,16 @@ private enum JSONNumberNormalized: Hashable, Comparable {
   case compact(JSONNumberCompact)
   case arbitrary(JSONNumberArbitrary)
 
-  init(_ rawValue: String) {
-    if let value = JSONNumberCompact(rawValue) {
-      self = .compact(value)
+  init(_ token: JSONNumberToken) {
+    let compact: JSONNumberCompact?
+    switch token {
+    case .packed(let number): compact = JSONNumberCompact(number)
+    case .text(let text): compact = JSONNumberCompact(text)
+    }
+    if let compact {
+      self = .compact(compact)
     } else {
-      let value = JSONNumberArbitrary(rawValue)
+      let value = JSONNumberArbitrary(token.text)
       // An out-of-range written exponent can become compact after normalization.
       if let compact = value.compactValue {
         self = .compact(compact)
@@ -201,6 +229,19 @@ private enum JSONNumberNormalized: Hashable, Comparable {
     case .compact(let value): return value.arbitraryValue
     case .arbitrary(let value): return value
     }
+  }
+
+  /// The nearest `Double`, when a single correctly rounded operation can produce it: both the
+  /// coefficient and the power of ten are exact doubles.
+  var exactlyRoundedDouble: Double? {
+    guard case .compact(let value) = self, value.coefficient <= 1 << 53,
+      (-22 ... 22).contains(value.exponent)
+    else { return nil }
+    var power = 1.0
+    for _ in 0 ..< abs(value.exponent) { power *= 10 }
+    let coefficient = Double(value.coefficient)
+    let magnitude = value.exponent < 0 ? coefficient / power : coefficient * power
+    return value.negative ? -magnitude : magnitude
   }
 
   func integerValue() throws -> Int {
@@ -267,7 +308,7 @@ private enum JSONNumberNormalized: Hashable, Comparable {
     guard let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
       !value.isNaN
     else { throw ConversionError.outOfRange }
-    guard try Self(JSONNumberLiteral(value).rawValue) == self else {
+    guard try Self(JSONNumberLiteral(value).token) == self else {
       throw ConversionError.inexactConversion
     }
     return value
@@ -301,57 +342,73 @@ private struct JSONNumberCompact: Hashable, Comparable {
     self.digitCount = digitCount
   }
 
-  /// The token is already valid. Defer zeroes so long, insignificant suffixes stay compact.
-  init?(_ rawValue: String) {
-    let bytes = rawValue.utf8
-    var index = bytes.startIndex
-    let end = bytes.endIndex
-    let negative = bytes[index] == 45
-    if negative { bytes.formIndex(after: &index) }
+  init?(_ number: PackedNumber) {
+    var number = number
+    self.init(nextSymbol: { number.next() })
+  }
+
+  init?(_ text: String) {
+    var iterator = text.utf8.makeIterator()
+    self.init(nextSymbol: {
+      switch iterator.next() {
+      case nil: return PackedNumber.end
+      case UInt8(ascii: "e"), UInt8(ascii: "E"): return PackedNumber.lowercaseE
+      case let byte?: return byte & 0xF
+      }
+    })
+  }
+
+  /// Reads the symbols of a token that is already valid, as described by ``PackedNumber``.
+  /// Defers zeroes so long, insignificant suffixes stay compact.
+  @inline(__always)
+  private init?(nextSymbol: () -> UInt8) {
+    var symbol = nextSymbol()
+    let negative = symbol == PackedNumber.minus
+    if negative { symbol = nextSymbol() }
     var coefficient: UInt64 = 0
     var digitCount = 0
     var pendingZeros = 0
     var fractionCount = 0
     var inFraction = false
-    while index != end {
-      let byte = bytes[index]
-      if byte == 69 || byte == 101 { break }
-      bytes.formIndex(after: &index)
-      if byte == 46 {
-        inFraction = true
-        continue
-      }
-      if inFraction { fractionCount += 1 }
-      if byte == 48 {
+    while true {
+      if symbol == 0 {
         if coefficient != 0 { pendingZeros += 1 }
-        continue
-      }
-      // Any intervening zeroes are significant; at most 20 digits fit in UInt64.
-      guard pendingZeros <= 19 else { return nil }
-      for _ in 0 ..< pendingZeros {
+        if inFraction { fractionCount += 1 }
+      } else if symbol < 10 {
+        if inFraction { fractionCount += 1 }
+        // Any intervening zeroes are significant; at most 20 digits fit in UInt64.
+        guard pendingZeros <= 19 else { return nil }
+        while pendingZeros > 0 {
+          let product = coefficient.multipliedReportingOverflow(by: 10)
+          guard !product.overflow else { return nil }
+          coefficient = product.partialValue
+          digitCount += 1
+          pendingZeros -= 1
+        }
         let product = coefficient.multipliedReportingOverflow(by: 10)
-        guard !product.overflow else { return nil }
-        coefficient = product.partialValue
+        let sum = product.partialValue.addingReportingOverflow(UInt64(symbol))
+        guard !product.overflow, !sum.overflow else { return nil }
+        coefficient = sum.partialValue
+        digitCount += 1
+      } else if symbol == PackedNumber.point {
+        inFraction = true
+      } else {
+        break
       }
-      let product = coefficient.multipliedReportingOverflow(by: 10)
-      let sum = product.partialValue.addingReportingOverflow(UInt64(byte - 48))
-      guard !product.overflow, !sum.overflow else { return nil }
-      coefficient = sum.partialValue
-      digitCount += pendingZeros + 1
-      pendingZeros = 0
+      symbol = nextSymbol()
     }
     if coefficient == 0 {
       self.init(negative: false, coefficient: 0, exponent: 0, digitCount: 0)
       return
     }
     var exponent = 0
-    if index != end {
-      bytes.formIndex(after: &index)
-      let exponentNegative = bytes[index] == 45
-      if bytes[index] == 43 || exponentNegative { bytes.formIndex(after: &index) }
-      while index != end {
+    if symbol != PackedNumber.end {
+      symbol = nextSymbol()
+      let exponentNegative = symbol == PackedNumber.minus
+      if exponentNegative || symbol == PackedNumber.plus { symbol = nextSymbol() }
+      while symbol != PackedNumber.end {
         let product = exponent.multipliedReportingOverflow(by: 10)
-        let digit = Int(bytes[index] - 48)
+        let digit = Int(symbol)
         // Accumulate negative powers negatively so Int.min remains representable.
         let sum =
           exponentNegative
@@ -359,7 +416,7 @@ private struct JSONNumberCompact: Hashable, Comparable {
           : product.partialValue.addingReportingOverflow(digit)
         guard !product.overflow, !sum.overflow else { return nil }
         exponent = sum.partialValue
-        bytes.formIndex(after: &index)
+        symbol = nextSymbol()
       }
     }
     let adjusted = exponent.addingReportingOverflow(pendingZeros - fractionCount)

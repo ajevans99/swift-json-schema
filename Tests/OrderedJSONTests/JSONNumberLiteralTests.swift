@@ -300,8 +300,8 @@ struct JSONNumberLiteralTests {
   }
 
   @Test func compactStorageDoesNotEnlargeJSONValues() {
-    #expect(MemoryLayout<JSONNumberLiteral>.size == MemoryLayout<String>.size)
-    #expect(MemoryLayout<JSONValue>.stride <= 32)
+    #expect(MemoryLayout<JSONNumberLiteral>.size < MemoryLayout<JSONValue>.stride)
+    #expect(MemoryLayout<JSONValue>.stride <= 24)
   }
 
   @Test func longTokensNormalizeWithoutLosingDigits() throws {

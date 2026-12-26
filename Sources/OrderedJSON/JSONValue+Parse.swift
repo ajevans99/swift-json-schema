@@ -74,17 +74,30 @@ extension JSONValue {
 
 /// RFC 8259 streaming parser into ``JSONValue``.
 ///
-/// The parser is intentionally small and self-contained. It walks the input
-/// bytes once, building values as it goes. Object keys are appended to an
-/// `OrderedDictionary` in source order, so the resulting value reflects the
-/// document's declared structure exactly.
+/// The parser walks the input bytes once, building values as it goes. Object keys keep their
+/// source order, so the resulting value reflects the document's declared structure exactly.
 ///
 /// The parser borrows its input as an `UnsafeBufferPointer<UInt8>` so the
 /// caller controls the storage lifetime and we avoid copying the whole
 /// document into an `Array` — relevant for large payloads.
-struct JSONParser {
-  let bytes: UnsafeBufferPointer<UInt8>
-  var index: Int = 0
+///
+/// Code on the common path takes a position and returns the next one, so that the position can
+/// stay in a register. Escapes, malformed input and other uncommon cases use `index` instead.
+struct JSONParser: ~Copyable {
+  private let bytes: UnsafeBufferPointer<UInt8>
+  private var index = 0
+  private var keyCache: KeyCache
+  private var shapes = ObjectShapes()
+  /// The number of nonempty objects seen so far.
+  private var objectCount = 0
+
+  init(bytes: UnsafeBufferPointer<UInt8>) {
+    self.bytes = bytes
+    keyCache = KeyCache(bytes: bytes)
+  }
+
+  /// Looking for repeated members only pays off in documents with a fair number of objects.
+  private var expectsRepeatedMembers: Bool { objectCount > 8 }
 
   /// Hard limit on nested objects/arrays. Container frames live in an
   /// explicit stack so parsing does not consume call-stack space per level.
@@ -133,232 +146,270 @@ struct JSONParser {
   // MARK: - Top-level
 
   mutating func parseDocument() throws -> JSONValue {
-    skipWhitespace()
-    guard index < bytes.count else {
-      throw error("Unexpected end of input")
+    let start = skipWhitespace(from: 0)
+    guard start < bytes.count else {
+      throw error("Unexpected end of input", at: start)
     }
-    let value = try parseValue()
-    skipWhitespace()
-    if index < bytes.count {
-      throw error("Unexpected trailing data")
+    let (value, afterValue) = try parseValueWithScratch(at: start)
+    let end = skipWhitespace(from: afterValue)
+    if end < bytes.count {
+      throw error("Unexpected trailing data", at: end)
     }
     return value
   }
 
-  // MARK: - Whitespace / position
+  // MARK: - Lexical helpers
 
-  private mutating func skipWhitespace() {
-    while index < bytes.count {
-      let b = bytes[index]
-      guard b == Self.space || b == Self.tab || b == Self.lf || b == Self.cr else {
-        return
+  @inline(__always)
+  private func peek(at position: Int) -> UInt8? {
+    position < bytes.count ? bytes[position] : nil
+  }
+
+  /// The eight bytes at `position`, first byte in the lowest bits, unless the input ends sooner.
+  @inline(__always)
+  private func word(at position: Int) -> UInt64? {
+    guard position + 8 <= bytes.count else { return nil }
+    let pointer = UnsafeRawPointer(bytes.baseAddress.unsafelyUnwrapped) + position
+    return UInt64(littleEndian: pointer.loadUnaligned(as: UInt64.self))
+  }
+
+  /// The position of the first character at or after `position` that is not whitespace.
+  @inline(__always)
+  private func skipWhitespace(from position: Int) -> Int {
+    // Every whitespace character sorts before every character that can start or follow a token.
+    guard position < bytes.count, bytes[position] <= Self.space else { return position }
+    return skipWhitespaceRun(from: position)
+  }
+
+  private func skipWhitespaceRun(from position: Int) -> Int {
+    var i = position
+    while i < bytes.count {
+      let b = bytes[i]
+      guard b == Self.space || b == Self.tab || b == Self.lf || b == Self.cr else { break }
+      i += 1
+      // Indentation is by far the longest run of whitespace in pretty-printed documents.
+      while let word = word(at: i) {
+        let others = word ^ 0x2020_2020_2020_2020
+        guard others == 0 else {
+          i += others.trailingZeroBitCount / 8
+          break
+        }
+        i += 8
       }
-      index += 1
     }
+    return i
   }
 
-  private func peek() -> UInt8? {
-    index < bytes.count ? bytes[index] : nil
-  }
-
-  private mutating func expect(_ byte: UInt8) throws {
-    guard index < bytes.count else {
-      throw error("Unexpected end of input")
+  /// The position of the first character at or after `position` that is not a digit.
+  @inline(__always)
+  private func skipDigits(from position: Int) -> Int {
+    var i = position
+    while let word = word(at: i) {
+      // Digits become 0 to 9, which the addition leaves below 0x80. Larger values may carry
+      // into the byte above them, but the lowest flagged byte is always exact.
+      let digits = word ^ 0x3030_3030_3030_3030
+      let others = (digits &+ 0x7676_7676_7676_7676 | digits) & 0x8080_8080_8080_8080
+      guard others == 0 else { return i + others.trailingZeroBitCount / 8 }
+      i += 8
     }
-    guard bytes[index] == byte else {
-      throw error(
-        "Expected '\(Character(UnicodeScalar(byte)))' but found '\(printable(bytes[index]))'"
-      )
-    }
-    index += 1
+    while let b = peek(at: i), b >= Self.zero, b <= Self.nine { i += 1 }
+    return i
   }
 
   // MARK: - Dispatch
 
-  mutating func parseValue() throws -> JSONValue {
-    var frames: [Frame] = []
-    // Completed children of all open containers. Collecting them here lets each
-    // container be created once with its exact size, instead of growing (and, for
-    // objects, rehashing) as members arrive.
-    var values: [JSONValue] = []
-    var keys: [JSONKey] = []
-    while true {
-      skipWhitespace()
-      guard let b = peek() else {
-        throw error("Unexpected end of input while reading value")
+  /// Small documents fit in stack memory while they are parsed.
+  private mutating func parseValueWithScratch(at start: Int) throws -> (JSONValue, end: Int) {
+    try withUnsafeTemporaryAllocation(of: JSONValue.self, capacity: 32) { values in
+      try withUnsafeTemporaryAllocation(of: JSONKey.self, capacity: 32) { keys in
+        try withUnsafeTemporaryAllocation(of: Frame.self, capacity: 16) { frames in
+          try parseValue(
+            at: start,
+            values: ParserStack(scratch: values),
+            keys: ParserStack(scratch: keys),
+            frames: ParserStack(scratch: frames)
+          )
+        }
       }
+    }
+  }
+
+  /// Completed children of all open containers wait in `values` and `keys`. That lets each
+  /// container be created once with its exact size, instead of growing (and, for objects,
+  /// rehashing) as members arrive.
+  private mutating func parseValue(
+    at start: Int,
+    values: consuming ParserStack<JSONValue>,
+    keys: consuming ParserStack<JSONKey>,
+    frames: consuming ParserStack<Frame>
+  ) throws -> (JSONValue, end: Int) {
+    var i = start
+    while true {
+      i = skipWhitespace(from: i)
+      guard i < bytes.count else {
+        throw error("Unexpected end of input while reading value", at: i)
+      }
+      let b = bytes[i]
       var value: JSONValue
       switch b {
+      case Self.quote:
+        let string: String
+        (string, i) = try parseString(at: i)
+        value = .string(string)
+      case Self.minus, Self.zero ... Self.nine:
+        let start = i
+        i = try skipNumber(at: start)
+        value = .numberLiteral(
+          JSONNumberLiteral(
+            validated: JSONNumberToken(
+              validated: UnsafeBufferPointer(rebasing: bytes[start...]),
+              count: i - start
+            )
+          )
+        )
       case Self.openBrace, Self.openBracket:
-        index += 1
+        i += 1
         // Report depth errors just after the opening delimiter, as before.
         guard frames.count < Self.maxDepth else {
-          throw error("Maximum nesting depth (\(Self.maxDepth)) exceeded")
+          throw error("Maximum nesting depth (\(Self.maxDepth)) exceeded", at: i)
         }
-        skipWhitespace()
+        i = skipWhitespace(from: i)
         if b == Self.openBrace {
-          guard peek() == Self.closeBrace else {
-            keys.append(try parseObjectKey())
-            frames.append(Frame(base: values.count, isObject: true))
+          guard peek(at: i) == Self.closeBrace else {
+            objectCount += 1
+            let key: JSONKey
+            (key, i) = try parseObjectKey(at: i)
+            keys.push(key)
+            frames.push(Frame(base: values.count, isObject: true))
             continue
           }
-          index += 1
           value = .object([:])
         } else {
-          guard peek() == Self.closeBracket else {
-            frames.append(Frame(base: values.count, isObject: false))
+          guard peek(at: i) == Self.closeBracket else {
+            frames.push(Frame(base: values.count, isObject: false))
             continue
           }
-          index += 1
           value = .array([])
         }
-      case Self.quote: value = .string(try parseString())
-      case Self.lowerT, Self.lowerF: value = try parseBool()
-      case Self.lowerN: value = try parseNull()
-      case Self.minus, Self.zero ... Self.nine: value = try parseNumber()
+        i += 1
+      case Self.lowerT:
+        i = try skipLiteral("true", at: i)
+        value = .boolean(true)
+      case Self.lowerF:
+        i = try skipLiteral("false", at: i)
+        value = .boolean(false)
+      case Self.lowerN:
+        i = try skipLiteral("null", at: i)
+        value = .null
       default:
-        throw error("Unexpected character '\(printable(b))'")
+        throw error("Unexpected character '\(printable(b))'", at: i)
       }
 
       // A completed child is attached to its parent; closed parents become
       // the next child to attach, without recursively returning through them.
-      while let frame = frames.last {
-        values.append(value)
-        skipWhitespace()
-        let closer = frame.isObject ? Self.closeBrace : Self.closeBracket
-        switch peek() {
-        case Self.comma:
-          index += 1
+      while let frame = frames.top {
+        values.push(value)
+        i = skipWhitespace(from: i)
+        guard i < bytes.count else {
+          throw error(
+            frame.isObject
+              ? "Unexpected end of input inside object" : "Unexpected end of input inside array",
+            at: i
+          )
+        }
+        if bytes[i] == Self.comma {
+          i += 1
           if frame.isObject {
-            keys.append(try parseObjectKey())
+            let key: JSONKey
+            (key, i) = try parseObjectKey(at: i)
+            keys.push(key)
           }
           break
-        case closer:
-          index += 1
-          frames.removeLast()
-          value =
-            frame.isObject
-            ? Self.makeObject(values: &values, keys: &keys, base: frame.base)
-            : Self.makeArray(values: &values, base: frame.base)
-          continue
-        case nil:
+        }
+        guard bytes[i] == (frame.isObject ? Self.closeBrace : Self.closeBracket) else {
           throw error(
-            frame.isObject
-              ? "Unexpected end of input inside object" : "Unexpected end of input inside array"
-          )
-        default:
-          throw error(
-            frame.isObject ? "Expected ',' or '}' in object" : "Expected ',' or ']' in array"
+            frame.isObject ? "Expected ',' or '}' in object" : "Expected ',' or ']' in array",
+            at: i
           )
         }
-        break
+        i += 1
+        frames.pop()
+        let count = values.count - frame.base
+        value =
+          frame.isObject
+          ? .object(popObject(keys: &keys, values: &values, count: count))
+          : .array(values.popArray(count))
       }
-      if frames.isEmpty {
-        return value
+      if frames.count == 0 {
+        return (value, i)
       }
     }
   }
 
-  /// Moves the children above `base` into a new array.
-  private static func makeArray(values: inout [JSONValue], base: Int) -> JSONValue {
-    let count = values.count - base
-    // Short arrays, such as coordinate pairs, are common enough for a literal to pay off.
-    switch count {
-    case 1:
-      return .array([values.removeLast()])
-    case 2:
-      let second = values.removeLast()
-      return .array([values.removeLast(), second])
-    case 3:
-      let third = values.removeLast()
-      let second = values.removeLast()
-      return .array([values.removeLast(), second, third])
-    default:
-      break
+  // MARK: - Objects
+
+  /// Parses a key and the colon after it.
+  @inline(__always)
+  private mutating func parseObjectKey(at position: Int) throws -> (JSONKey, end: Int) {
+    var i = skipWhitespace(from: position)
+    guard peek(at: i) == Self.quote else {
+      throw error("Expected string key in object", at: i)
     }
-    var array: [JSONValue] = []
-    array.reserveCapacity(count)
-    values.withUnsafeMutableBufferPointer { source in
-      for offset in 0 ..< count {
-        var value = JSONValue.null
-        swap(&value, &source[base + offset])
-        array.append(value)
-      }
+    let key: JSONKey
+    (key, i) = try parseKeyString(at: i)
+    i = skipWhitespace(from: i)
+    guard i < bytes.count else {
+      throw error("Unexpected end of input", at: i)
     }
-    values.removeLast(count)
-    return .array(array)
+    guard bytes[i] == Self.colon else {
+      throw error("Expected ':' but found '\(printable(bytes[i]))'", at: i)
+    }
+    return (key, i + 1)
   }
 
-  /// Moves the children above `base`, with the keys pending for them, into a
-  /// new object. When a key repeats, the last occurrence wins on position too.
-  private static func makeObject(
-    values: inout [JSONValue],
-    keys: inout [JSONKey],
-    base: Int
-  ) -> JSONValue {
-    let count = values.count - base
-    let keyBase = keys.count - count
-    var object = JSONValue.Object(minimumCapacity: count)
-    values.withUnsafeMutableBufferPointer { values in
-      keys.withUnsafeMutableBufferPointer { keys in
-        for offset in 0 ..< count {
-          var key = JSONKey("")
-          var value = JSONValue.null
-          swap(&key, &keys[keyBase + offset])
-          swap(&value, &values[base + offset])
-          if object.updateValue(value, forKey: key) != nil {
-            object.removeValue(forKey: key)
-            object[key] = value
-          }
-        }
-      }
+  @inline(__always)
+  private mutating func parseKeyString(at position: Int) throws -> (JSONKey, end: Int) {
+    guard expectsRepeatedMembers else {
+      let (string, end) = try parseString(at: position)
+      return (JSONKey(string), end)
     }
-    values.removeLast(count)
-    keys.removeLast(count)
-    return .object(object)
+    let start = position + 1
+    if let (key, end) = keyCache.predictedKey(at: start) {
+      return (key, end + 1)
+    }
+    let end = scanPlainRun(from: start)
+    guard end < bytes.count, bytes[end] == Self.quote else {
+      let (string, end) = try parseString(at: position)
+      return (JSONKey(string), end)
+    }
+    return (keyCache.key(at: start, length: end - start), end + 1)
   }
 
-  // MARK: - Structure
-
-  private mutating func parseObjectKey() throws -> JSONKey {
-    skipWhitespace()
-    guard peek() == Self.quote else {
-      throw error("Expected string key in object")
-    }
-    let key = try parseString()
-    skipWhitespace()
-    try expect(Self.colon)
-    return JSONKey(key)
+  /// Moves the top `count` keys and values into a new object.
+  private mutating func popObject(
+    keys: inout ParserStack<JSONKey>,
+    values: inout ParserStack<JSONValue>,
+    count: Int
+  ) -> JSONValue.Object {
+    let keys = keys.pop(count)
+    let values = values.pop(count)
+    return expectsRepeatedMembers
+      ? shapes.makeObject(keys: keys, values: values, count: count)
+      : ObjectShapes.makeUniqueObject(keys: keys, values: values, count: count)
   }
 
   // MARK: - Literals
 
-  mutating func parseNull() throws -> JSONValue {
-    try matchLiteral("null")
-    return .null
-  }
-
-  mutating func parseBool() throws -> JSONValue {
-    guard peek() == Self.lowerT else {
-      try matchLiteral("false")
-      return .boolean(false)
-    }
-    try matchLiteral("true")
-    return .boolean(true)
-  }
-
-  private mutating func matchLiteral(_ literal: StaticString) throws {
+  private func skipLiteral(_ literal: StaticString, at position: Int) throws -> Int {
     let count = literal.utf8CodeUnitCount
-    guard index + count <= bytes.count else {
-      throw error("Unexpected end of input while reading literal '\(literal)'")
+    guard position + count <= bytes.count else {
+      throw error("Unexpected end of input while reading literal '\(literal)'", at: position)
     }
     let expected = literal.utf8Start
-    for offset in 0 ..< count {
-      if bytes[index] != expected[offset] {
-        throw error("Invalid literal — expected '\(literal)'")
-      }
-      index += 1
+    for offset in 0 ..< count where bytes[position + offset] != expected[offset] {
+      throw error("Invalid literal — expected '\(literal)'", at: position + offset)
     }
+    return position + count
   }
 
   // MARK: - Strings
@@ -370,22 +421,29 @@ struct JSONParser {
   /// and are copied from the input in one step. Anything else continues in a
   /// byte buffer, where escapes and (leniently accepted) overlong sequences are
   /// re-encoded canonically.
-  mutating func parseString() throws -> String {
-    try expect(Self.quote)
-    let start = index
-    var end = scanPlainRun(from: start)
+  private mutating func parseString(at position: Int) throws -> (String, end: Int) {
+    let start = position + 1
+    let end = scanPlainRun(from: start)
     if end < bytes.count, bytes[end] == Self.quote {
-      index = end + 1
-      return String(decoding: UnsafeBufferPointer(rebasing: bytes[start ..< end]), as: UTF8.self)
+      let string = String(
+        decoding: UnsafeBufferPointer(rebasing: bytes[start ..< end]),
+        as: UTF8.self
+      )
+      return (string, end + 1)
     }
-
-    var buffer: [UInt8] = []
-    buffer.reserveCapacity(end - start + 32)
-    buffer.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[start ..< end]))
     index = end
+    let string = try parseEscapedString(plainPrefix: start ..< end)
+    return (string, index)
+  }
+
+  /// Continues at `index`, which is where the plain prefix of the string ends.
+  private mutating func parseEscapedString(plainPrefix: Range<Int>) throws -> String {
+    var buffer: [UInt8] = []
+    buffer.reserveCapacity(plainPrefix.count + 32)
+    buffer.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[plainPrefix]))
     while true {
       guard index < bytes.count else {
-        throw error("Unterminated string")
+        throw error("Unterminated string", at: index)
       }
       let b = bytes[index]
       switch b {
@@ -396,28 +454,55 @@ struct JSONParser {
         index += 1
         try parseEscape(into: &buffer)
       case 0x00 ... 0x1F:
-        throw error("Unescaped control character (0x\(String(b, radix: 16))) in string")
+        throw error(
+          "Unescaped control character (0x\(String(b, radix: 16))) in string",
+          at: index
+        )
       default:
         // Only lead bytes of sequences that need the lenient decoder stop a run.
         Self.appendUTF8(try decodeUTF8Scalar(), to: &buffer)
       }
-      end = scanPlainRun(from: index)
+      let end = scanPlainRun(from: index)
       buffer.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[index ..< end]))
       index = end
     }
   }
 
-  /// Returns the offset of the first byte at or after `offset` that cannot be
+  /// Returns the position of the first byte at or after `position` that cannot be
   /// copied verbatim into a string: a quote, a backslash, a control character,
   /// or the start of anything other than a well-formed UTF-8 sequence.
-  private func scanPlainRun(from offset: Int) -> Int {
+  @inline(__always)
+  private func scanPlainRun(from position: Int) -> Int {
+    var i = position
+    while let word = word(at: i) {
+      let special = Self.specialBytes(in: word)
+      guard special == 0 else {
+        i += special.trailingZeroBitCount / 8
+        // Usually the closing quote.
+        return bytes[i] < 0x80 ? i : scanMixedRun(from: i)
+      }
+      i += 8
+    }
+    return scanMixedRun(from: i)
+  }
+
+  /// Handles text outside ASCII and the last few bytes of the input.
+  private func scanMixedRun(from position: Int) -> Int {
     let count = bytes.count
-    var i = offset
+    var i = position
     while i < count {
       let b = bytes[i]
       if b < 0x80 {
         if b == Self.quote || b == Self.backslash || b < 0x20 { return i }
         i += 1
+        while let word = word(at: i) {
+          let special = Self.specialBytes(in: word)
+          guard special == 0 else {
+            i += special.trailingZeroBitCount / 8
+            break
+          }
+          i += 8
+        }
         continue
       }
       guard let length = wellFormedSequenceLength(at: i) else { return i }
@@ -426,8 +511,24 @@ struct JSONParser {
     return i
   }
 
+  /// Sets the top bit of the bytes that are a quote, a backslash, a control character, or not
+  /// ASCII.
+  ///
+  /// Each subtraction borrows, and so sets the top bit, exactly for the bytes it looks for.
+  /// A borrow can also flag bytes above a match, but never those below, so the lowest flag is
+  /// always exact.
+  @inline(__always)
+  private static func specialBytes(in word: UInt64) -> UInt64 {
+    let ones: UInt64 = 0x0101_0101_0101_0101
+    let control = word &- (ones &* 0x20)
+    let quotes = (word ^ (ones &* UInt64(quote))) &- ones
+    let backslashes = (word ^ (ones &* UInt64(backslash))) &- ones
+    return (word | control | quotes | backslashes) & (ones &* 0x80)
+  }
+
   /// The length of the well-formed (shortest form, no surrogates, at most
   /// U+10FFFF) UTF-8 sequence that starts at a non-ASCII byte, or `nil`.
+  @inline(__always)
   private func wellFormedSequenceLength(at i: Int) -> Int? {
     let count = bytes.count
     let lead = bytes[i]
@@ -486,7 +587,7 @@ struct JSONParser {
       length = 1
       value = UInt32(lead)
     } else if lead < 0xC2 {
-      throw error("Invalid UTF-8 leading byte")
+      throw error("Invalid UTF-8 leading byte", at: index)
     } else if lead < 0xE0 {
       length = 2
       value = UInt32(lead & 0x1F)
@@ -497,28 +598,31 @@ struct JSONParser {
       length = 4
       value = UInt32(lead & 0x07)
     } else {
-      throw error("Invalid UTF-8 leading byte")
+      throw error("Invalid UTF-8 leading byte", at: index)
     }
     guard index + length <= bytes.count else {
-      throw error("Truncated UTF-8 sequence")
+      throw error("Truncated UTF-8 sequence", at: index)
     }
     for i in 1 ..< length {
       let b = bytes[index + i]
       if b & 0xC0 != 0x80 {
-        throw error("Invalid UTF-8 continuation byte")
+        throw error("Invalid UTF-8 continuation byte", at: index)
       }
       value = (value << 6) | UInt32(b & 0x3F)
     }
     index += length
     guard let scalar = Unicode.Scalar(value) else {
-      throw error("Invalid UTF-8 scalar value U+\(String(value, radix: 16, uppercase: true))")
+      throw error(
+        "Invalid UTF-8 scalar value U+\(String(value, radix: 16, uppercase: true))",
+        at: index
+      )
     }
     return scalar
   }
 
   private mutating func parseEscape(into buffer: inout [UInt8]) throws {
     guard index < bytes.count else {
-      throw error("Unexpected end of input after backslash")
+      throw error("Unexpected end of input after backslash", at: index)
     }
     let b = bytes[index]
     index += 1
@@ -535,7 +639,7 @@ struct JSONParser {
     case Self.lowerU:
       Self.appendUTF8(try parseUnicodeEscape(), to: &buffer)
     default:
-      throw error("Invalid escape character '\\\\(printable(b))'")
+      throw error("Invalid escape character '\\\\(printable(b))'", at: index)
     }
   }
 
@@ -546,31 +650,31 @@ struct JSONParser {
       // High surrogate — must be followed by `\uXXXX` low surrogate.
       guard index + 1 < bytes.count, bytes[index] == Self.backslash, bytes[index + 1] == Self.lowerU
       else {
-        throw error("Unpaired UTF-16 high surrogate")
+        throw error("Unpaired UTF-16 high surrogate", at: index)
       }
       index += 2
       let low = try readHex4()
       guard (0xDC00 ... 0xDFFF).contains(low) else {
-        throw error("Invalid UTF-16 low surrogate")
+        throw error("Invalid UTF-16 low surrogate", at: index)
       }
       let codepoint = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
       guard let scalar = Unicode.Scalar(codepoint) else {
-        throw error("Invalid surrogate-pair code point")
+        throw error("Invalid surrogate-pair code point", at: index)
       }
       return scalar
     }
     if (0xDC00 ... 0xDFFF).contains(high) {
-      throw error("Unpaired UTF-16 low surrogate")
+      throw error("Unpaired UTF-16 low surrogate", at: index)
     }
     guard let scalar = Unicode.Scalar(high) else {
-      throw error("Invalid \\u escape value")
+      throw error("Invalid \\u escape value", at: index)
     }
     return scalar
   }
 
   private mutating func readHex4() throws -> UInt32 {
     guard index + 4 <= bytes.count else {
-      throw error("Truncated \\u escape")
+      throw error("Truncated \\u escape", at: index)
     }
     var value: UInt32 = 0
     for _ in 0 ..< 4 {
@@ -580,7 +684,7 @@ struct JSONParser {
       case Self.zero ... Self.nine: digit = UInt32(b - Self.zero)
       case Self.lowerA ... Self.lowerF: digit = UInt32(b - Self.lowerA + 10)
       case Self.upperA ... Self.upperF: digit = UInt32(b - Self.upperA + 10)
-      default: throw error("Invalid hex digit '\(printable(b))' in \\u escape")
+      default: throw error("Invalid hex digit '\(printable(b))' in \\u escape", at: index)
       }
       value = (value << 4) | digit
       index += 1
@@ -590,55 +694,49 @@ struct JSONParser {
 
   // MARK: - Numbers
 
-  mutating func parseNumber() throws -> JSONValue {
-    let start = index
-
-    if peek() == Self.minus {
-      index += 1
-    }
+  /// Checks the number that starts at `position` and returns the position after it.
+  private func skipNumber(at position: Int) throws -> Int {
+    var i = position
+    if bytes[i] == Self.minus { i += 1 }
 
     // Integer part.
-    guard let firstDigit = peek(), firstDigit >= Self.zero, firstDigit <= Self.nine else {
-      throw error("Expected digit in number")
+    let integer = i
+    i = skipDigits(from: integer)
+    guard i > integer else {
+      throw error("Expected digit in number", at: i)
     }
-    if firstDigit == Self.zero {
-      index += 1
-      // RFC 8259: leading zeros are not allowed (e.g. "01" is invalid).
-      if let next = peek(), next >= Self.zero, next <= Self.nine {
-        throw error("Leading zeros are not allowed in numbers")
-      }
-    } else {
-      while let b = peek(), b >= Self.zero, b <= Self.nine { index += 1 }
+    // RFC 8259: leading zeros are not allowed (e.g. "01" is invalid).
+    if bytes[integer] == Self.zero, i > integer + 1 {
+      throw error("Leading zeros are not allowed in numbers", at: integer + 1)
     }
 
     // Fraction part.
-    if peek() == Self.period {
-      index += 1
-      guard let b = peek(), b >= Self.zero, b <= Self.nine else {
-        throw error("Expected digit after decimal point")
+    if peek(at: i) == Self.period {
+      let fraction = i + 1
+      i = skipDigits(from: fraction)
+      guard i > fraction else {
+        throw error("Expected digit after decimal point", at: i)
       }
-      while let b = peek(), b >= Self.zero, b <= Self.nine { index += 1 }
     }
 
     // Exponent part.
-    if let b = peek(), b == Self.lowerE || b == Self.upperE {
-      index += 1
-      if let s = peek(), s == Self.plus || s == Self.minus { index += 1 }
-      guard let d = peek(), d >= Self.zero, d <= Self.nine else {
-        throw error("Expected digit in exponent")
+    if let b = peek(at: i), b == Self.lowerE || b == Self.upperE {
+      i += 1
+      if let sign = peek(at: i), sign == Self.plus || sign == Self.minus { i += 1 }
+      let exponent = i
+      i = skipDigits(from: exponent)
+      guard i > exponent else {
+        throw error("Expected digit in exponent", at: i)
       }
-      while let b = peek(), b >= Self.zero, b <= Self.nine { index += 1 }
     }
-
-    let str = String(decoding: UnsafeBufferPointer(rebasing: bytes[start ..< index]), as: UTF8.self)
-    return .numberLiteral(JSONNumberLiteral(validatedLiteral: str))
+    return i
   }
 
   // MARK: - Errors
 
-  private func error(_ message: String) -> JSONParseError {
-    let (line, column) = positionForOffset(index)
-    return JSONParseError(message: message, byteOffset: index, line: line, column: column)
+  private func error(_ message: String, at position: Int) -> JSONParseError {
+    let (line, column) = positionForOffset(position)
+    return JSONParseError(message: message, byteOffset: position, line: line, column: column)
   }
 
   /// Computes the 1-based line and 1-based byte-column for a given byte

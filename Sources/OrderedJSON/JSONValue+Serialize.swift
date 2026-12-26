@@ -30,65 +30,70 @@ extension JSONValue {
   /// Number tokens are emitted verbatim, including values outside the range
   /// of `Double` or `Decimal`. Non-finite Swift values cannot enter this tree.
   public func serialized(options: SerializationOptions = .compact) throws -> String {
-    String(decoding: serializedBytes(options: options), as: UTF8.self)
+    withSerializedBytes(options: options) { String(decoding: $0, as: UTF8.self) }
   }
 
   /// UTF-8 encoded form of ``serialized(options:)``.
   public func serializedData(options: SerializationOptions = .compact) throws -> Data {
-    Data(serializedBytes(options: options))
+    withSerializedBytes(options: options) { Data($0) }
   }
 
-  private func serializedBytes(options: SerializationOptions) -> [UInt8] {
-    var writer = Writer(options: options)
-    writer.write(self, level: 0)
-    return writer.bytes
+  @inline(__always)
+  private func withSerializedBytes<Result>(
+    options: SerializationOptions,
+    _ body: (UnsafeRawBufferPointer) -> Result
+  ) -> Result {
+    var serializer = Serializer(options: options)
+    serializer.write(self, level: 0)
+    return body(serializer.output.bytes)
   }
 
   /// Appends UTF-8 directly instead of building a `String` piece by piece.
-  private struct Writer {
-    var bytes: [UInt8] = []
+  private struct Serializer: ~Copyable {
+    var output = ByteWriter(capacity: 1024)
     let prettyPrinted: Bool
     let indent: [UInt8]
 
     init(options: SerializationOptions) {
       prettyPrinted = options.prettyPrinted
-      indent = Array(options.indent.utf8)
-      bytes.reserveCapacity(1024)
-    }
-
-    private mutating func append(_ literal: StaticString) {
-      bytes.append(
-        contentsOf: UnsafeBufferPointer(start: literal.utf8Start, count: literal.utf8CodeUnitCount)
-      )
+      indent = options.prettyPrinted ? Array(options.indent.utf8) : []
     }
 
     private mutating func appendNewlineAndIndent(level: Int) {
-      bytes.append(0x0A)
+      output.append(0x0A)
       for _ in 0 ..< level {
-        bytes.append(contentsOf: indent)
+        indent.withUnsafeBytes { output.append($0) }
       }
     }
 
+    @inline(__always)
     mutating func write(_ value: JSONValue, level: Int) {
       switch value {
       case .null:
-        append("null")
+        output.append("null")
       case .boolean(let b):
-        if b { append("true") } else { append("false") }
+        if b { output.append("true") } else { output.append("false") }
       case .numberLiteral(let number):
-        bytes.append(contentsOf: number.rawValue.utf8)
+        output.append(number.token)
       case .string(let s):
-        appendQuoted(s)
+        output.appendQuoted(s)
+      case .array, .object:
+        writeContainer(value, level: level)
+      }
+    }
+
+    private mutating func writeContainer(_ value: JSONValue, level: Int) {
+      switch value {
       case .array(let array):
         if array.isEmpty {
-          append("[]")
+          output.append("[]")
           return
         }
-        bytes.append(0x5B)
+        output.append(0x5B)
         var first = true
         for element in array {
           if !first {
-            bytes.append(0x2C)
+            output.append(0x2C)
           }
           first = false
           if prettyPrinted {
@@ -99,61 +104,33 @@ extension JSONValue {
         if prettyPrinted {
           appendNewlineAndIndent(level: level)
         }
-        bytes.append(0x5D)
+        output.append(0x5D)
       case .object(let dictionary):
         if dictionary.isEmpty {
-          append("{}")
+          output.append("{}")
           return
         }
-        bytes.append(0x7B)
+        output.append(0x7B)
         var first = true
         for (key, value) in dictionary {
           if !first {
-            bytes.append(0x2C)
+            output.append(0x2C)
           }
           first = false
           if prettyPrinted {
             appendNewlineAndIndent(level: level + 1)
           }
-          appendQuoted(key.rawValue)
-          if prettyPrinted { append(" : ") } else { bytes.append(0x3A) }
+          output.appendQuoted(key.rawValue)
+          if prettyPrinted { output.append(" : ") } else { output.append(0x3A) }
           write(value, level: level + 1)
         }
         if prettyPrinted {
           appendNewlineAndIndent(level: level)
         }
-        bytes.append(0x7D)
+        output.append(0x7D)
+      default:
+        break
       }
-    }
-
-    private mutating func appendQuoted(_ string: String) {
-      bytes.append(0x22)
-      var string = string
-      string.withUTF8 { utf8 in
-        var runStart = 0
-        for i in 0 ..< utf8.count {
-          let b = utf8[i]
-          guard b < 0x20 || b == 0x22 || b == 0x5C else { continue }
-          bytes.append(contentsOf: UnsafeBufferPointer(rebasing: utf8[runStart ..< i]))
-          runStart = i + 1
-          switch b {
-          case 0x22: append("\\\"")
-          case 0x5C: append("\\\\")
-          case 0x0A: append("\\n")
-          case 0x0D: append("\\r")
-          case 0x09: append("\\t")
-          case 0x08: append("\\b")
-          case 0x0C: append("\\f")
-          default:
-            append("\\u00")
-            let digits: StaticString = "0123456789abcdef"
-            bytes.append(digits.utf8Start[Int(b >> 4)])
-            bytes.append(digits.utf8Start[Int(b & 0x0F)])
-          }
-        }
-        bytes.append(contentsOf: UnsafeBufferPointer(rebasing: utf8[runStart...]))
-      }
-      bytes.append(0x22)
     }
   }
 }
