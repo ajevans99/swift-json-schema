@@ -821,7 +821,7 @@ extension Keywords {
 
     package func accepts(_ instance: JSONValue) -> Bool {
       guard case .object(let members) = instance else { return true }
-      return requiredKeys.allSatisfy { members.keys.contains($0) }
+      return members.contains(requiredKeys)
     }
 
     package func evaluate(
@@ -830,9 +830,7 @@ extension Keywords {
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
       guard case .object(let members) = instance else { return .valid }
-      if siblings.foundProperties & declaredKeys == declaredKeys,
-        otherKeys.allSatisfy({ members.keys.contains($0) })
-      {
+      if siblings.foundProperties & declaredKeys == declaredKeys, members.contains(otherKeys) {
         return .valid
       }
 
@@ -883,10 +881,12 @@ extension Keywords {
 
     package func accepts(_ instance: JSONValue) -> Bool {
       guard case .object(let members) = instance else { return true }
-      return dependencies.allSatisfy { name, dependentNames in
-        !members.keys.contains(name)
-          || dependentNames.allSatisfy { members.keys.contains($0) }
+      var search = MemberSearch()
+      for index in dependencies.values.indices
+      where search.contains(dependencies.keys[index], in: members) {
+        guard members.contains(dependencies.values[index]) else { return false }
       }
+      return true
     }
 
     package func evaluate(
@@ -894,7 +894,7 @@ extension Keywords {
       beside siblings: inout SiblingResults,
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
-      guard case .object(let object) = instance else { return .valid }
+      guard case .object(let object) = instance, !accepts(instance) else { return .valid }
 
       var issues: [ValidationIssue] = []
       for (key, dependentKeys) in dependencies where object.keys.contains(key) {
@@ -906,6 +906,32 @@ extension Keywords {
       }
       return evaluation.fail(self, missingProperties: issues)
     }
+  }
+}
+
+/// Looks for members by name, which takes less time in the order that an object has them.
+private struct MemberSearch {
+  /// The position after the last member that was found.
+  private var nextPosition = 0
+
+  @inline(__always)
+  mutating func contains(_ name: JSONKey, in members: JSONValue.Object) -> Bool {
+    if nextPosition < members.count, members.keys[nextPosition] == name {
+      nextPosition += 1
+      return true
+    }
+    guard let position = members.index(forKey: name) else { return false }
+    nextPosition = position + 1
+    return true
+  }
+}
+
+extension JSONValue.Object {
+  /// Whether there is a member with each of the names.
+  fileprivate func contains(_ names: [JSONKey]) -> Bool {
+    var search = MemberSearch()
+    for index in names.indices where !search.contains(names[index], in: self) { return false }
+    return true
   }
 }
 
