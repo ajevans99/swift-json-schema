@@ -55,7 +55,8 @@ public struct JSONKey: RawRepresentable, Hashable, Sendable, ExpressibleByString
   }
 
   public static func < (lhs: Self, rhs: Self) -> Bool {
-    lhs.rawValue.unicodeScalars.lexicographicallyPrecedes(rhs.rawValue.unicodeScalars)
+    // UTF-8 has the same order as Unicode scalars.
+    lhs.rawValue.utf8.lexicographicallyPrecedes(rhs.rawValue.utf8)
   }
 
   public init(from decoder: any Decoder) throws {
