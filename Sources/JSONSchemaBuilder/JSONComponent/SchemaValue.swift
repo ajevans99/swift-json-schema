@@ -3,7 +3,7 @@ import OrderedCollections
 
 public enum SchemaValue: Sendable, Equatable {
   case boolean(Bool)
-  case object(OrderedDictionary<KeywordIdentifier, JSONValue>)
+  case object(JSONValue.Object)
 
   public static func == (lhs: SchemaValue, rhs: SchemaValue) -> Bool {
     switch (lhs, rhs) {
@@ -22,7 +22,7 @@ public enum SchemaValue: Sendable, Equatable {
     }
   }
 
-  public var object: OrderedDictionary<KeywordIdentifier, JSONValue>? {
+  public var object: JSONValue.Object? {
     switch self {
     case .boolean: return nil
     case .object(let dict): return dict
@@ -44,7 +44,7 @@ public enum SchemaValue: Sendable, Equatable {
   /// `true` becomes `{}` and `false` becomes `{"not": {}}`, which keeps rejecting every
   /// instance. The `not` keyword is that rejection, so replacing or removing it changes what the
   /// schema accepts. Writing `nil` to a boolean schema leaves it unchanged.
-  public subscript(key: KeywordIdentifier) -> JSONValue? {
+  public subscript(key: JSONKey) -> JSONValue? {
     get {
       switch self {
       case .boolean:
@@ -57,7 +57,7 @@ public enum SchemaValue: Sendable, Equatable {
       switch self {
       case .boolean(let allowed):
         guard let newValue else { return }
-        var object: OrderedDictionary<KeywordIdentifier, JSONValue> = allowed ? [:] : ["not": [:]]
+        var object: JSONValue.Object = allowed ? [:] : ["not": [:]]
         object[key] = newValue
         self = .object(object)
       case .object(var dict):
@@ -65,6 +65,11 @@ public enum SchemaValue: Sendable, Equatable {
         self = .object(dict)
       }
     }
+  }
+
+  public subscript(key: String) -> JSONValue? {
+    get { self[JSONKey(key)] }
+    set { self[JSONKey(key)] = newValue }
   }
 
   public mutating func merge(_ other: SchemaValue) {
@@ -93,12 +98,7 @@ public enum SchemaValue: Sendable, Equatable {
 
 extension SchemaValue: ExpressibleByDictionaryLiteral {
   public init(dictionaryLiteral elements: (KeywordIdentifier, JSONValue)...) {
-    var dictionary = OrderedDictionary<KeywordIdentifier, JSONValue>()
-    dictionary.reserveCapacity(elements.count)
-    for (key, value) in elements {
-      dictionary[key] = value
-    }
-    self = .object(dictionary)
+    self = .object(JSONValue.Object(stringKeyedPairs: elements))
   }
 }
 

@@ -115,7 +115,7 @@ extension JSONValue {
           if prettyPrinted {
             appendNewlineAndIndent(level: level + 1)
           }
-          appendQuoted(key)
+          appendQuoted(key.rawValue)
           if prettyPrinted { append(" : ") } else { bytes.append(0x3A) }
           write(value, level: level + 1)
         }

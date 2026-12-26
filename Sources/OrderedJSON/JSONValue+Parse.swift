@@ -181,7 +181,7 @@ struct JSONParser {
     // container be created once with its exact size, instead of growing (and, for
     // objects, rehashing) as members arrive.
     var values: [JSONValue] = []
-    var keys: [String] = []
+    var keys: [JSONKey] = []
     while true {
       skipWhitespace()
       guard let b = peek() else {
@@ -293,16 +293,16 @@ struct JSONParser {
   /// new object. When a key repeats, the last occurrence wins on position too.
   private static func makeObject(
     values: inout [JSONValue],
-    keys: inout [String],
+    keys: inout [JSONKey],
     base: Int
   ) -> JSONValue {
     let count = values.count - base
     let keyBase = keys.count - count
-    var object = OrderedDictionary<String, JSONValue>(minimumCapacity: count)
+    var object = JSONValue.Object(minimumCapacity: count)
     values.withUnsafeMutableBufferPointer { values in
       keys.withUnsafeMutableBufferPointer { keys in
         for offset in 0 ..< count {
-          var key = ""
+          var key = JSONKey("")
           var value = JSONValue.null
           swap(&key, &keys[keyBase + offset])
           swap(&value, &values[base + offset])
@@ -320,7 +320,7 @@ struct JSONParser {
 
   // MARK: - Structure
 
-  private mutating func parseObjectKey() throws -> String {
+  private mutating func parseObjectKey() throws -> JSONKey {
     skipWhitespace()
     guard peek() == Self.quote else {
       throw error("Expected string key in object")
@@ -328,7 +328,7 @@ struct JSONParser {
     let key = try parseString()
     skipWhitespace()
     try expect(Self.colon)
-    return key
+    return JSONKey(key)
   }
 
   // MARK: - Literals

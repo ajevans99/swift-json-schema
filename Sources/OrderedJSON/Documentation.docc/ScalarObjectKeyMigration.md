@@ -1,8 +1,8 @@
 # Migrating to scalar-exact object keys
 
 The additive `JSONKey` utilities are available independently of the coordinated object
-migration. **The following object shape is planned, source-breaking, and unreleased**;
-adding these utilities alone does not change `JSONValue.object`.
+migration. **This draft implements the following source-breaking, unreleased object
+shape**; the additive utilities alone do not change `JSONValue.object`.
 
 ## Why the representation changes
 
@@ -19,8 +19,9 @@ case object(OrderedDictionary<String, JSONValue>)
 case object(OrderedDictionary<JSONKey, JSONValue>)
 ```
 
-The `.object` accessor, core evaluated-name annotations, property-collection parse
-signatures, and typed additional-property result keys change accordingly. Existing
+The `.object` accessor, core evaluated-name annotations, and property-collection parse
+signatures change accordingly. Typed additional- and pattern-property results keep
+`String` keys. Existing
 enum case matching remains `.object(let members)`; there is no alternate hidden case.
 String literals and String subscript conveniences wrap names without normalization.
 Use `key.rawValue` when a String is needed, and `JSONKey(name)` when constructing
@@ -45,8 +46,8 @@ keys would merge names. No default winner or lossy normalization is provided.
 
 ## Codable boundary
 
-`JSONKey` itself encodes as a single string. After the coordinated object migration,
-encoding `JSONValue` through generic keyed Codable containers will reject canonical
+`JSONKey` itself encodes as a single string. In this migration, encoding `JSONValue`
+through generic keyed Codable containers rejects canonical
 key collisions with `EncodingError.invalidValue`, including nested objects, instead
 of silently dropping a member. Use OrderedJSON's raw serializer for exact output.
 
@@ -62,10 +63,36 @@ generic collections.
 ## Coordinated consumer changes
 
 Custom property collections must migrate String-keyed parse inputs to scalar-keyed
-inputs. Typed additional-property outputs use scalar keys; explicitly export only
-when the destination truly requires a String dictionary. Numeric pointer tokens and
+inputs. Numeric pointer tokens and
 array-index syntax retain their existing rules, while object-token equality becomes
 scalar-exact. Macro source names do not need normalization or rewritten spellings.
+
+```swift
+// Custom JSONPropertyComponent conformances:
+func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Output, ParseIssue>
+
+// Typed additional properties are unchanged and still produce String keys:
+let names = JSONObject()
+  .additionalProperties { JSONString() }
+  .map { $0.1.matches }       // [String: String]
+```
+
+`PropertyCollection.validate` likewise accepts `[JSONKey: JSONValue]`.
+`AdditionalPropertiesParseResult.matches` and `PatternPropertiesParseResult.matches`
+keep `String` keys. If two names in the input differ only in Unicode spelling, a
+`String` dictionary can't hold both, so parsing fails with
+`ParseIssue.keyConversionFailed` and the original `JSONKeyConversionError`
+instead of silently dropping one. Validation still treats the names as distinct.
+`JSONObjectValue.properties` and its ordered-map initializer use scalar keys.
+Macros emitting `[String: Value]` outputs get the same strict behavior with no
+extra code.
+
+The `.object` accessor returns `JSONValue.Object`, an alias for
+`OrderedDictionary<JSONKey, JSONValue>`. `SchemaValue.object` uses the same representation.
+Migrate explicitly typed maps, custom protocol conformances, and exhaustive
+`ParseIssue` switches together. Regenerate macro expansion snapshots. This requires
+a source-breaking release; neither the design's approval nor these drafts constitutes
+a merge, release, or selection of a version number.
 
 Existing data containing both canonical spellings now retains both values; equality,
 hashing, required/dependent/property validation and reference lookup intentionally

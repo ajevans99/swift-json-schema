@@ -72,9 +72,19 @@ extension JSONValue: Codable {
     case .numberLiteral(let number):
       try number.encode(to: encoder)
     case .object(let dictionary):
+      if let collision = dictionary.canonicalCollision() {
+        throw EncodingError.invalidValue(
+          self,
+          .init(
+            codingPath: encoder.codingPath,
+            debugDescription: "Object names collide as Swift String keys; use serialized()",
+            underlyingError: collision
+          )
+        )
+      }
       var container = encoder.container(keyedBy: AnyKey.self)
       for (key, value) in dictionary {
-        try container.encode(value, forKey: AnyKey(stringValue: key))
+        try container.encode(value, forKey: AnyKey(stringValue: key.rawValue))
       }
     case .array(let array):
       var container = encoder.singleValueContainer()
@@ -90,7 +100,7 @@ extension JSONValue: Codable {
 
   public init(from decoder: Decoder) throws {
     if let keyed = try? decoder.container(keyedBy: AnyKey.self) {
-      var dictionary = OrderedDictionary<String, Self>()
+      var dictionary = Object()
       let keys = keyed.allKeys
       dictionary.reserveCapacity(keys.count)
       for key in keys {

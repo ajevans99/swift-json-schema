@@ -688,12 +688,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let requiredKeys: [String]
+    private let requiredKeys: [JSONKey]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.requiredKeys = value.array?.compactMap { $0.string } ?? []
+      self.requiredKeys = value.array?.compactMap { $0.string.map(JSONKey.init(_:)) } ?? []
     }
 
     package func validate(
@@ -705,7 +705,7 @@ extension Keywords {
 
       var issues: [ValidationIssue] = []
       for key in requiredKeys where !object.keys.contains(key) {
-        issues.append(.missingRequiredProperty(key: key))
+        issues.append(.missingRequiredProperty(key: key.rawValue))
       }
       try throwMissingProperties(issues, at: location)
     }
@@ -718,15 +718,17 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let dependencies: OrderedDictionary<String, [String]>
+    private let dependencies: OrderedDictionary<JSONKey, [JSONKey]>
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
       self.dependencies = OrderedDictionary(
         uniqueKeysWithValues: value.object?
-          .compactMap { (key, value) -> (String, [String])? in
-            guard let array = value.array?.compactMap({ $0.string }) else { return nil }
+          .compactMap { (key, value) -> (JSONKey, [JSONKey])? in
+            guard let array = value.array?.compactMap({ $0.string.map(JSONKey.init(_:)) }) else {
+              return nil
+            }
             return (key, array)
           } ?? []
       )
@@ -742,7 +744,9 @@ extension Keywords {
       var issues: [ValidationIssue] = []
       for (key, dependentKeys) in dependencies where object.keys.contains(key) {
         for requiredKey in dependentKeys where !object.keys.contains(requiredKey) {
-          issues.append(.missingDependentProperty(key: requiredKey, dependentOn: key))
+          issues.append(
+            .missingDependentProperty(key: requiredKey.rawValue, dependentOn: key.rawValue)
+          )
         }
       }
       try throwMissingProperties(issues, at: location)

@@ -26,7 +26,7 @@ struct KeywordPlan: Sendable {
   let minContainsIsZero: Bool
 
   /// The classification order matches the precedence of the keyword protocols.
-  init(keywords: [any Keyword], schemaValue: [String: JSONValue]) {
+  init(keywords: [any Keyword], schemaValue: JSONValue.Object) {
     let hasContentMediaType = schemaValue[Keywords.ContentMediaType.name] != nil
     var minContainsIsZero = false
     steps = keywords.map { keyword in

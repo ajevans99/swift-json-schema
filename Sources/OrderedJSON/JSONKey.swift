@@ -1,3 +1,4 @@
+import Foundation
 import OrderedCollections
 
 /// A decoded JSON member name with Unicode-scalar-exact equality and hashing.
@@ -16,14 +17,28 @@ public struct JSONKey: RawRepresentable, Hashable, Sendable, ExpressibleByString
 
   public var description: String { rawValue }
 
+  // Equal UTF-8 bytes means equal Unicode scalars. Both operations work on the bytes directly:
+  // they skip String's canonical-equivalence work, so non-ASCII keys are faster than String keys.
   public static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.rawValue.utf8.elementsEqual(rhs.rawValue.utf8)
+    let fast = lhs.rawValue.utf8.withContiguousStorageIfAvailable { l in
+      rhs.rawValue.utf8.withContiguousStorageIfAvailable { r in
+        l.count == r.count
+          && (l.isEmpty || l.baseAddress == r.baseAddress
+            || memcmp(l.baseAddress!, r.baseAddress!, l.count) == 0)
+      }
+    }
+    if let fast, let fast { return fast }
+    return lhs.rawValue.utf8.elementsEqual(rhs.rawValue.utf8)
   }
 
   public func hash(into hasher: inout Hasher) {
-    // UTF-8 uniquely encodes decoded scalars, without String's canonical equivalence.
-    var spelling = rawValue
-    spelling.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+    let hashed: Void? = rawValue.utf8.withContiguousStorageIfAvailable {
+      hasher.combine(bytes: UnsafeRawBufferPointer($0))
+    }
+    if hashed == nil {
+      var spelling = rawValue
+      spelling.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+    }
   }
 
   public static func < (lhs: Self, rhs: Self) -> Bool {
@@ -89,6 +104,28 @@ extension OrderedDictionary where Key == JSONKey {
 
   public func stringKeyedDictionary() throws(JSONKeyConversionError) -> [String: Value] {
     Dictionary(uniqueKeysWithValues: try stringKeyed().map { ($0.key, $0.value) })
+  }
+
+  /// The first pair of names that would merge as Swift String keys, if any.
+  ///
+  /// Two different all-ASCII names are never canonically equivalent, so objects whose names are
+  /// all ASCII are checked without allocating. One non-ASCII name is enough to need the full
+  /// check: `"\u{212A}"` (KELVIN SIGN) equals `"K"` as a String.
+  func canonicalCollision() -> JSONKeyConversionError? {
+    guard keys.contains(where: { !$0.isASCII }) else { return nil }
+    do {
+      _ = try stringKeyed()
+      return nil
+    } catch {
+      return error
+    }
+  }
+}
+
+extension JSONKey {
+  fileprivate var isASCII: Bool {
+    rawValue.utf8.withContiguousStorageIfAvailable { $0.allSatisfy { $0 < 0x80 } }
+      ?? rawValue.utf8.allSatisfy { $0 < 0x80 }
   }
 }
 
