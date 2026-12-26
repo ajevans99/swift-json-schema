@@ -37,42 +37,49 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
   }
 
   public func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output?, ParseIssue> {
+    ComponentParser.parse(input, with: self)
+  }
+
+  public func output(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Value.Output? {
     let name = JSONKey(key)
-    guard let jsonValue = input[name] else { return .valid(nil) }
-    // Mapping the output would look up more types while the program runs.
-    switch parse(jsonValue, named: name) {
-    case .valid(let output): return .valid(output)
-    case .invalid(let errors): return .invalid(errors)
+    guard let member = input.members[name] else { return nil }
+    return try output(of: member, named: name, with: &parser)
+  }
+
+  func requiredOutput(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Value.Output {
+    let name = JSONKey(key)
+    guard let member = input.members[name] else {
+      throw parser.failure(.missingRequiredProperty(property: key))
     }
+    return try output(of: member, named: name, with: &parser)
   }
 
-  func parse(
-    _ input: [JSONKey: JSONValue],
-    default missingOutput: Value.Output
-  ) -> Parsed<Value.Output, ParseIssue> {
+  func output(
+    from input: inout PropertyInput,
+    default missingOutput: Value.Output,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Value.Output {
     let name = JSONKey(key)
-    guard let jsonValue = input[name] else { return .valid(missingOutput) }
-    return parse(jsonValue, named: name)
-  }
-
-  func parseRequired(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output, ParseIssue> {
-    let name = JSONKey(key)
-    guard let jsonValue = input[name] else { return Self.missing(key) }
-    return parse(jsonValue, named: name)
-  }
-
-  // Inlining this would look up its types even if nothing is missing.
-  @inline(never)
-  private static func missing(_ key: String) -> Parsed<Value.Output, ParseIssue> {
-    .error(.missingRequiredProperty(property: key))
+    guard let member = input.members[name] else { return missingOutput }
+    return try output(of: member, named: name, with: &parser)
   }
 
   @inline(__always)
-  private func parse(_ input: JSONValue, named name: JSONKey) -> Parsed<Value.Output, ParseIssue> {
-    let location = ParsingScope.propertyLocation
-    return ParsingScope.parse(
-      value,
-      value: input,
+  private func output(
+    of member: JSONValue,
+    named name: JSONKey,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Value.Output {
+    let location = parser.scope?.propertyLocation
+    return try parser.output(
+      of: member,
+      from: value,
       keyword: location?.keyword ?? Keywords.Properties.name,
       at: .key(name),
       appliedTo: .key(location?.instanceKey ?? name)
@@ -87,14 +94,18 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
   }
 }
 
-/// A property that can be parsed without wrapping the output of its value into an optional.
+/// A property whose value can be parsed without wrapping its output into an optional.
 protocol DirectPropertyComponent: JSONPropertyComponent {
-  /// Parses the property if it is there.
-  func parseRequired(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output, ParseIssue>
+  /// The output of the value. It is a failure if the property isn't there.
+  func requiredOutput(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Value.Output
 
-  /// Parses the property, which has a default output if it isn't there.
-  func parse(
-    _ input: [JSONKey: JSONValue],
-    default missingOutput: Value.Output
-  ) -> Parsed<Value.Output, ParseIssue>
+  /// The output of the value, or another one if the property isn't there.
+  func output(
+    from input: inout PropertyInput,
+    default missingOutput: Value.Output,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Value.Output
 }

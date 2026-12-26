@@ -74,7 +74,33 @@ public struct SchemaDocument<Output>: JSONSchemaComponent {
 
   public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
     SchemaDocumentScope.$current.withValue(context) {
-      ParsingScope.withRoot(self, value: value) { root.parse(value) }
+      var parser = ComponentParser()
+      do throws(ComponentFailure) {
+        guard parser.scope == nil else {
+          return .valid(try root.output(of: value, with: &parser))
+        }
+        return .valid(try parser.outputOfRoot(DocumentRoot(document: self), value: value))
+      } catch {
+        return .invalid(parser.issues)
+      }
+    }
+  }
+
+  /// The document as a component that already is in its own scope.
+  private struct DocumentRoot: JSONSchemaComponent {
+    var document: SchemaDocument
+    var schemaValue: SchemaValue {
+      get { document.schemaValue }
+      set { document.schemaValue = newValue }
+    }
+
+    func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> { document.parse(value) }
+
+    func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      try document.root.output(of: value, with: &parser)
     }
   }
 }
@@ -122,12 +148,19 @@ public struct JSONReusable<Component: JSONSchemaComponent>: JSONSchemaComponent 
   }
 
   public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-    if let component { return component.parse(value) }
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Output {
+    if let component { return try component.output(of: value, with: &parser) }
     guard let context = SchemaDocumentScope.current,
       ownerID == ObjectIdentifier(context),
       let component = context.component(for: typeID) as? Component
     else {
-      return .error(
+      throw parser.failure(
         .compositionFailure(
           type: .allOf,
           reason: "reusable schema must be parsed inside its owning SchemaDocument",
@@ -136,7 +169,7 @@ public struct JSONReusable<Component: JSONSchemaComponent>: JSONSchemaComponent 
       )
     }
     if isReference, context.isExtracted(typeID) {
-      return ParsingScope.parseReference(
+      return try parser.outputOfTarget(
         component,
         value: value,
         keyword: "$ref",
@@ -144,7 +177,7 @@ public struct JSONReusable<Component: JSONSchemaComponent>: JSONSchemaComponent 
         documentContext: context
       )
     }
-    return component.parse(value)
+    return try component.output(of: value, with: &parser)
   }
 }
 

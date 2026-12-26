@@ -1,43 +1,43 @@
 import JSONSchema
 
-extension ParsingScope {
-  static func parseProjection<Component: JSONSchemaComponent>(
+extension ComponentParser {
+  mutating func outputOfProjection<Component: JSONSchemaComponent>(
     _ component: Component,
     value: JSONValue,
     validationSchema: SchemaValue
-  ) -> Parsed<Component.Output, ParseIssue> {
-    if let context = current?.context, !context.hasStandardProjectionVocabulary {
-      return .error(
+  ) throws(ComponentFailure) -> Component.Output {
+    let enclosingContext = scope?.context
+    if let enclosingContext, !enclosingContext.hasStandardProjectionVocabulary {
+      throw failure(
         .projectionFailure(reason: "the caller overrides the standard draft 2020-12 vocabulary")
       )
     }
     let parsingSchema: JSONValue
-    do {
+    do throws(ParseIssue) {
       parsingSchema = try ProjectionScope.schema(
         parsing: component.schemaValue,
         validation: validationSchema,
-        enclosing: current?.rootSchema
+        enclosing: scope?.rootSchema
       )
     } catch {
-      return .error(error)
+      throw failure(error)
     }
 
-    let context = current?.context.independentContext() ?? Context(dialect: .draft2020_12)
+    let context = enclosingContext?.independentContext() ?? Context(dialect: .draft2020_12)
     let schema: Schema
     do {
       schema = try Schema(rawSchema: parsingSchema, context: context)
     } catch {
-      return .error(.projectionFailure(reason: "could not construct parsing schema: \(error)"))
+      throw failure(.projectionFailure(reason: "could not construct parsing schema: \(error)"))
     }
     let evaluation = schema.evaluate(value)
     guard let child = evaluation.child(of: "allOf", at: .index(0), instance: value) else {
-      return .error(.projectionFailure(reason: "parsing schema evaluation is unavailable"))
+      throw failure(.projectionFailure(reason: "parsing schema evaluation is unavailable"))
     }
-    return $current.withValue(
-      State(evaluation: child, context: context, rootSchema: parsingSchema)
-    ) {
-      $propertyLocation.withValue(nil) { component.parse(value) }
-    }
+    let enclosingScope = scope
+    scope = ParsingScope(evaluation: child, enclosingSchema: parsingSchema)
+    defer { scope = enclosingScope }
+    return try component.output(of: value, with: &self)
   }
 }
 

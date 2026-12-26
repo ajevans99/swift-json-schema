@@ -9,15 +9,26 @@ extension JSONSchemaComponent {
 extension JSONComponents {
   /// Component for type erasure.
   public struct AnySchemaComponent<Output>: JSONSchemaComponent {
-    private let validate: (JSONValue) -> Parsed<Output, ParseIssue>
+    private let parseValue: (JSONValue, inout ComponentParser) throws(ComponentFailure) -> Output
     public var schemaValue: SchemaValue
 
     public init<Component: JSONSchemaComponent>(_ component: Component)
     where Component.Output == Output {
       self.schemaValue = component.schemaValue
-      self.validate = component.parse
+      self.parseValue = { (value, parser) throws(ComponentFailure) in
+        try component.output(of: value, with: &parser)
+      }
     }
 
-    public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> { validate(value) }
+    public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      try parseValue(value, &parser)
+    }
   }
 }

@@ -12,9 +12,19 @@ public struct JSONBooleanSchema: JSONSchemaComponent {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<Bool, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Bool {
     switch schemaValue {
     case .boolean(let allowed):
-      return allowed ? .valid(true) : .error(.typeMismatch(expected: .boolean, actual: value))
+      guard allowed else {
+        throw parser.failure(.typeMismatch(expected: .boolean, actual: value))
+      }
+      return true
     case .object:
       // The public schema can be replaced or annotated after initialization.
       // Reuse its enclosing evaluation when available, rather than the original literal.
@@ -23,37 +33,40 @@ public struct JSONBooleanSchema: JSONSchemaComponent {
         matchingSchema =
           try SchemaDocumentScope.current?.resolvedSchema(schemaValue.value) ?? schemaValue.value
       } catch {
-        return .error(.projectionFailure(reason: "document schema resolution failed: \(error)"))
+        throw parser.failure(
+          .projectionFailure(reason: "document schema resolution failed: \(error)")
+        )
       }
       let result: ValidationResult
-      if let scope = ParsingScope.current, let evaluation = scope.evaluation,
+      if let evaluation = parser.scope?.evaluation, let rootSchema = parser.scope?.rootSchema,
         evaluation.instance == value,
         evaluation.schema == matchingSchema
           || SchemaDocumentScope.current?
             .matchesReference(
               source: evaluation.schema,
               referenceSchema: schemaValue,
-              rootSchema: scope.rootSchema
+              rootSchema: rootSchema
             ) == true
       {
         result = evaluation.result
-      } else if let scope = ParsingScope.current {
-        guard scope.allowsIndependentEvaluation,
-          !ParsingScope.State.hasCustomVocabulary(schemaValue.value),
+      } else if let context = parser.scope?.context {
+        guard parser.scope?.allowsIndependentEvaluation == true,
+          !ParsingScope.hasCustomVocabulary(schemaValue.value),
           !ParsingScope.containsReference(schemaValue.value)
         else {
-          return .error(
+          throw parser.failure(
             .projectionFailure(
               reason:
                 "referenced or custom-vocabulary schemas require matching evaluation structure"
             )
           )
         }
-        result = definition(context: scope.context.independentContext()).validate(value)
+        result = definition(context: context.independentContext()).validate(value)
       } else {
         result = definition().validate(value)
       }
-      return result.isValid ? .valid(true) : .error(.runtimeValidationIssue(result))
+      guard result.isValid else { throw parser.failure(.runtimeValidationIssue(result)) }
+      return true
     }
   }
 }

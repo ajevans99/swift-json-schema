@@ -12,7 +12,15 @@ extension JSONPropertyComponents {
     public init(wrapped: Wrapped?) { self.wrapped = wrapped }
 
     public func validate(_ input: [JSONKey: JSONValue]) -> Parsed<Wrapped.Output?, ParseIssue> {
-      wrapped?.validate(input).map(Optional.some) ?? .valid(nil)
+      ComponentParser.parse(input, with: self)
+    }
+
+    public func output(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Wrapped.Output? {
+      guard let wrapped else { return nil }
+      return try wrapped.output(from: &input, with: &parser)
     }
   }
 }

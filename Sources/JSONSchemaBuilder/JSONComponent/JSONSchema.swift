@@ -27,7 +27,14 @@ public struct JSONSchema<Components: JSONSchemaComponent, NewOutput>: JSONSchema
   }
 
   public func parse(_ value: JSONValue) -> Parsed<NewOutput, ParseIssue> {
-    components.parse(value).map(transform)
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> NewOutput {
+    transform(try components.output(of: value, with: &parser))
   }
 }
 

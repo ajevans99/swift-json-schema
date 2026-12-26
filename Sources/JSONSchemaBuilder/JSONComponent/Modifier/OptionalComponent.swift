@@ -14,8 +14,15 @@ extension JSONComponents {
     public init(wrapped: Wrapped?) { self.wrapped = wrapped }
 
     public func parse(_ value: JSONValue) -> Parsed<Wrapped.Output?, ParseIssue> {
-      guard let wrapped else { return .valid(nil) }
-      return wrapped.parse(value).map(Optional.some)
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Wrapped.Output? {
+      guard let wrapped else { return nil }
+      return try wrapped.output(of: value, with: &parser)
     }
   }
 }

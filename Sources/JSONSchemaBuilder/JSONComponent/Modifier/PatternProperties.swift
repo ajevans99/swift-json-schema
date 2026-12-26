@@ -42,18 +42,20 @@ extension JSONComponents {
     public func parse(
       _ input: JSONValue
     ) -> Parsed<(Base.Output, PatternPropertiesParseResult<PatternProps.Output>), ParseIssue> {
-      guard ParsingScope.current == nil else { return parseProperties(input) }
-      return ParsingScope.withRoot(self, value: input) { parseProperties(input) }
+      ComponentParser.parse(input, with: self)
     }
 
-    private func parseProperties(
-      _ input: JSONValue
-    ) -> Parsed<(Base.Output, PatternPropertiesParseResult<PatternProps.Output>), ParseIssue> {
-      guard case .object(let dict) = input else {
-        return .error(.typeMismatch(expected: .object, actual: input))
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> (Base.Output, PatternPropertiesParseResult<PatternProps.Output>) {
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      guard case .object(let dict) = value else {
+        throw parser.failure(.typeMismatch(expected: .object, actual: value))
       }
 
-      let baseResult = base.parse(input)
+      let issueCount = parser.issues.count
+      let baseOutput = try? base.output(of: value, with: &parser)
 
       var matches = [JSONKey: PatternPropertiesParseResult<PatternProps.Output>.Match]()
       for (patternString, _) in patternPropertiesSchema.schemaValue.object ?? [:] {
@@ -61,7 +63,8 @@ extension JSONComponents {
         do {
           pattern = try SchemaPattern(patternString.rawValue)
         } catch {
-          return .error(
+          parser.removeIssues(since: issueCount)
+          throw parser.failure(
             .invalidRegularExpression(
               pattern: patternString.rawValue,
               reason: String(describing: error)
@@ -69,37 +72,36 @@ extension JSONComponents {
           )
         }
         for (key, value) in dict where pattern.matches(key.rawValue) {
-          let singleKeyDict = [patternString: value]
-          let parsed = ParsingScope.$propertyLocation.withValue(
-            .init(keyword: Keywords.PatternProperties.name, instanceKey: key)
-          ) {
-            patternPropertiesSchema.validate(singleKeyDict)
-          }
-          switch parsed {
-          case .valid(let out):
-            matches[key] = .init(value: out, regex: patternString.rawValue)
-          case .invalid:
-            continue
+          var input = PropertyInput([patternString: value] as JSONValue.Object)
+          let matchIssueCount = parser.issues.count
+          let mark = parser.scope?
+            .enterProperties(
+              at: .init(keyword: Keywords.PatternProperties.name, instanceKey: key)
+            )
+          defer { if let mark { parser.scope?.leave(to: mark) } }
+          do throws(ComponentFailure) {
+            let output = try patternPropertiesSchema.output(from: &input, with: &parser)
+            matches[key] = .init(value: output, regex: patternString.rawValue)
+          } catch {
+            parser.removeIssues(since: matchIssueCount)
           }
         }
       }
 
-      switch baseResult {
-      case .valid(let baseOut):
-        var stringKeyed = [String: PatternPropertiesParseResult<PatternProps.Output>.Match]()
-        stringKeyed.reserveCapacity(matches.count)
-        for key in dict.keys where !matches.isEmpty {
-          guard let match = matches[key] else { continue }
-          if stringKeyed.updateValue(match, forKey: key.rawValue) != nil,
-            let first = dict.keys.first(where: { $0.rawValue == key.rawValue })
-          {
-            return .error(.keyConversionFailed(.canonicalCollision(first: first, second: key)))
-          }
+      guard let baseOutput else { throw ComponentFailure() }
+      var stringKeyed = [String: PatternPropertiesParseResult<PatternProps.Output>.Match]()
+      stringKeyed.reserveCapacity(matches.count)
+      for key in dict.keys where !matches.isEmpty {
+        guard let match = matches[key] else { continue }
+        if stringKeyed.updateValue(match, forKey: key.rawValue) != nil,
+          let first = dict.keys.first(where: { $0.rawValue == key.rawValue })
+        {
+          throw parser.failure(
+            .keyConversionFailed(.canonicalCollision(first: first, second: key))
+          )
         }
-        return .valid((baseOut, .init(matches: stringKeyed)))
-      case .invalid(let errs):
-        return .invalid(errs)
       }
+      return (baseOutput, .init(matches: stringKeyed))
     }
   }
 }

@@ -17,7 +17,9 @@ extension JSONPropertyComponents {
     enum Parser {
       case transforming(@Sendable (Upstream.Output) -> NewOutput?)
       /// Does the same as transforming the output of upstream, in less time.
-      case direct((Upstream, [JSONKey: JSONValue]) -> Parsed<NewOutput, ParseIssue>)
+      case direct(
+        (Upstream, inout PropertyInput, inout ComponentParser) throws(ComponentFailure) -> NewOutput
+      )
     }
 
     let upstream: Upstream
@@ -30,28 +32,34 @@ extension JSONPropertyComponents {
     public var value: Upstream.Value { upstream.value }
 
     public func parse(_ input: [JSONKey: JSONValue]) -> Parsed<NewOutput, ParseIssue> {
-      switch parser {
-      case .transforming(let transform): parse(input, transform: transform)
-      case .direct(let parse): parse(upstream, input)
+      ComponentParser.parse(input, with: self)
+    }
+
+    public func output(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> NewOutput {
+      switch self.parser {
+      case .transforming(let transform):
+        try output(from: &input, with: &parser, transform: transform)
+      case .direct(let output):
+        try output(upstream, &input, &parser)
       }
     }
 
     // Inlining this would look up its types even if it isn't needed.
     @inline(never)
-    private func parse(
-      _ input: [JSONKey: JSONValue],
+    private func output(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser,
       transform: @Sendable (Upstream.Output) -> NewOutput?
-    ) -> Parsed<NewOutput, ParseIssue> {
-      switch upstream.parse(input) {
-      case .valid(let output):
-        guard let newOutput = transform(output) else {
-          // TODO: This isn't as generic as `compactMap` concept and leaks usage.
-          // Would be better to use a closure for ParseIssue or change transform closure?
-          return .error(.missingRequiredProperty(property: key))
-        }
-        return .valid(newOutput)
-      case .invalid(let error): return .invalid(error)
+    ) throws(ComponentFailure) -> NewOutput {
+      guard let output = transform(try upstream.output(from: &input, with: &parser)) else {
+        // TODO: This isn't as generic as `compactMap` concept and leaks usage.
+        // Would be better to use a closure for ParseIssue or change transform closure?
+        throw parser.failure(.missingRequiredProperty(property: key))
       }
+      return output
     }
   }
 }
@@ -60,5 +68,9 @@ extension JSONPropertyComponents.CompactMap.Parser
 where Upstream: DirectPropertyComponent, NewOutput == Upstream.Value.Output {
   // Here, the closure knows the type of upstream as a whole. A closure in a method of upstream
   // would only know what that is made of, and look the type up for every value.
-  static var required: Self { .direct { $0.parseRequired($1) } }
+  static var required: Self {
+    .direct { (upstream, input, parser) throws(ComponentFailure) in
+      try upstream.requiredOutput(from: &input, with: &parser)
+    }
+  }
 }

@@ -1,247 +1,177 @@
 import JSONSchema
 
-enum ParsingScope {
-  /// Where parsing is, as a class because it changes all the time.
-  final class State: Sendable {
-    let evaluation: SchemaEvaluation?
-    private let document: Document
-    private let parent: State?
-    private let isTargetOfReference: Bool
+/// Where in a document a parser is.
+///
+/// Only compositions, references and a few other components need to know how the schema of the
+/// document was evaluated. So parsers just keep track of the way to each component, and evaluations
+/// are looked up when a component asks for one.
+struct ParsingScope: Sendable {
+  /// Where components outside of the library are called from. All others know that from the parser.
+  @TaskLocal static var current: ParsingScope?
 
-    var context: Context { document.context }
-    var rootSchema: JSONValue { document.rootSchema }
-
-    init(evaluation: SchemaEvaluation, context: Context, rootSchema: JSONValue? = nil) {
-      self.evaluation = evaluation
-      self.document = Document(
-        evaluation: rootSchema == nil ? evaluation : nil,
-        context: context,
-        rootSchema: rootSchema ?? evaluation.schema
-      )
-      self.parent = nil
-      self.isTargetOfReference = false
+  /// A schema on the way, and the part of the document that it applies to.
+  private struct Step: Sendable {
+    enum Origin: Sendable {
+      case root(definition: JSONValue)
+      /// The schema is in the value of a keyword. It may apply to a part of the instance.
+      case keyword(String, member: JSONPointer.Component?, part: JSONPointer.Component?)
+      case branch
+      case reference
     }
 
-    private init(evaluation: SchemaEvaluation?, parent: State, throughReference: Bool) {
-      self.evaluation = evaluation
-      self.document = parent.document
-      self.parent = parent
-      self.isTargetOfReference = throughReference
-    }
-
-    func descending(
-      to evaluation: SchemaEvaluation?,
-      throughReference: Bool = false
-    ) -> State {
-      State(evaluation: evaluation, parent: self, throughReference: throughReference)
-    }
-
-    /// Whether a schema that doesn't refer to anything around it means the same on its own.
-    var allowsIndependentEvaluation: Bool {
-      // Looking through the root schema and the targets of references covers everything in between.
-      guard let parent else { return !Self.hasCustomVocabulary(evaluation) }
-      guard parent.allowsIndependentEvaluation else { return false }
-      guard isTargetOfReference else { return true }
-      return evaluation.map { document.evaluation?.isInSameDocument(as: $0) == true } == true
-        || !Self.hasCustomVocabulary(evaluation)
-    }
-
-    private static func hasCustomVocabulary(_ evaluation: SchemaEvaluation?) -> Bool {
-      evaluation.map { hasCustomVocabulary($0.schema) } ?? true
-    }
-
-    static func hasCustomVocabulary(_ value: JSONValue) -> Bool {
-      containsScopeKeyword(value) { keyword, value in
-        keyword == "$vocabulary"
-          || (keyword == "$schema" && value != .string(Dialect.draft2020_12.rawValue))
-      }
-    }
-
-    /// The schema of a type that a reference has led to.
-    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
-    func schema<T: Schemable>(of type: T.Type) -> T.Schema { document.schema(of: type) }
+    let origin: Origin
+    let instance: JSONValue
+    /// The evaluation of the schema, once it has been looked up. There is none if the component
+    /// doesn't match the schema around it.
+    var evaluation: SchemaEvaluation??
   }
 
-  /// What is the same everywhere in a document.
-  private final class Document: Sendable {
-    /// The evaluation of the whole document, if the root schema is one.
-    let evaluation: SchemaEvaluation?
-    let context: Context
-    let rootSchema: JSONValue
-    /// The schemas of types that references have led to, by type. Recursive types would otherwise
-    /// build theirs for each value.
-    private let schemas = SharedInstances()
-
-    init(evaluation: SchemaEvaluation?, context: Context, rootSchema: JSONValue) {
-      self.evaluation = evaluation
-      self.context = context
-      self.rootSchema = rootSchema
-    }
-
-    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
-    func schema<T: Schemable>(of type: T.Type) -> T.Schema {
-      let id = ObjectIdentifier(type)
-      if let known = schemas[id] {
-        // Casting an existential would take longer than parsing many values.
-        return unsafeDowncast(known, to: SharedSchema<T.Schema>.self).schema
-      }
-      let schema = T.schema
-      schemas[id] = SharedSchema(schema)
-      return schema
-    }
-  }
-
-  /// Components aren't `Sendable`, but these are only read, and only while parsing one document.
-  private final class SharedSchema<Schema>: @unchecked Sendable {
-    let schema: Schema
-
-    init(_ schema: Schema) { self.schema = schema }
-  }
-
-  @TaskLocal static var current: State?
-
+  /// Where the schemas of properties are, if they aren't in the value of `properties`.
   struct PropertyLocation: Sendable {
     let keyword: String
     let instanceKey: JSONKey
   }
 
-  @TaskLocal static var propertyLocation: PropertyLocation?
+  private var steps: ContiguousArray<Step>
+  /// The schema that references lead into, if it isn't the one that the root step evaluated.
+  private let enclosingSchema: JSONValue?
+  private(set) var propertyLocation: PropertyLocation?
 
-  /// Parses a value with the root component of a document.
-  ///
-  /// Components that check for a scope themselves first don't have to look up the types of the
-  /// closure for every value inside the document.
-  static func withRoot<Component: JSONSchemaComponent, Result>(
-    _ component: Component,
-    value: JSONValue,
-    operation: () -> Result
-  ) -> Result {
-    guard current == nil else { return operation() }
-    let schema = DefinitionCache.schema(definedBy: component.schemaValue.value)
-    return $current.withValue(
-      State(evaluation: schema.evaluate(value), context: schema.context),
-      operation: operation
-    )
+  /// Creates the scope of a document that hasn't been evaluated.
+  init(definition: JSONValue, instance: JSONValue) {
+    steps = [Step(origin: .root(definition: definition), instance: instance, evaluation: nil)]
+    enclosingSchema = nil
   }
 
-  /// Parses the instance or a part of it with a component whose schema is in the value of a keyword.
-  static func parse<Component: JSONSchemaComponent>(
-    _ component: Component,
-    value: JSONValue,
-    keyword: String,
-    at member: JSONPointer.Component? = nil,
-    appliedTo part: JSONPointer.Component? = nil
-  ) -> Parsed<Component.Output, ParseIssue> {
-    guard !isIndependentOfScope(Component.self), let current else { return component.parse(value) }
-    return parse(
-      component,
-      value: value,
-      keyword: keyword,
-      at: member,
-      appliedTo: part,
-      in: current
-    )
+  /// Creates the scope of a document, or of a schema inside of it.
+  init(evaluation: SchemaEvaluation, enclosingSchema: JSONValue? = nil) {
+    steps = [
+      Step(origin: .branch, instance: evaluation.instance, evaluation: .some(evaluation))
+    ]
+    self.enclosingSchema = enclosingSchema
   }
 
-  // Inlining this would look up its types even if it isn't needed.
-  @inline(never)
-  private static func parse<Component: JSONSchemaComponent>(
-    _ component: Component,
-    value: JSONValue,
+  // MARK: - Moving
+
+  /// Where to return to after parsing something inside.
+  struct Mark {
+    fileprivate let count: Int
+    fileprivate let propertyLocation: PropertyLocation?
+  }
+
+  /// Enters a schema in the value of a keyword.
+  @inline(__always)
+  mutating func enter(
     keyword: String,
     at member: JSONPointer.Component?,
     appliedTo part: JSONPointer.Component?,
-    in current: State
-  ) -> Parsed<Component.Output, ParseIssue> {
-    let child = current.evaluation?
-      .child(of: keyword, at: member, appliedTo: part, instance: value)
-    return $current.withValue(current.descending(to: child)) {
-      guard propertyLocation != nil else { return component.parse(value) }
-      return $propertyLocation.withValue(nil) { component.parse(value) }
-    }
-  }
-
-  /// Whether components of a type never ask for the scope, as most values in a document.
-  private static func isIndependentOfScope(_ component: Any.Type) -> Bool {
-    component == JSONString.self || component == JSONInteger.self || component == JSONNumber.self
-      || component == JSONBoolean.self || component == JSONNull.self
-  }
-
-  static func parseBranch<Component: JSONSchemaComponent>(
-    _ component: Component,
-    value: JSONValue,
-    keyword: String,
-    index: Int? = nil,
-    composition: JSONComposition
-  ) -> Result<Parsed<Component.Output, ParseIssue>, ParseIssue> {
-    switch branchEvaluation(
-      component,
-      value: value,
-      keyword: keyword,
-      index: index,
-      composition: composition
-    ) {
-    case .failure(let error): return .failure(error)
-    case .success(let evaluation):
-      if let failure = evaluation.failure {
-        return .success(.error(.runtimeValidationIssue(failure)))
-      }
-      return .success(
-        $current.withValue(current?.descending(to: evaluation)) { component.parse(value) }
-      )
-    }
-  }
-
-  static func branchEvaluation<Component: JSONSchemaComponent>(
-    _ component: Component,
-    value: JSONValue,
-    keyword: String,
-    index: Int? = nil,
-    composition: JSONComposition
-  ) -> Result<SchemaEvaluation, ParseIssue> {
-    // Retained components still contain the references rewritten during document finalization.
-    let matchingSchema: JSONValue
-    do {
-      matchingSchema =
-        try SchemaDocumentScope.current?.resolvedSchema(component.schemaValue.value)
-        ?? component.schemaValue.value
-    } catch {
-      return .failure(
-        .compositionFailure(
-          type: composition,
-          reason: "document schema resolution failed: \(error)",
-          nestedErrors: []
-        )
-      )
-    }
-    if let evaluation = current?.evaluation?
-      .child(
-        of: keyword,
-        at: index.map(JSONPointer.Component.index),
-        instance: value,
-        schema: matchingSchema
-      )
-    {
-      return .success(evaluation)
-    }
-    // Type-erased projections and flatMap can parse a different schema shape.
-    // Only context-independent schemas may be evaluated outside their recorded scope.
-    if let current, current.allowsIndependentEvaluation,
-      !State.hasCustomVocabulary(component.schemaValue.value),
-      !containsReference(component.schemaValue.value)
-    {
-      return .success(
-        component.definition(context: current.context.independentContext()).evaluate(value)
-      )
-    }
-    return .failure(
-      .compositionFailure(
-        type: composition,
-        reason:
-          "branch validation is unavailable in the enclosing schema; referenced or custom-vocabulary projections require matching schema structure",
-        nestedErrors: []
+    instance: JSONValue
+  ) -> Mark {
+    enter(
+      Step(
+        origin: .keyword(keyword, member: member, part: part),
+        instance: instance,
+        evaluation: nil
       )
     )
+  }
+
+  /// Enters the schema that a reference leads to, unless the reference didn't match its schema.
+  mutating func enterTarget(_ evaluation: SchemaEvaluation?, instance: JSONValue) -> Mark {
+    enter(Step(origin: .reference, instance: instance, evaluation: .some(evaluation)))
+  }
+
+  mutating func enterBranch(_ evaluation: SchemaEvaluation, instance: JSONValue) -> Mark {
+    enter(Step(origin: .branch, instance: instance, evaluation: .some(evaluation)))
+  }
+
+  /// Stays in the same schema, for properties whose schemas are in the value of another keyword.
+  mutating func enterProperties(at location: PropertyLocation) -> Mark {
+    let mark = Mark(count: steps.count, propertyLocation: propertyLocation)
+    propertyLocation = location
+    return mark
+  }
+
+  @inline(__always)
+  private mutating func enter(_ step: Step) -> Mark {
+    let mark = Mark(count: steps.count, propertyLocation: propertyLocation)
+    steps.append(step)
+    propertyLocation = nil
+    return mark
+  }
+
+  @inline(__always)
+  mutating func leave(to mark: Mark) {
+    steps.removeLast(steps.count - mark.count)
+    propertyLocation = mark.propertyLocation
+  }
+
+  // MARK: - Evaluations
+
+  /// The evaluation of the schema that the parser is in.
+  var evaluation: SchemaEvaluation? {
+    mutating get { evaluation(at: steps.count - 1) }
+  }
+
+  private mutating func evaluation(at index: Int) -> SchemaEvaluation? {
+    var known = index
+    while known > 0, steps[known].evaluation == nil { known -= 1 }
+    var evaluation: SchemaEvaluation?
+    for index in known ... index {
+      if let found = steps[index].evaluation {
+        evaluation = found
+        continue
+      }
+      let instance = steps[index].instance
+      switch steps[index].origin {
+      case .root(let definition):
+        evaluation = DefinitionCache.schema(definedBy: definition).evaluate(instance)
+      case .keyword(let keyword, let member, let part):
+        evaluation = evaluation?.child(of: keyword, at: member, appliedTo: part, instance: instance)
+      case .branch, .reference:
+        preconditionFailure("These always have an evaluation")
+      }
+      steps[index].evaluation = .some(evaluation)
+    }
+    return evaluation
+  }
+
+  /// The evaluation of the whole document.
+  private var rootEvaluation: SchemaEvaluation {
+    mutating get { evaluation(at: 0).unsafelyUnwrapped }
+  }
+
+  var context: Context {
+    mutating get { rootEvaluation.context }
+  }
+
+  var rootSchema: JSONValue {
+    mutating get { enclosingSchema ?? rootEvaluation.schema }
+  }
+
+  /// Whether a schema that doesn't refer to anything around it means the same on its own.
+  var allowsIndependentEvaluation: Bool {
+    mutating get {
+      // Looking through the root schema and the targets of references covers everything in between.
+      let root = rootEvaluation
+      if Self.hasCustomVocabulary(root.schema) { return false }
+      return steps.dropFirst()
+        .allSatisfy { step in
+          guard case .reference = step.origin else { return true }
+          guard case .some(.some(let target)) = step.evaluation else { return false }
+          return enclosingSchema == nil && root.isInSameDocument(as: target)
+            || !Self.hasCustomVocabulary(target.schema)
+        }
+    }
+  }
+
+  // MARK: - Schemas
+
+  static func hasCustomVocabulary(_ value: JSONValue) -> Bool {
+    containsScopeKeyword(value) { keyword, value in
+      keyword == "$vocabulary"
+        || (keyword == "$schema" && value != .string(Dialect.draft2020_12.rawValue))
+    }
   }
 
   static func containsReference(_ value: JSONValue) -> Bool {
@@ -280,54 +210,6 @@ enum ParsingScope {
     case .array(let values):
       return values.contains { containsScopeKeyword($0, matching: predicate) }
     default: return false
-    }
-  }
-
-  static func parseReference<Component: JSONSchemaComponent>(
-    _ component: Component,
-    value: JSONValue,
-    keyword: String,
-    referenceSchema: SchemaValue,
-    documentContext: SchemaDocumentContext? = nil
-  ) -> Parsed<Component.Output, ParseIssue> {
-    guard let current else { return component.parse(value) }
-    let matchingSchema: JSONValue
-    do {
-      matchingSchema =
-        try SchemaDocumentScope.current?.resolvedSchema(referenceSchema.value)
-        ?? referenceSchema.value
-    } catch {
-      return .error(
-        .compositionFailure(
-          type: .allOf,
-          reason: "document schema resolution failed: \(error)",
-          nestedErrors: []
-        )
-      )
-    }
-    let target: SchemaEvaluation?
-    if let source = current.evaluation,
-      source.schema == matchingSchema
-        || documentContext?
-          .matchesReference(
-            source: source.schema,
-            referenceSchema: referenceSchema,
-            rootSchema: current.rootSchema
-          ) == true
-    {
-      if let uri = referenceSchema[keyword]?.string,
-        SchemaDocumentScope.current?.isInlined(uri) == true
-      {
-        // An inlined reference is evaluated directly at its use site.
-        return component.parse(value)
-      }
-      target = source.target(of: keyword, instance: value)
-    } else {
-      target = nil
-    }
-    // An unmatched reference cannot lend a detached context to nested compositions.
-    return $current.withValue(current.descending(to: target, throughReference: true)) {
-      component.parse(value)
     }
   }
 }

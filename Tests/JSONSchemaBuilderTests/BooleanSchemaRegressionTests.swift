@@ -92,8 +92,8 @@ struct BooleanSchemaRegressionTests {
     boolean.schemaValue = ["type": "string"]
     let context = Context(dialect: .draft2020_12)
     let root = JSONAnyValue().definition(context: context).evaluate("hello")
-    let scope = ParsingScope.State(evaluation: root, context: context)
-      .descending(to: nil, throughReference: true)
+    var scope = ParsingScope(evaluation: root)
+    _ = scope.enterTarget(nil, instance: "hello")
     let result = ParsingScope.$current.withValue(scope) { boolean.parse("hello") }
     #expect(result.value == nil)
   }
@@ -107,7 +107,7 @@ struct BooleanSchemaRegressionTests {
     boolean.schemaValue = schema
     let context = Context(dialect: .draft2020_12)
     let root = JSONAnyValue().definition(context: context).evaluate("hello")
-    let scope = ParsingScope.State(evaluation: root, context: context)
+    let scope = ParsingScope(evaluation: root)
     let result = ParsingScope.$current.withValue(scope) { boolean.parse("hello") }
     #expect(result.value == nil)
   }

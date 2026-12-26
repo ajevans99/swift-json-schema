@@ -22,30 +22,36 @@ public struct JSONArray<T: JSONSchemaComponent>: JSONSchemaComponent {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<[T.Output], ParseIssue> {
-    guard ParsingScope.current == nil else { return parseItems(value) }
-    return ParsingScope.withRoot(self, value: value) { parseItems(value) }
+    ComponentParser.parse(value, with: self)
   }
 
-  private func parseItems(_ value: JSONValue) -> Parsed<[T.Output], ParseIssue> {
-    if case .array(let array) = value {
-      var outputs: [T.Output] = []
-      outputs.reserveCapacity(array.count)
-      var errors: [ParseIssue] = []
-      for (index, item) in array.enumerated() {
-        switch ParsingScope.parse(
-          items,
-          value: item,
-          keyword: Keywords.Items.name,
-          appliedTo: .index(index)
-        ) {
-        case .valid(let value): outputs.append(value)
-        case .invalid(let e): errors.append(contentsOf: e)
-        }
-      }
-      guard !errors.isEmpty else { return .valid(outputs) }
-      return .invalid(errors)
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> [T.Output] {
+    guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+    guard case .array(let array) = value else {
+      throw parser.failure(.typeMismatch(expected: .array, actual: value))
     }
-    return .error(.typeMismatch(expected: .array, actual: value))
+    var outputs: [T.Output] = []
+    outputs.reserveCapacity(array.count)
+    let issueCount = parser.issues.count
+    for index in array.indices {
+      do throws(ComponentFailure) {
+        outputs.append(
+          try parser.output(
+            of: array[index],
+            from: items,
+            keyword: Keywords.Items.name,
+            appliedTo: .index(index)
+          )
+        )
+      } catch {
+        // The items after it may have issues too.
+      }
+    }
+    guard parser.issues.count == issueCount else { throw ComponentFailure() }
+    return outputs
   }
 }
 

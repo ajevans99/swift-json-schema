@@ -25,13 +25,17 @@ extension JSONComponents {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      let output = upstream.parse(value)
-      switch output {
-      case .valid(let a):
-        guard let newOutput = transform(a) else { return .error(.compactMapValueNil(value: value)) }
-        return .valid(newOutput)
-      case .invalid(let errors): return .invalid(errors)
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      guard let output = transform(try upstream.output(of: value, with: &parser)) else {
+        throw parser.failure(.compactMapValueNil(value: value))
       }
+      return output
     }
   }
 }

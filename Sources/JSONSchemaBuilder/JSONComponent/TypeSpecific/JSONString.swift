@@ -9,8 +9,15 @@ public struct JSONString: JSONSchemaComponent {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<String, ParseIssue> {
-    if case .string(let string) = value { return .valid(string) }
-    return .error(.typeMismatch(expected: .string, actual: value))
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> String {
+    if case .string(let string) = value { return string }
+    throw parser.failure(.typeMismatch(expected: .string, actual: value))
   }
 }
 

@@ -11,6 +11,15 @@ public protocol JSONSchemaComponent<Output> {
   /// - Parameter value: The value (aka instance or document) to validate.
   /// - Returns: A validated output or error messages.
   func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue>
+
+  /// Does the same as ``parse(_:)`` for a part of a document, but leaves issues in the parser.
+  ///
+  /// This is how the library calls components. Others only have to implement ``parse(_:)``.
+  @_documentation(visibility: internal)
+  func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Output
 }
 
 extension JSONSchemaComponent {
@@ -76,23 +85,17 @@ extension JSONSchemaComponent {
       ? DefinitionCache.schema(definedBy: schemaValue.value)
       : definition(context: validationContext.independentContext())
     let evaluation = schema.evaluate(value)
-    let parsingResult = ParsingScope.$current.withValue(
-      .init(evaluation: evaluation, context: schema.context)
-    ) {
-      parse(value)
-    }
-    let validationResult = evaluation.result
-    switch (parsingResult, validationResult.isValid) {
-    case (.valid(let output), true):
-      return output
-    case (.valid, false):
-      throw .validationFailed(validationResult)
-    case (.invalid(let errors), false):
-      throw .parsingAndValidationFailed(errors, validationResult)
-    case (.invalid(let errors), true):
+    var parser = ComponentParser(scope: ParsingScope(evaluation: evaluation))
+    let output: Output
+    do throws(ComponentFailure) {
+      output = try self.output(of: value, with: &parser)
+    } catch {
       // Custom parsers can reject values accepted by the JSON schema.
-      throw .parsingFailed(errors)
+      guard let failure = evaluation.failure else { throw .parsingFailed(parser.issues) }
+      throw .parsingAndValidationFailed(parser.issues, failure)
     }
+    if let failure = evaluation.failure { throw .validationFailed(failure) }
+    return output
   }
 }
 

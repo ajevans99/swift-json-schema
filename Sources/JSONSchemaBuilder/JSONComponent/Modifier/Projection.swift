@@ -42,7 +42,14 @@ extension JSONComponents {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      ParsingScope.parseProjection(upstream, value: value, validationSchema: schemaValue)
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      try parser.outputOfProjection(upstream, value: value, validationSchema: schemaValue)
     }
   }
 }

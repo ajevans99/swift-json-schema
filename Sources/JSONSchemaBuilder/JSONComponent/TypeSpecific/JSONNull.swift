@@ -9,7 +9,14 @@ public struct JSONNull: JSONSchemaComponent {
   public init() {}
 
   public func parse(_ value: JSONValue) -> Parsed<Void, ParseIssue> {
-    if case .null = value { return .valid(()) }
-    return .error(.typeMismatch(expected: .null, actual: value))
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) {
+    if case .null = value { return }
+    throw parser.failure(.typeMismatch(expected: .null, actual: value))
   }
 }

@@ -24,9 +24,16 @@ extension JSONComponents {
     case second(Second)
 
     public func parse(_ value: JSONValue) -> Parsed<First.Output, ParseIssue> {
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> First.Output {
       switch self {
-      case .first(let first): return first.parse(value)
-      case .second(let second): return second.parse(value)
+      case .first(let first): try first.output(of: value, with: &parser)
+      case .second(let second): try second.output(of: value, with: &parser)
       }
     }
   }

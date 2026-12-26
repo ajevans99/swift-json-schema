@@ -28,12 +28,15 @@ extension JSONComponents {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<NewSchemaComponent.Output, ParseIssue> {
-      switch upstream.parse(value) {
-      case .valid(let upstreamOutput):
-        let newSchemaComponent = transform(upstreamOutput)
-        return newSchemaComponent.parse(value)
-      case .invalid(let error): return .invalid(error)
-      }
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> NewSchemaComponent.Output {
+      try transform(try upstream.output(of: value, with: &parser))
+        .output(of: value, with: &parser)
     }
   }
 }

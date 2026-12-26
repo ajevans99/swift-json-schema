@@ -21,6 +21,14 @@ package struct SchemaEvaluation: Sendable {
     }
   }
 
+  /// The context of the document that the schema was compiled in.
+  package var context: Context {
+    switch source {
+    case .application(let application): application.context
+    case .recording(let recording): recording.context
+    }
+  }
+
   package var instance: JSONValue {
     switch source {
     case .application(let application): application.instance
@@ -87,9 +95,9 @@ package struct SchemaEvaluation: Sendable {
         of: application.instance
       ) {
       case .schema(let subschema, let expected):
-        guard expected == instance, schema == nil || subschema.rawSchema == schema else {
-          return nil
-        }
+        guard expected == instance,
+          schema.map({ $0 == subschema._withUnsafeGuaranteedRef { $0.rawSchema } }) ?? true
+        else { return nil }
         return SchemaEvaluation(
           source: .application(application.applying(subschema, to: instance, at: part))
         )
@@ -122,14 +130,17 @@ package struct SchemaEvaluation: Sendable {
       return nil
     }
     return SchemaEvaluation(
-      source: .application(application.applying(target, to: instance, reference: keyword))
+      source: .application(
+        application.applying(.passUnretained(target), to: instance, reference: keyword)
+      )
     )
   }
 }
 
 /// A subschema that was found without evaluating anything.
 enum SubschemaApplication {
-  case schema(CompiledSchema, instance: JSONValue)
+  /// The schema that contains it keeps it alive.
+  case schema(Unmanaged<CompiledSchema>, instance: JSONValue)
   /// The keyword doesn't apply a subschema there.
   case none
   /// That depends on more than the keyword.
@@ -137,10 +148,14 @@ enum SubschemaApplication {
 }
 
 /// A schema on the way from the root of a document, and the part of an instance that it applies to.
+///
+/// The application of the root schema keeps all schemas alive, and every other one keeps the ones
+/// around it alive. None of them retains its schema, because threads that parse values with the
+/// same schema would compete for the reference counts.
 private final class SchemaApplication: Sendable {
-  /// Keeps all schemas alive.
-  let root: Schema
-  let schema: CompiledSchema
+  private let ownSchema: Schema?
+  private let rootApplication: Unmanaged<SchemaApplication>?
+  private let compiledSchema: Unmanaged<CompiledSchema>
   let instance: JSONValue
   /// How the schema around it applied it.
   let reference: String?
@@ -157,8 +172,9 @@ private final class SchemaApplication: Sendable {
   /// all subschemas too.
   init(root: Schema, instance: JSONValue, outcome: Evaluation.Outcome) {
     precondition(outcome != .incomplete)
-    self.root = root
-    self.schema = root.schema
+    self.ownSchema = root
+    self.rootApplication = nil
+    self.compiledSchema = Unmanaged.passUnretained(root.schema)
     self.instance = instance
     self.reference = nil
     self.parent = nil
@@ -169,14 +185,15 @@ private final class SchemaApplication: Sendable {
   }
 
   private init(
-    _ schema: CompiledSchema,
+    _ schema: Unmanaged<CompiledSchema>,
     to instance: JSONValue,
     at part: JSONPointer.Component?,
     reference: String?,
     in parent: SchemaApplication
   ) {
-    self.root = parent.root
-    self.schema = schema
+    self.ownSchema = nil
+    self.rootApplication = parent.rootApplication ?? Unmanaged.passUnretained(parent)
+    self.compiledSchema = schema
     self.instance = instance
     self.reference = reference
     self.parent = parent
@@ -189,8 +206,17 @@ private final class SchemaApplication: Sendable {
       ? parent.enclosingSchemas + [parent.schema] : parent.enclosingSchemas
   }
 
+  /// The schema of the whole document.
+  private var root: Schema {
+    (ownSchema ?? rootApplication?._withUnsafeGuaranteedRef { $0.ownSchema }).unsafelyUnwrapped
+  }
+
+  var schema: CompiledSchema { compiledSchema.takeUnretainedValue() }
+
+  var context: Context { root.context }
+
   func applying(
-    _ subschema: CompiledSchema,
+    _ subschema: Unmanaged<CompiledSchema>,
     to instance: JSONValue,
     at part: JSONPointer.Component? = nil,
     reference: String? = nil
@@ -251,6 +277,7 @@ private final class SchemaRecording: Sendable {
   let schema: JSONValue
   let instance: JSONValue
   let reference: String?
+  let context: Context
   let result: ValidationResult
   let children: [SchemaEvaluation]
 
@@ -258,12 +285,14 @@ private final class SchemaRecording: Sendable {
     schema: JSONValue,
     instance: JSONValue,
     reference: String? = nil,
+    context: Context,
     result: ValidationResult,
     children: [SchemaEvaluation]
   ) {
     self.schema = schema
     self.instance = instance
     self.reference = reference
+    self.context = context
     self.result = result
     self.children = children
   }
@@ -283,6 +312,7 @@ private final class SchemaRecording: Sendable {
       schema: recorded.schema.rawSchema,
       instance: recorded.instance,
       reference: recorded.reference,
+      context: root.context,
       result: ValidationResult(
         EvaluationReport(
           root: root,
@@ -347,6 +377,7 @@ extension Schema {
     return SchemaRecording(
       schema: schema.rawSchema,
       instance: instance,
+      context: context,
       result: ValidationResult(
         EvaluationReport(
           root: self,

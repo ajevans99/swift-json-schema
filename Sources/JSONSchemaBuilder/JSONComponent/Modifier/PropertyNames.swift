@@ -35,44 +35,40 @@ extension JSONComponents {
     public func parse(
       _ input: JSONValue
     ) -> Parsed<(Base.Output, CapturedPropertyNames<Names.Output>), ParseIssue> {
-      guard ParsingScope.current == nil else { return parseProperties(input) }
-      return ParsingScope.withRoot(self, value: input) { parseProperties(input) }
+      ComponentParser.parse(input, with: self)
     }
 
-    private func parseProperties(
-      _ input: JSONValue
-    ) -> Parsed<(Base.Output, CapturedPropertyNames<Names.Output>), ParseIssue> {
-      guard case .object(let dict) = input else {
-        return .error(.typeMismatch(expected: .object, actual: input))
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> (Base.Output, CapturedPropertyNames<Names.Output>) {
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      guard case .object(let dict) = value else {
+        throw parser.failure(.typeMismatch(expected: .object, actual: value))
       }
 
-      let baseResult = base.parse(input)
+      let baseOutput = try? base.output(of: value, with: &parser)
 
       var seen: [Names.Output] = []
       var raw: [String] = []
-      for (key, _) in dict {
-        switch ParsingScope.parse(
-          propertyNamesSchema,
-          value: .string(key.rawValue),
-          keyword: Keywords.PropertyNames.name,
-          appliedTo: .key(key)
-        ) {
-        case .valid(let name):
+      for key in dict.keys {
+        let issueCount = parser.issues.count
+        do throws(ComponentFailure) {
+          let name = try parser.output(
+            of: .string(key.rawValue),
+            from: propertyNamesSchema,
+            keyword: Keywords.PropertyNames.name,
+            appliedTo: .key(key)
+          )
           seen.append(name)
           raw.append(key.rawValue)
-        case .invalid:
-          continue
+        } catch {
+          parser.removeIssues(since: issueCount)
         }
       }
 
-      let capture = CapturedPropertyNames(seen: seen, raw: raw)
-
-      switch baseResult {
-      case .valid(let baseOut):
-        return .valid((baseOut, capture))
-      case .invalid(let errs):
-        return .invalid(errs)
-      }
+      guard let baseOutput else { throw ComponentFailure() }
+      return (baseOutput, CapturedPropertyNames(seen: seen, raw: raw))
     }
   }
 }

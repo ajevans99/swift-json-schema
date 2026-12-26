@@ -25,9 +25,15 @@ public struct RuntimeComponent: JSONSchemaComponent {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<JSONValue, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> JSONValue {
     let result = schema.validate(value)
-    return result.isValid
-      ? .valid(value)
-      : .error(.runtimeValidationIssue(result))
+    guard result.isValid else { throw parser.failure(.runtimeValidationIssue(result)) }
+    return value
   }
 }

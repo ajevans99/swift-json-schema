@@ -34,20 +34,23 @@ extension JSONComponents {
       _ input: JSONValue
     ) -> Parsed<(Base.Output, AdditionalPropertiesParseResult<AdditionalProps.Output>), ParseIssue>
     {
-      guard ParsingScope.current == nil else { return parseProperties(input) }
-      return ParsingScope.withRoot(self, value: input) { parseProperties(input) }
+      ComponentParser.parse(input, with: self)
     }
 
-    private func parseProperties(
-      _ input: JSONValue
-    ) -> Parsed<(Base.Output, AdditionalPropertiesParseResult<AdditionalProps.Output>), ParseIssue>
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure)
+      -> (Base.Output, AdditionalPropertiesParseResult<AdditionalProps.Output>)
     {
-      guard case .object(let dictionary) = input else {
-        return .error(.typeMismatch(expected: .object, actual: input))
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      guard case .object(let dictionary) = value else {
+        throw parser.failure(.typeMismatch(expected: .object, actual: value))
       }
 
-      let baseValidation = base.parse(input)
-      let enclosingSchema = ParsingScope.current?.evaluation?.schema.object
+      let issueCount = parser.issues.count
+      let baseOutput = try? base.output(of: value, with: &parser)
+      let enclosingSchema = parser.scope?.evaluation?.schema.object
       let declaredProperties =
         enclosingSchema?[Keywords.Properties.name]?.object
         ?? schemaValue[Keywords.Properties.name]?.object ?? [:]
@@ -59,46 +62,41 @@ extension JSONComponents {
         do {
           patterns.append(try SchemaPattern(pattern.rawValue))
         } catch {
-          return .error(
+          parser.removeIssues(since: issueCount)
+          throw parser.failure(
             .invalidRegularExpression(pattern: pattern.rawValue, reason: String(describing: error))
           )
         }
       }
 
       var additionalProperties: [String: AdditionalProps.Output] = [:]
-      var additionalErrors: [ParseIssue] = []
       var hasAdditionalFailure = false
       var collision: JSONKeyConversionError?
       for (key, value) in dictionary
       where declaredProperties[key] == nil
         && !patterns.contains(where: { $0.matches(key.rawValue) })
       {
-        switch ParsingScope.parse(
-          additionalPropertiesSchema,
-          value: value,
-          keyword: Keywords.AdditionalProperties.name,
-          appliedTo: .key(key)
-        ) {
-        case .valid(let output):
+        do throws(ComponentFailure) {
+          let output = try parser.output(
+            of: value,
+            from: additionalPropertiesSchema,
+            keyword: Keywords.AdditionalProperties.name,
+            appliedTo: .key(key)
+          )
           if additionalProperties.updateValue(output, forKey: key.rawValue) != nil,
             collision == nil,
             let first = dictionary.keys.first(where: { $0.rawValue == key.rawValue })
           {
             collision = .canonicalCollision(first: first, second: key)
           }
-        case .invalid(let errors):
+        } catch {
           hasAdditionalFailure = true
-          additionalErrors.append(contentsOf: errors)
         }
       }
 
-      switch baseValidation {
-      case .valid(let baseOutput):
-        if hasAdditionalFailure { return .invalid(additionalErrors) }
-        if let collision { return .error(.keyConversionFailed(collision)) }
-        return .valid((baseOutput, .init(matches: additionalProperties)))
-      case .invalid(let errors): return .invalid(errors + additionalErrors)
-      }
+      guard let baseOutput, !hasAdditionalFailure else { throw ComponentFailure() }
+      if let collision { throw parser.failure(.keyConversionFailed(collision)) }
+      return (baseOutput, .init(matches: additionalProperties))
     }
   }
 }

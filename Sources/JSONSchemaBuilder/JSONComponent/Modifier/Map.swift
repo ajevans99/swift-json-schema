@@ -25,7 +25,14 @@ extension JSONComponents {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<NewOutput, ParseIssue> {
-      upstream.parse(value).map(transform)
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> NewOutput {
+      transform(try upstream.output(of: value, with: &parser))
     }
   }
 }

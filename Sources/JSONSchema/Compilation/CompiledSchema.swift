@@ -281,17 +281,17 @@ final class CompiledSchema: Sendable {
       guard let member, member == part, let schema = properties.subschema(at: member),
         let value = instance.object?[member.key]
       else { return .none }
-      return .schema(schema, instance: value)
+      return .schema(.passUnretained(schema), instance: value)
     case let items as Keywords.Items where !has(Keywords.PrefixItems.self):
       guard let index = part?.arrayIndex, let elements = instance.array,
         elements.indices.contains(index)
       else { return .none }
-      return .schema(items.subschema, instance: elements[index])
+      return .schema(.passUnretained(items.subschema), instance: elements[index])
     case let keyword as Keywords.AdditionalProperties where !has(Keywords.PatternProperties.self):
       guard let name = part?.key, keyword.context.propertyNames?.position(of: name) == nil,
         let value = instance.object?[name]
       else { return .none }
-      return .schema(keyword.subschema, instance: value)
+      return .schema(.passUnretained(keyword.subschema), instance: value)
     default:
       // Casting to a protocol takes much longer than casting to a class.
       let schema =
@@ -303,7 +303,7 @@ final class CompiledSchema: Sendable {
         default: CompiledSchema?.none
         }
       guard part == nil, let schema else { return .unknown }
-      return .schema(schema, instance: instance)
+      return .schema(.passUnretained(schema), instance: instance)
     }
   }
 

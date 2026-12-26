@@ -11,4 +11,13 @@ public protocol JSONPropertyComponent {
   var value: Value { get }
 
   func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Output, ParseIssue>
+
+  /// Does the same as ``parse(_:)`` for a part of a document, but leaves issues in the parser.
+  ///
+  /// This is how the library calls components. Others only have to implement ``parse(_:)``.
+  @_documentation(visibility: internal)
+  func output(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Output
 }

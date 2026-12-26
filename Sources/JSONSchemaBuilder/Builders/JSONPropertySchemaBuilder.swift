@@ -9,12 +9,12 @@ import JSONSchema
   @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
   public static func buildBlock<Component: JSONPropertyComponent>(
     _ component: Component
-  ) -> PropertyTuple<Component> { .init(property: component) }
+  ) -> PropertyTuple<Component> { .init(component) }
 
   @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
   public static func buildBlock<each Component: JSONPropertyComponent>(
     _ component: repeat each Component
-  ) -> PropertyTuple<repeat each Component> { .init(property: (repeat each component)) }
+  ) -> PropertyTuple<repeat each Component> { .init(repeat each component) }
 
   public static func buildOptional<Component: PropertyCollection>(
     _ component: Component?
@@ -41,6 +41,15 @@ public protocol PropertyCollection {
   var schemaValue: SchemaValue { get }
   var requiredKeys: [String] { get }
   func validate(_ dictionary: [JSONKey: JSONValue]) -> Parsed<Output, ParseIssue>
+
+  /// Does the same as ``validate(_:)`` for a part of a document, but leaves issues in the parser.
+  ///
+  /// This is how the library calls collections. Others only have to implement ``validate(_:)``.
+  @_documentation(visibility: internal)
+  func output(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Output
 }
 
 public struct EmptyPropertyCollection: PropertyCollection {
@@ -50,67 +59,107 @@ public struct EmptyPropertyCollection: PropertyCollection {
   public func validate(_ dictionary: [JSONKey: JSONValue]) -> Parsed<Void, ParseIssue> {
     .valid(())
   }
+
+  public func output(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) {}
 }
 
 @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
 public struct PropertyTuple<each Property: JSONPropertyComponent>: PropertyCollection {
-  let property: (repeat each Property)
+  /// The properties, each in a ``PropertyBox`` for its type.
+  ///
+  /// Using an element of a stored tuple copies the whole tuple with all of the components inside
+  /// it, which would happen for each value. This way, copying a schema is cheap too.
+  private let boxes: [AnyPropertyBox]
+
+  init(_ property: repeat each Property) {
+    var count = 0
+    func countProperty<Prop>(_: Prop.Type) { count += 1 }
+    repeat countProperty((each Property).self)
+
+    var boxes: [AnyPropertyBox] = []
+    boxes.reserveCapacity(count)
+    func addBox<Prop>(for property: Prop) { boxes.append(PropertyBox(property)) }
+    repeat addBox(for: each property)
+    self.boxes = boxes
+  }
+
+  /// The box of the property at a position, which must have the given type.
+  private func box<Prop>(at index: Int, for _: Prop.Type) -> PropertyBox<Prop> {
+    unsafeDowncast(boxes[index], to: PropertyBox<Prop>.self)
+  }
 
   public var schemaValue: SchemaValue {
     var output = SchemaValue.object([:])
+    var index = 0
     // The natural `for x in repeat each property { … }` form crashes
     // SwiftPM tests at runtime under Swift 6.1.x (codegen bug, fixed in
     // 6.3); use the helper-function pack-expansion form instead.
-    func schemaForProperty<Prop: JSONPropertyComponent>(_ property: Prop) {
-      output[property.key] = property.value.schemaValue.value
+    func addSchema<Prop: JSONPropertyComponent>(of type: Prop.Type) {
+      let box = box(at: index, for: type)
+      index += 1
+      output[box.property.key] = box.property.value.schemaValue.value
     }
-    repeat schemaForProperty(each property)
+    repeat addSchema(of: (each Property).self)
     return output
   }
 
   public var requiredKeys: [String] {
     var keys = [String]()
+    var index = 0
     // See note in `schemaValue` re: Swift 6.1.x pack-iteration codegen bug.
-    func addKeyIfRequired<Prop: JSONPropertyComponent>(_ property: Prop) {
-      if property.isRequired { keys.append(property.key) }
+    func addKeyIfRequired<Prop: JSONPropertyComponent>(of type: Prop.Type) {
+      let box = box(at: index, for: type)
+      index += 1
+      if box.property.isRequired { keys.append(box.property.key) }
     }
-    repeat addKeyIfRequired(each property)
+    repeat addKeyIfRequired(of: (each Property).self)
     return keys
   }
 
   public func validate(
     _ dictionary: [JSONKey: JSONValue]
   ) -> Parsed<(repeat (each Property).Output), ParseIssue> {
-    // This is the same as zipping all the results, but it looks up fewer types while the program
-    // runs, and it doesn't copy the outputs.
-    var errors: [ParseIssue] = []
-    var parsedCount = 0
-    func parse<Prop: JSONPropertyComponent>(_ property: Prop) throws -> Prop.Output {
-      parsedCount += 1
-      switch property.parse(dictionary) {
-      case .valid(let output): return output
-      case .invalid(let issues):
-        errors = issues
-        throw Invalid()
-      }
+    ComponentParser.parse(dictionary, with: self)
+  }
+
+  public func output(
+    from input: inout PropertyInput,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> (repeat (each Property).Output) {
+    var index = 0
+    func output<Prop: JSONPropertyComponent>(
+      of type: Prop.Type
+    ) throws(ComponentFailure) -> Prop.Output {
+      let box = box(at: index, for: type)
+      index += 1
+      return try box.property.output(from: &input, with: &parser)
     }
 
-    do {
-      let outputs = (repeat try parse(each property))
-      return .valid(outputs)
+    do throws(ComponentFailure) {
+      return (repeat try output(of: (each Property).self))
     } catch {
-      // The properties after the first invalid one may have errors too.
-      func collectErrors<Prop: JSONPropertyComponent>(_ property: Prop) {
-        guard parsedCount == 0 else {
-          parsedCount -= 1
-          return
+      // The properties after the first invalid one may have issues too.
+      let parsedCount = index
+      index = 0
+      func findIssues<Prop: JSONPropertyComponent>(with type: Prop.Type) {
+        if index >= parsedCount {
+          _ = try? box(at: index, for: type).property.output(from: &input, with: &parser)
         }
-        if case .invalid(let issues) = property.parse(dictionary) {
-          errors.append(contentsOf: issues)
-        }
+        index += 1
       }
-      repeat collectErrors(each property)
-      return .invalid(errors)
+      repeat findIssues(with: (each Property).self)
+      throw error
     }
   }
+}
+
+private class AnyPropertyBox {}
+
+private final class PropertyBox<Property>: AnyPropertyBox {
+  let property: Property
+
+  init(_ property: Property) { self.property = property }
 }

@@ -31,7 +31,9 @@ extension JSONPropertyComponents {
     enum Parser {
       case flattening
       /// Does the same as flattening the output of upstream, in less time.
-      case direct((Upstream, [JSONKey: JSONValue]) -> Parsed<Wrapped?, ParseIssue>)
+      case direct(
+        (Upstream, inout PropertyInput, inout ComponentParser) throws(ComponentFailure) -> Wrapped?
+      )
     }
 
     let upstream: Upstream
@@ -44,25 +46,22 @@ extension JSONPropertyComponents {
     public var value: Upstream.Value { upstream.value }
 
     public func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Wrapped?, ParseIssue> {
-      switch parser {
-      case .flattening: parseFlattening(input)
-      case .direct(let parse): parse(upstream, input)
-      }
+      ComponentParser.parse(input, with: self)
     }
 
-    // Inlining this would look up its types even if it isn't needed.
-    @inline(never)
-    private func parseFlattening(
-      _ input: [JSONKey: JSONValue]
-    ) -> Parsed<Wrapped?, ParseIssue> {
-      switch upstream.parse(input) {
-      case .valid(let output):
+    public func output(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Wrapped? {
+      switch self.parser {
+      case .flattening:
         // Flatten T?? to T?
         // If output is nil (property missing), return nil
         // If output is .some(nil) (property present but null), return nil
         // If output is .some(.some(value)), return value
-        return .valid(output ?? nil)
-      case .invalid(let error): return .invalid(error)
+        try upstream.output(from: &input, with: &parser) ?? nil
+      case .direct(let output):
+        try output(upstream, &input, &parser)
       }
     }
   }
@@ -71,5 +70,9 @@ extension JSONPropertyComponents {
 extension JSONPropertyComponents.FlatMapOptional.Parser
 where Upstream: DirectPropertyComponent, Upstream.Value.Output == Wrapped? {
   // Like ``CompactMap/Parser/required``, this knows the type of upstream as a whole.
-  static var optional: Self { .direct { $0.parse($1, default: nil) } }
+  static var optional: Self {
+    .direct { (upstream, input, parser) throws(ComponentFailure) in
+      try upstream.output(from: &input, default: nil, with: &parser)
+    }
+  }
 }

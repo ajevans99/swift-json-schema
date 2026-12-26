@@ -33,17 +33,19 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
   public init() where Props == EmptyPropertyCollection { self.init(with: {}) }
 
   public func parse(_ input: JSONValue) -> Parsed<Props.Output, ParseIssue> {
-    guard ParsingScope.current == nil else { return parseProperties(input) }
-    return ParsingScope.withRoot(self, value: input) { parseProperties(input) }
+    ComponentParser.parse(input, with: self)
   }
 
-  private func parseProperties(_ input: JSONValue) -> Parsed<Props.Output, ParseIssue> {
-    if case .object(let members) = input {
-      var dictionary = [JSONKey: JSONValue](minimumCapacity: members.count)
-      for (name, value) in members { dictionary[name] = value }
-      return properties.validate(dictionary)
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Props.Output {
+    guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+    guard case .object(let members) = value else {
+      throw parser.failure(.typeMismatch(expected: .object, actual: value))
     }
-    return .error(.typeMismatch(expected: .object, actual: input))
+    var input = PropertyInput(members)
+    return try properties.output(from: &input, with: &parser)
   }
 }
 

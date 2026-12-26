@@ -30,8 +30,15 @@ extension JSONComponents {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Upstream.Output, ParseIssue> {
-      for `case` in cases where `case` == value { return upstream.parse(value) }
-      return .error(.noEnumCaseMatch(value: value))
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Upstream.Output {
+      guard cases.contains(value) else { throw parser.failure(.noEnumCaseMatch(value: value)) }
+      return try upstream.output(of: value, with: &parser)
     }
   }
 }

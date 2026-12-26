@@ -47,28 +47,34 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      guard ParsingScope.current == nil else { return parseBranches(value) }
-      return ParsingScope.withRoot(self, value: value) { parseBranches(value) }
+      ComponentParser.parse(value, with: self)
     }
 
-    private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      var allErrors: [ParseIssue] = []
-
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      var allIssues: [ParseIssue] = []
       for index in components.indices {
-        switch ParsingScope.parseBranch(
-          components[index],
-          value: value,
-          keyword: Keywords.AnyOf.name,
-          index: index,
-          composition: .anyOf
-        ) {
-        case .failure(let error): return .error(error)
-        case .success(.valid(let output)): return .valid(output)
-        case .success(.invalid(let errors)): allErrors.append(contentsOf: errors)
+        let component = components[index]
+        do throws(ComponentParser.BranchFailure) {
+          return try parser.outputOfBranch(
+            component,
+            value: value,
+            keyword: Keywords.AnyOf.name,
+            index: index,
+            composition: .anyOf
+          )
+        } catch {
+          switch error {
+          case .unavailable(let issue): throw parser.failure(issue)
+          case .invalid(let issues): allIssues.append(contentsOf: issues)
+          }
         }
       }
-      return .error(
-        .compositionFailure(type: .anyOf, reason: "did not match any", nestedErrors: allErrors)
+      throw parser.failure(
+        .compositionFailure(type: .anyOf, reason: "did not match any", nestedErrors: allIssues)
       )
     }
   }
@@ -91,41 +97,43 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      guard ParsingScope.current == nil else { return parseBranches(value) }
-      return ParsingScope.withRoot(self, value: value) { parseBranches(value) }
+      ComponentParser.parse(value, with: self)
     }
 
-    private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      var combinedErrors: [ParseIssue] = []
-      var validResult: Output?
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      var allIssues: [ParseIssue] = []
+      var firstOutput: Output?
       var hasFailure = false
-
       for index in components.indices {
-        switch ParsingScope.parseBranch(
-          components[index],
-          value: value,
-          keyword: Keywords.AllOf.name,
-          index: index,
-          composition: .allOf
-        ) {
-        case .failure(let error): return .error(error)
-        case .success(.valid(let result)): if validResult == nil { validResult = result }
-        case .success(.invalid(let errors)):
-          hasFailure = true
-          combinedErrors.append(contentsOf: errors)
+        let component = components[index]
+        do throws(ComponentParser.BranchFailure) {
+          let output = try parser.outputOfBranch(
+            component,
+            value: value,
+            keyword: Keywords.AllOf.name,
+            index: index,
+            composition: .allOf
+          )
+          if firstOutput == nil { firstOutput = output }
+        } catch {
+          switch error {
+          case .unavailable(let issue): throw parser.failure(issue)
+          case .invalid(let issues):
+            hasFailure = true
+            allIssues.append(contentsOf: issues)
+          }
         }
       }
-
-      guard let validResult, !hasFailure else {
-        return .error(
-          .compositionFailure(
-            type: .allOf,
-            reason: "did not match all",
-            nestedErrors: combinedErrors
-          )
+      guard let firstOutput, !hasFailure else {
+        throw parser.failure(
+          .compositionFailure(type: .allOf, reason: "did not match all", nestedErrors: allIssues)
         )
       }
-      return .valid(validResult)
+      return firstOutput
     }
   }
 
@@ -147,42 +155,47 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      guard ParsingScope.current == nil else { return parseBranches(value) }
-      return ParsingScope.withRoot(self, value: value) { parseBranches(value) }
+      ComponentParser.parse(value, with: self)
     }
 
-    private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      var validResults: [Output] = []
-      var combinedErrors: [ParseIssue] = []
-
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> Output {
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      var allIssues: [ParseIssue] = []
+      var firstOutput: Output?
+      var matchCount = 0
       for index in components.indices {
-        switch ParsingScope.parseBranch(
-          components[index],
-          value: value,
-          keyword: Keywords.OneOf.name,
-          index: index,
-          composition: .oneOf
-        ) {
-        case .failure(let error): return .error(error)
-        case .success(.valid(let result)): validResults.append(result)
-        case .success(.invalid(let errors)): combinedErrors.append(contentsOf: errors)
+        let component = components[index]
+        do throws(ComponentParser.BranchFailure) {
+          let output = try parser.outputOfBranch(
+            component,
+            value: value,
+            keyword: Keywords.OneOf.name,
+            index: index,
+            composition: .oneOf
+          )
+          if matchCount == 0 { firstOutput = output }
+          matchCount += 1
+        } catch {
+          switch error {
+          case .unavailable(let issue): throw parser.failure(issue)
+          case .invalid(let issues): allIssues.append(contentsOf: issues)
+          }
         }
       }
-
-      if validResults.count == 1 {
-        // Exactly one component validated successfully
-        return .valid(validResults.first!)
-      } else if validResults.isEmpty {
-        // No component validated successfully
-        return .error(
-          .compositionFailure(type: .oneOf, reason: "no match found", nestedErrors: combinedErrors)
+      guard let firstOutput else {
+        throw parser.failure(
+          .compositionFailure(type: .oneOf, reason: "no match found", nestedErrors: allIssues)
         )
-      } else {
-        // More than one component validated successfully
-        return .error(
+      }
+      guard matchCount == 1 else {
+        throw parser.failure(
           .compositionFailure(type: .oneOf, reason: "multiple matches found", nestedErrors: [])
         )
       }
+      return firstOutput
     }
   }
 
@@ -198,29 +211,30 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<JSONValue, ParseIssue> {
-      ParsingScope.withRoot(self, value: value) {
-        let evaluation: SchemaEvaluation
-        switch ParsingScope.branchEvaluation(
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> JSONValue {
+      guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
+      do throws(ComponentParser.BranchFailure) {
+        _ = try parser.outputOfBranch(
           component,
           value: value,
           keyword: Keywords.Not.name,
           composition: .not
-        ) {
-        case .failure(let error): return .error(error)
-        case .success(let result): evaluation = result
-        }
-        guard evaluation.failure == nil else { return .valid(value) }
-        let parsed = ParsingScope.$current.withValue(
-          ParsingScope.current?.descending(to: evaluation)
-        ) { component.parse(value) }
-        switch parsed {
-        case .valid:
-          return .error(
-            .compositionFailure(type: .not, reason: "valid against not schema", nestedErrors: [])
-          )
-        case .invalid: return .valid(value)
+        )
+      } catch {
+        switch error {
+        case .unavailable(let issue): throw parser.failure(issue)
+        case .invalid: return value
         }
       }
+      throw parser.failure(
+        .compositionFailure(type: .not, reason: "valid against not schema", nestedErrors: [])
+      )
     }
   }
 }

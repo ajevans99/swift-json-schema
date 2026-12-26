@@ -319,3 +319,162 @@ struct PropertyParsingTests {
     )
   }
 }
+
+/// Components like clients write them, which don't know anything about the document around them.
+private struct ClientComponent<Wrapped: JSONSchemaComponent>: JSONSchemaComponent {
+  var wrapped: Wrapped
+  var schemaValue: SchemaValue {
+    get { wrapped.schemaValue }
+    set { wrapped.schemaValue = newValue }
+  }
+
+  func parse(_ value: JSONValue) -> Parsed<Wrapped.Output, ParseIssue> { wrapped.parse(value) }
+}
+
+private struct ClientProperty<Wrapped: JSONPropertyComponent>: JSONPropertyComponent {
+  let wrapped: Wrapped
+  var key: String { wrapped.key }
+  var isRequired: Bool { wrapped.isRequired }
+  var value: Wrapped.Value { wrapped.value }
+
+  func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Wrapped.Output, ParseIssue> {
+    wrapped.parse(input)
+  }
+}
+
+private struct ClientProperties<Wrapped: PropertyCollection>: PropertyCollection {
+  let wrapped: Wrapped
+  var schemaValue: SchemaValue { wrapped.schemaValue }
+  var requiredKeys: [String] { wrapped.requiredKeys }
+
+  func validate(_ dictionary: [JSONKey: JSONValue]) -> Parsed<Wrapped.Output, ParseIssue> {
+    wrapped.validate(dictionary)
+  }
+}
+
+struct ClientComponentTests {
+  /// Its branches can only be told apart by evaluating the whole document, because one of them has
+  /// a reference.
+  private var choice: JSONComposition.OneOf<String> {
+    JSONComposition.OneOf(into: String.self) {
+      JSONString().minLength(5).map { "long \($0)" }
+      ShortString().map { "short \($0)" }
+    }
+  }
+
+  private struct ShortString: JSONSchemaComponent {
+    var schemaValue: SchemaValue = ["$ref": "#/$defs/short"]
+
+    func parse(_ value: JSONValue) -> Parsed<String, ParseIssue> { JSONString().parse(value) }
+  }
+
+  private func document<Component: JSONSchemaComponent>(
+    _ component: Component
+  ) -> some JSONSchemaComponent<Component.Output> {
+    var document = component
+    document.schemaValue["$defs"] = ["short": ["maxLength": 3]]
+    return document
+  }
+
+  @Test(
+    arguments: [
+      (["a": "abc", "b": ["abcdef", "abc"]], ["short abc", "long abcdef", "short abc"]),
+      (["a": "abcd", "b": ["abcd", 1, "abc"]], nil),
+      (["b": [["c"], "abc"]], nil),
+      (["a": 1, "b": "abc"], nil),
+      ([], nil),
+    ] as [(JSONValue, [String]?)]
+  )
+  func clientComponentsKeepTheirPlaceInTheDocument(
+    instance: JSONValue,
+    expectedOutput: [String]?
+  ) throws {
+    let component = document(
+      JSONObject {
+        JSONProperty(key: "a") { choice }.required()
+        JSONProperty(key: "b") { JSONArray { choice } }.required()
+      }
+      .map { (a: String, b: [String]) in [a] + b }
+    )
+    let clientComponent = document(
+      ClientComponent(
+        wrapped: JSONObject(
+          with: {
+            ClientProperties(
+              wrapped: JSONPropertySchemaBuilder.buildBlock(
+                ClientProperty(
+                  wrapped: JSONProperty(key: "a") { ClientComponent(wrapped: choice) }.required()
+                ),
+                JSONProperty(key: "b") {
+                  ClientComponent(wrapped: JSONArray { ClientComponent(wrapped: choice) })
+                }
+                .required()
+              )
+            )
+          }
+        )
+      )
+      .map { (a: String, b: [String]) in [a] + b }
+    )
+    #expect(clientComponent.schemaValue == component.schemaValue)
+    #expect(component.parse(instance).value == expectedOutput)
+    #expect(clientComponent.parse(instance) == component.parse(instance))
+
+    let output = Result { try component.parseAndValidate(instance) }
+    let clientOutput = Result { try clientComponent.parseAndValidate(instance) }
+    #expect((try? output.get()) == expectedOutput)
+    #expect((try? clientOutput.get()) == expectedOutput)
+    #expect("\(clientOutput)" == "\(output)")
+  }
+}
+
+struct IgnoredIssueTests {
+  /// Rejects some values that its schema accepts.
+  private static func only(_ accepted: String...) -> some JSONSchemaComponent<String> {
+    JSONString().compactMap { accepted.contains($0) ? $0 : nil }
+  }
+
+  @Test func issuesWithPartsThatNeedNotBeValidAreDropped() {
+    let object = JSONObject {
+      JSONProperty(key: "anyOf") {
+        JSONComposition.AnyOf(into: String.self) {
+          Self.only("x")
+          Self.only("y")
+        }
+      }
+      JSONProperty(key: "not") { JSONComposition.Not { Self.only("x") } }
+      JSONProperty(key: "names") { JSONObject().propertyNames { Self.only("x") } }
+      JSONProperty(key: "patterns") {
+        JSONObject().patternProperties { JSONProperty(key: "^y") { Self.only("x") } }
+      }
+      JSONProperty(key: "last") { JSONInteger() }
+    }
+    func instance(_ value: JSONValue, last: JSONValue) -> JSONValue {
+      ["anyOf": value, "not": value, "names": ["y": 1], "patterns": ["y": value], "last": last]
+    }
+
+    let parsed = object.parse(instance("y", last: 1))
+    #expect(parsed.errors == nil)
+    #expect(parsed.value?.0 == "y")
+    #expect(parsed.value?.2?.1.raw == [])
+    #expect(parsed.value?.3?.1.matches.isEmpty == true)
+    #expect(parsed.value?.4 == 1)
+    #expect(
+      object.parse(instance("y", last: "z")).errors
+        == [.typeMismatch(expected: .integer, actual: "z")]
+    )
+
+    // The issues with the branches are only part of the one with the composition.
+    #expect(
+      object.parse(instance("z", last: "z")).errors
+        == [
+          .compositionFailure(
+            type: .anyOf,
+            reason: "did not match any",
+            nestedErrors: [.compactMapValueNil(value: "z"), .compactMapValueNil(value: "z")]
+          ),
+          .typeMismatch(expected: .integer, actual: "z"),
+        ]
+    )
+  }
+}

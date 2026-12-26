@@ -12,13 +12,22 @@ public struct JSONInteger: JSONNumberType {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<Int, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Int {
     guard let number = value.numberLiteral else {
-      return .error(.typeMismatch(expected: .integer, actual: value))
+      throw parser.failure(.typeMismatch(expected: .integer, actual: value))
     }
     do {
-      return .valid(try number.integerValue())
+      return try number.integerValue()
     } catch {
-      return .error(.numericConversionFailed(value: value, target: "Int", reason: "\(error)"))
+      throw parser.failure(
+        .numericConversionFailed(value: value, target: "Int", reason: "\(error)")
+      )
     }
   }
 }
@@ -32,13 +41,22 @@ public struct JSONNumber: JSONNumberType {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<Double, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Double {
     guard let number = value.numberLiteral else {
-      return .error(.typeMismatch(expected: .number, actual: value))
+      throw parser.failure(.typeMismatch(expected: .number, actual: value))
     }
     do {
-      return .valid(try number.doubleValue())
+      return try number.doubleValue()
     } catch {
-      return .error(.numericConversionFailed(value: value, target: "Double", reason: "\(error)"))
+      throw parser.failure(
+        .numericConversionFailed(value: value, target: "Double", reason: "\(error)")
+      )
     }
   }
 }
@@ -54,13 +72,22 @@ public struct JSONFloat: JSONNumberType {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<Float, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Float {
     guard let number = value.numberLiteral else {
-      return .error(.typeMismatch(expected: .number, actual: value))
+      throw parser.failure(.typeMismatch(expected: .number, actual: value))
     }
     do {
-      return .valid(try number.floatValue())
+      return try number.floatValue()
     } catch {
-      return .error(.numericConversionFailed(value: value, target: "Float", reason: "\(error)"))
+      throw parser.failure(
+        .numericConversionFailed(value: value, target: "Float", reason: "\(error)")
+      )
     }
   }
 }
@@ -76,16 +103,25 @@ public struct JSONCGFloat: JSONNumberType {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<CGFloat, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> CGFloat {
     guard let number = value.numberLiteral else {
-      return .error(.typeMismatch(expected: .number, actual: value))
+      throw parser.failure(.typeMismatch(expected: .number, actual: value))
     }
     do {
       if CGFloat.NativeType.self == Float.self {
-        return .valid(CGFloat(try number.floatValue()))
+        return CGFloat(try number.floatValue())
       }
-      return .valid(CGFloat(try number.doubleValue()))
+      return CGFloat(try number.doubleValue())
     } catch {
-      return .error(.numericConversionFailed(value: value, target: "CGFloat", reason: "\(error)"))
+      throw parser.failure(
+        .numericConversionFailed(value: value, target: "CGFloat", reason: "\(error)")
+      )
     }
   }
 }
@@ -102,13 +138,22 @@ public struct JSONDecimal: JSONNumberType {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<Decimal, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Decimal {
     guard let number = value.numberLiteral else {
-      return .error(.typeMismatch(expected: .number, actual: value))
+      throw parser.failure(.typeMismatch(expected: .number, actual: value))
     }
     do {
-      return .valid(try number.decimalValue())
+      return try number.decimalValue()
     } catch {
-      return .error(.numericConversionFailed(value: value, target: "Decimal", reason: "\(error)"))
+      throw parser.failure(
+        .numericConversionFailed(value: value, target: "Decimal", reason: "\(error)")
+      )
     }
   }
 }

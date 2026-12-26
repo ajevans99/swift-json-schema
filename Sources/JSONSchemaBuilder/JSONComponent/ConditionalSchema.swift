@@ -31,6 +31,13 @@ public struct ConditionalSchema: JSONSchemaComponent {
   public func parse(_ value: JSONValue) -> Parsed<JSONValue, ParseIssue> {
     .valid(value)
   }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> JSONValue {
+    value
+  }
 }
 
 // MARK: - DSL helper

@@ -35,19 +35,17 @@ extension JSONComponents {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<JSONValue, ParseIssue> {
-      var errors: [ParseIssue] = []
-      for component in components {
-        switch component.parse(value) {
-        case .valid:
-          continue
-        case .invalid(let errs):
-          errors.append(contentsOf: errs)
-        }
-      }
-      guard errors.isEmpty else {
-        return .invalid(errors)
-      }
-      return .valid(value)
+      ComponentParser.parse(value, with: self)
+    }
+
+    public func output(
+      of value: JSONValue,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> JSONValue {
+      let issueCount = parser.issues.count
+      for component in components { _ = try? component.output(of: value, with: &parser) }
+      guard parser.issues.count == issueCount else { throw ComponentFailure() }
+      return value
     }
   }
 }

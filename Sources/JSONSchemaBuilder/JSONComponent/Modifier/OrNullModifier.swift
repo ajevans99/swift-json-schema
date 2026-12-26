@@ -101,14 +101,16 @@ where Wrapped.Output == WrappedValue {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<WrappedValue?, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> WrappedValue? {
     // Accept null - return nil for the optional type
-    if case .null = value {
-      return .valid(nil)
-    }
-    switch wrapped.parse(value) {
-    case .valid(let output): return .valid(output)
-    case .invalid(let errors): return .invalid(errors)
-    }
+    if case .null = value { return nil }
+    return try wrapped.output(of: value, with: &parser)
   }
 }
 
@@ -135,23 +137,22 @@ where Wrapped.Output == WrappedValue {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<WrappedValue?, ParseIssue> {
-    guard ParsingScope.current == nil else { return parseWrapped(value) }
-    return ParsingScope.withRoot(self, value: value) { parseWrapped(value) }
+    ComponentParser.parse(value, with: self)
   }
 
-  private func parseWrapped(_ value: JSONValue) -> Parsed<WrappedValue?, ParseIssue> {
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> WrappedValue? {
+    guard parser.scope != nil else { return try parser.outputOfRoot(self, value: value) }
     // Accept null - return nil for the optional type
-    if case .null = value {
-      return .valid(nil)
-    }
-    return
-      ParsingScope.parse(
-        wrapped,
-        value: value,
-        keyword: composition.keywordName,
-        at: .index(0)
-      )
-      .map(Optional.some)
+    if case .null = value { return nil }
+    return try parser.output(
+      of: value,
+      from: wrapped,
+      keyword: composition.keywordName,
+      at: .index(0)
+    )
   }
 }
 

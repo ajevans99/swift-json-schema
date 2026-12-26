@@ -17,23 +17,24 @@ extension JSONPropertyComponents {
     public func validate(
       _ dictionary: [JSONKey: JSONValue]
     ) -> Parsed<[Component.Output], ParseIssue> {
-      var outputs: [Component.Output] = []
-      var issues: [ParseIssue] = []
+      ComponentParser.parse(dictionary, with: self)
+    }
 
+    public func output(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> [Component.Output] {
+      var outputs: [Component.Output] = []
+      let issueCount = parser.issues.count
       for component in components {
-        let result = component.validate(dictionary)
-        switch result {
-        case .valid(let output):
-          outputs.append(output)
-        case .invalid(let issue):
-          issues.append(contentsOf: issue)
+        do throws(ComponentFailure) {
+          outputs.append(try component.output(from: &input, with: &parser))
+        } catch {
+          // The components after it may have issues too.
         }
       }
-
-      guard issues.isEmpty else {
-        return .invalid(issues)
-      }
-      return .valid(outputs)
+      guard parser.issues.count == issueCount else { throw ComponentFailure() }
+      return outputs
     }
   }
 }

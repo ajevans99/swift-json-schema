@@ -22,9 +22,16 @@ extension JSONPropertyComponents {
     case second(Second)
 
     public func validate(_ input: [JSONKey: JSONValue]) -> Parsed<First.Output, ParseIssue> {
+      ComponentParser.parse(input, with: self)
+    }
+
+    public func output(
+      from input: inout PropertyInput,
+      with parser: inout ComponentParser
+    ) throws(ComponentFailure) -> First.Output {
       switch self {
-      case .first(let first): first.validate(input)
-      case .second(let second): second.validate(input)
+      case .first(let first): try first.output(from: &input, with: &parser)
+      case .second(let second): try second.output(from: &input, with: &parser)
       }
     }
   }

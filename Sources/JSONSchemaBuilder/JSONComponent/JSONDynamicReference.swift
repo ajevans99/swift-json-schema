@@ -32,29 +32,42 @@ public struct JSONDynamicReference<T: Schemable>: JSONSchemaComponent {
   /// Parses the incoming value using `T`'s schema so the caller continues to work with strongly
   /// typed Swift values.
   public func parse(_ value: JSONValue) -> Parsed<T, ParseIssue> {
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> T {
     if let context = SchemaDocumentScope.current {
       guard let schema = context.recursiveComponent(for: ObjectIdentifier(T.self)) else {
         // A cached inline schema was built outside the document's construction scope.
-        return SchemaDocumentScope.$current.withValue(nil) { parse(T.schema, value: value) }
+        let result = SchemaDocumentScope.$current.withValue(nil) {
+          Result { () throws(ComponentFailure) -> T in
+            try output(of: value, from: T.schema, with: &parser)
+          }
+        }
+        return try result.get()
       }
-      return parse(schema, value: value)
+      return try output(of: value, from: schema, with: &parser)
     }
-    return parse(ParsingScope.current?.schema(of: T.self) ?? T.schema, value: value)
+    return try output(of: value, from: parser.schema(of: T.self), with: &parser)
   }
 
-  private func parse<C: JSONSchemaComponent>(_ schema: C, value: JSONValue) -> Parsed<T, ParseIssue>
-  {
-    ParsingScope.parseReference(
+  private func output<C: JSONSchemaComponent>(
+    of value: JSONValue,
+    from schema: C,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> T {
+    let output = try parser.outputOfTarget(
       schema,
       value: value,
       keyword: Keywords.DynamicReference.name,
       referenceSchema: schemaValue
     )
-    .flatMap { output in
-      guard let typedOutput = output as? T else {
-        return .invalid([.compactMapValueNil(value: value)])
-      }
-      return .valid(typedOutput)
+    guard let typedOutput = output as? T else {
+      throw parser.failure(.compactMapValueNil(value: value))
     }
+    return typedOutput
   }
 }

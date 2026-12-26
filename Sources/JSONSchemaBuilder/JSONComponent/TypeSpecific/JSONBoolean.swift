@@ -9,7 +9,14 @@ public struct JSONBoolean: JSONSchemaComponent {
   public init() {}
 
   public func parse(_ value: JSONValue) -> Parsed<Bool, ParseIssue> {
-    if case .boolean(let bool) = value { return .valid(bool) }
-    return .error(.typeMismatch(expected: .boolean, actual: value))
+    ComponentParser.parse(value, with: self)
+  }
+
+  public func output(
+    of value: JSONValue,
+    with parser: inout ComponentParser
+  ) throws(ComponentFailure) -> Bool {
+    if case .boolean(let bool) = value { return bool }
+    throw parser.failure(.typeMismatch(expected: .boolean, actual: value))
   }
 }
