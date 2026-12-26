@@ -140,6 +140,18 @@ public enum Dialect: String, Hashable, Sendable {
     )
   }
 
+  /// The meta-schema that schemas are checked against. It's compiled once, because that takes much
+  /// longer than checking most schemas.
+  var sharedMetaSchema: Schema {
+    get throws {
+      switch self {
+      case .draft2020_12: try Self.draft202012MetaSchema.get()
+      }
+    }
+  }
+
+  private static let draft202012MetaSchema = Result { try Dialect.draft2020_12.loadMetaSchema() }
+
   private struct MetaSchemaResources: Sendable {
     let schema: JSONValue
     let remotes: [String: JSONValue]
@@ -200,9 +212,9 @@ public enum Dialect: String, Hashable, Sendable {
 
   /// Validates a raw schema against this dialect's meta-schema.
   ///
-  /// This method loads the meta-schema for the dialect and validates the provided
-  /// schema against it to ensure the schema is well-formed according to the
-  /// dialect's specification.
+  /// This method validates the provided schema against the meta-schema for the dialect
+  /// to ensure the schema is well-formed according to the dialect's specification. The
+  /// meta-schema is loaded and compiled the first time.
   ///
   /// - Parameter schema: The raw schema to validate, represented as a `JSONValue`.
   /// - Returns: A `ValidationResult` indicating whether the schema is valid.
@@ -220,8 +232,7 @@ public enum Dialect: String, Hashable, Sendable {
   /// print(result.isValid) // true
   /// ```
   public func validateSchema(_ schema: JSONValue) throws -> ValidationResult {
-    let metaSchema = try loadMetaSchema()
-    return metaSchema.validate(schema)
+    try sharedMetaSchema.validate(schema)
   }
 }
 

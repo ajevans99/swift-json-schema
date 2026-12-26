@@ -261,8 +261,9 @@ public struct Schema: ValidatableSchema {
 
   /// Validates this schema against its dialect's meta-schema.
   ///
-  /// This method loads the meta-schema for the dialect used by this schema
-  /// and validates the schema's raw JSON representation against it.
+  /// This method validates the schema's raw JSON representation against the
+  /// meta-schema for the dialect used by this schema. The meta-schema is loaded
+  /// and compiled the first time.
   ///
   /// - Returns: A `ValidationResult` indicating whether the schema is valid
   ///   according to its meta-schema.
@@ -282,7 +283,6 @@ public struct Schema: ValidatableSchema {
   /// print(result.isValid) // true
   /// ```
   public func validateAgainstMetaSchema() throws -> ValidationResult {
-    let metaSchema = try context.dialect.loadMetaSchema()
-    return metaSchema.validate(rawSchema)
+    try context.dialect.validateSchema(rawSchema)
   }
 }
