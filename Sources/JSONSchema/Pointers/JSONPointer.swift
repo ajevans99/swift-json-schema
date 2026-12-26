@@ -182,9 +182,28 @@ extension JSONPointer {
 
   /// Escapes a single JSON Pointer token according to RFC 6901.
   public static func escapeToken(_ token: String) -> String {
-    token
-      .replacingOccurrences(of: "~", with: "~0")
-      .replacingOccurrences(of: "/", with: "~1")
+    let isSpecial = { (character: UInt8) in
+      character == UInt8(ascii: "~") || character == UInt8(ascii: "/")
+    }
+    guard token.utf8.contains(where: isSpecial) else { return token }
+    guard token.utf8.allSatisfy({ $0 < 0x80 }) else {
+      // The special characters can be part of a longer `Character` here, which isn't escaped.
+      return
+        token
+        .replacingOccurrences(of: "~", with: "~0")
+        .replacingOccurrences(of: "/", with: "~1")
+    }
+    var escaped: [UInt8] = []
+    escaped.reserveCapacity(token.utf8.count + 8)
+    for character in token.utf8 {
+      if isSpecial(character) {
+        escaped.append(UInt8(ascii: "~"))
+        escaped.append(character == UInt8(ascii: "~") ? UInt8(ascii: "0") : UInt8(ascii: "1"))
+      } else {
+        escaped.append(character)
+      }
+    }
+    return String(decoding: escaped, as: UTF8.self)
   }
 
   private static func fragment(fromEncodedTokens tokens: [String]) -> String {
@@ -196,20 +215,17 @@ extension JSONPointer {
 extension JSONPointer: CustomStringConvertible, CustomDebugStringConvertible {
   /// A JSON Pointer string as defined by RFC 6901 (no leading `#`).
   public var jsonPointerString: String {
-    guard path.isEmpty == false else { return "" }
-
-    return path.reduce(into: "") { partialResult, component in
-      partialResult += "/"
-      switch component {
-      case .index(let int):
-        partialResult += String(int)
-      case .key(let string):
-        partialResult +=
-          string.rawValue
-          .replacingOccurrences(of: "~", with: "~0")
-          .replacingOccurrences(of: "/", with: "~1")
+    var result = ""
+    result.reserveCapacity(
+      path.reduce(0) { size, component in
+        if case .key(let key) = component { size + 1 + key.rawValue.utf8.count } else { size + 4 }
       }
+    )
+    for component in path {
+      result += "/"
+      result += component.encodedFragment
     }
+    return result
   }
 
   public var description: String {

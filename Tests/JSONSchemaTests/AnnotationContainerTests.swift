@@ -16,7 +16,9 @@ struct AnnotationContainerTests {
           schemaLocation: location,
           absoluteSchemaLocation: absolute,
           value: [1]
-        )
+        ),
+        from: Keywords.Default(value: [1]),
+        about: 0
       )
     }
     let records = annotations.annotations
@@ -162,6 +164,9 @@ struct AnnotationContainerTests {
     }
     let absolute = try #require(URL(string: "https://example.com/schema#/allOf/0/properties"))
 
+    let first = Keywords.Properties(value: [:])
+    let second = Keywords.Properties(value: [:])
+    let third = Keywords.Properties(value: [:])
     var container = AnnotationContainer()
     container.insert(
       properties(
@@ -169,15 +174,31 @@ struct AnnotationContainerTests {
         at: root,
         from: "/allOf/0/properties",
         absoluteSchemaLocation: absolute
-      )
+      ),
+      from: first,
+      about: 0
     )
-    container.insert(properties(["nested"], at: child, from: "/properties/child/properties"))
-    // The same keyword, reached another way, and different ones that must stay separate.
     container.insert(
-      properties(["a", "b"], at: root, from: "/$ref/properties", absoluteSchemaLocation: absolute)
+      properties(["nested"], at: child, from: "/properties/child/properties"),
+      from: second,
+      about: 1
     )
-    container.insert(properties(["a", "b"], at: root, from: "/allOf/1/properties"))
-    container.insert(properties(["later"], at: root, from: "/properties/child/properties"))
+    // The same keyword, compiled another time, and different ones that must stay separate.
+    container.insert(
+      properties(["a", "b"], at: root, from: "/$ref/properties", absoluteSchemaLocation: absolute),
+      from: Keywords.Properties(value: [:]),
+      about: 0
+    )
+    container.insert(
+      properties(["a", "b"], at: root, from: "/allOf/1/properties"),
+      from: third,
+      about: 0
+    )
+    container.insert(
+      properties(["later"], at: root, from: "/properties/child/properties"),
+      from: second,
+      about: 0
+    )
 
     let records = container.annotations
     #expect(records.map(\.instanceLocation) == [root, child, root, root])

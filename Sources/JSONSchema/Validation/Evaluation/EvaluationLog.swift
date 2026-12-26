@@ -9,7 +9,7 @@ struct EvaluationLog: Sendable {
   ///
   /// Locations are identified by the index of their last step; ``root`` stands for the instance
   /// itself.
-  struct PathStep: Sendable {
+  struct PathStep: Hashable, Sendable {
     let parent: Int32
     /// The position of a member or element, or the complement of the position of a member whose
     /// name is meant instead of its value.

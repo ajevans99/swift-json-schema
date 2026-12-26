@@ -4,41 +4,45 @@ import Foundation
 ///
 /// A schema that several references lead to can annotate the same location more than once. Its
 /// annotations are reported once, in place of the first one.
-package struct AnnotationContainer: Sendable {
+struct AnnotationContainer {
   /// Identifies annotations by the keyword that made them and what they are about.
-  ///
-  /// Different pointers can lead to the same keyword, so its absolute location comes first.
   private struct Source: Hashable {
-    enum Location: Hashable {
-      case absolute(URL)
-      case relative(JSONPointer)
-    }
+    let keyword: Int
+    let instanceLocation: Int
+  }
 
-    let keyword: KeywordIdentifier
-    let location: Location
-    let instanceLocation: JSONPointer
-
-    init(_ annotation: any AnyAnnotation) {
-      keyword = annotation.keyword
-      location =
-        annotation.absoluteSchemaLocation.map(Location.absolute)
-        ?? .relative(annotation.schemaLocation)
-      instanceLocation = annotation.instanceLocation
-    }
+  /// Where a keyword is. Different pointers can lead to the same one, so its absolute location
+  /// comes first.
+  private enum KeywordLocation: Hashable {
+    case absolute(String)
+    case relative(JSONPointer)
   }
 
   private(set) var annotations: [any AnyAnnotation] = []
-  /// Where the annotation of each source is, unless there can't be repeated ones.
-  private var positions: [Source: Int]?
+  private let mayRepeat: Bool
+  /// Where the annotation of each source is.
+  private var positions: [Source: Int] = [:]
+  /// A number for each keyword. A schema that was compiled more than once has several objects for
+  /// the same one, but comparing locations takes a lot longer.
+  private var numbers: [ObjectIdentifier: Int] = [:]
+  private var numbersByLocation: [KeywordLocation: Int] = [:]
 
   init(mayRepeat: Bool = true) {
-    positions = mayRepeat ? [:] : nil
+    self.mayRepeat = mayRepeat
   }
 
-  mutating func insert(_ annotation: any AnyAnnotation) {
-    if positions != nil {
-      let source = Source(annotation)
-      if let position = positions?[source] {
+  /// Adds an annotation that a keyword made about the part of the instance with some number.
+  mutating func insert(
+    _ annotation: any AnyAnnotation,
+    from keyword: AnyObject,
+    about instanceLocation: Int
+  ) {
+    if mayRepeat {
+      let source = Source(
+        keyword: number(of: keyword, annotation: annotation),
+        instanceLocation: instanceLocation
+      )
+      if let position = positions[source] {
         let existing = annotations[position]
         if existing.jsonValue != annotation.jsonValue,
           let merged = existing.merged(with: annotation)
@@ -47,8 +51,22 @@ package struct AnnotationContainer: Sendable {
         }
         return
       }
-      positions?[source] = annotations.count
+      positions[source] = annotations.count
     }
     annotations.append(annotation)
+  }
+
+  private mutating func number(of keyword: AnyObject, annotation: any AnyAnnotation) -> Int {
+    if let known = numbers[ObjectIdentifier(keyword)] { return known }
+    let location: KeywordLocation =
+      if let url = annotation.absoluteSchemaLocation {
+        .absolute(url.absoluteString)
+      } else {
+        .relative(annotation.schemaLocation)
+      }
+    let number = numbersByLocation[location] ?? numbersByLocation.count
+    numbersByLocation[location] = number
+    numbers[ObjectIdentifier(keyword)] = number
+    return number
   }
 }

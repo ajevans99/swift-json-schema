@@ -41,7 +41,9 @@ struct EvaluationReport: Sendable {
         record.keyword.makeAnnotation(
           record.value,
           at: AnnotatedLocation(pointer: pointer, instance: instance, log: log)
-        )
+        ),
+        from: record.keyword,
+        about: Int(locations.firstPath(sameAs: record.path))
       )
     }
     return container.annotations
@@ -78,11 +80,26 @@ struct InstanceLocations {
   private let paths: ContiguousArray<EvaluationLog.PathStep>
   private let root: Location
   private var found: [Location?]
+  /// The first path to each location, by its last step from the first path to the one before.
+  private var firstPaths: [EvaluationLog.PathStep: Int32] = [:]
 
   init(paths: ContiguousArray<EvaluationLog.PathStep>, root: Location) {
     self.paths = paths
     self.root = root
     found = Array(repeating: nil, count: paths.count)
+  }
+
+  /// Identifies a location, which the log can have several paths to.
+  mutating func firstPath(sameAs path: Int32) -> Int32 {
+    guard path != EvaluationLog.root else { return path }
+    let step = paths[Int(path)]
+    let lastStep = EvaluationLog.PathStep(
+      parent: firstPath(sameAs: step.parent),
+      position: step.position
+    )
+    if let known = firstPaths[lastStep] { return known }
+    firstPaths[lastStep] = path
+    return path
   }
 
   subscript(path: Int32) -> Location {
