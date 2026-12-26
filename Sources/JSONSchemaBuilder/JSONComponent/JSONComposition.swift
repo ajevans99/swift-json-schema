@@ -41,7 +41,8 @@ public enum JSONComposition: Sendable {
         Output
       >]
     ) {
-      components = builder()
+      // Converting the whole array would cast every element while the program runs.
+      components = builder().map { $0 }
       schemaValue[Keywords.AnyOf.name] = .array(components.map(\.schemaValue.value))
     }
 
@@ -52,9 +53,9 @@ public enum JSONComposition: Sendable {
     private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
       var allErrors: [ParseIssue] = []
 
-      for (index, component) in components.enumerated() {
+      for index in components.indices {
         switch ParsingScope.parseBranch(
-          component,
+          components[index],
           value: value,
           keyword: Keywords.AnyOf.name,
           index: index,
@@ -83,7 +84,8 @@ public enum JSONComposition: Sendable {
         Output
       >]
     ) {
-      components = builder()
+      // Converting the whole array would cast every element while the program runs.
+      components = builder().map { $0 }
       schemaValue[Keywords.AllOf.name] = .array(components.map(\.schemaValue.value))
     }
 
@@ -96,9 +98,9 @@ public enum JSONComposition: Sendable {
       var validResult: Output?
       var hasFailure = false
 
-      for (index, component) in components.enumerated() {
+      for index in components.indices {
         switch ParsingScope.parseBranch(
-          component,
+          components[index],
           value: value,
           keyword: Keywords.AllOf.name,
           index: index,
@@ -137,7 +139,8 @@ public enum JSONComposition: Sendable {
         Output
       >]
     ) {
-      components = builder()
+      // Converting the whole array would cast every element while the program runs.
+      components = builder().map { $0 }
       schemaValue[Keywords.OneOf.name] = .array(components.map(\.schemaValue.value))
     }
 
@@ -149,9 +152,9 @@ public enum JSONComposition: Sendable {
       var validResults: [Output] = []
       var combinedErrors: [ParseIssue] = []
 
-      for (index, component) in components.enumerated() {
+      for index in components.indices {
         switch ParsingScope.parseBranch(
-          component,
+          components[index],
           value: value,
           keyword: Keywords.OneOf.name,
           index: index,
@@ -203,7 +206,7 @@ public enum JSONComposition: Sendable {
         case .failure(let error): return .error(error)
         case .success(let result): evaluation = result
         }
-        guard evaluation.result.isValid else { return .valid(value) }
+        guard evaluation.failure == nil else { return .valid(value) }
         let parsed = ParsingScope.$current.withValue(
           ParsingScope.current?.descending(to: evaluation)
         ) { component.parse(value) }

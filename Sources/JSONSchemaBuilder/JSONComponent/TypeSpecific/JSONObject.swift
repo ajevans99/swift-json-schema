@@ -16,15 +16,14 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
   /// ```
   /// - Parameter properties: A closure that returns an collection of `JSONProperty` instances.
   public init(@JSONPropertySchemaBuilder with properties: () -> Props) {
-    let properties = properties()
-    self.properties = properties
+    self.properties = properties()
 
     schemaValue[Keywords.TypeKeyword.name] = .string(JSONType.object.rawValue)
-    let requiredKeys = properties.requiredKeys
+    let requiredKeys = self.properties.requiredKeys
     if !requiredKeys.isEmpty {
       schemaValue[Keywords.Required.name] = .array(requiredKeys.map { .string($0) })
     }
-    let propertiesValue = properties.schemaValue
+    let propertiesValue = self.properties.schemaValue
     if propertiesValue.object?.isEmpty == false {
       schemaValue[Keywords.Properties.name] = propertiesValue.value
     }
@@ -39,8 +38,7 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
 
   private func parseProperties(_ input: JSONValue) -> Parsed<Props.Output, ParseIssue> {
     if case .object(let members) = input {
-      var dictionary: [JSONKey: JSONValue] = [:]
-      dictionary.reserveCapacity(members.count)
+      var dictionary = [JSONKey: JSONValue](minimumCapacity: members.count)
       for (name, value) in members { dictionary[name] = value }
       return properties.validate(dictionary)
     }

@@ -39,24 +39,55 @@ public struct JSONProperty<Value: JSONSchemaComponent>: JSONPropertyComponent {
   public func parse(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output?, ParseIssue> {
     let name = JSONKey(key)
     guard let jsonValue = input[name] else { return .valid(nil) }
-    let location = ParsingScope.propertyLocation
-    let parsed = ParsingScope.parse(
-      value,
-      value: jsonValue,
-      keyword: location?.keyword ?? Keywords.Properties.name,
-      at: .key(name),
-      appliedTo: .key(location?.instanceKey ?? name)
-    )
     // Mapping the output would look up more types while the program runs.
-    switch parsed {
+    switch parse(jsonValue, named: name) {
     case .valid(let output): return .valid(output)
     case .invalid(let errors): return .invalid(errors)
     }
   }
 
+  /// Parses the property without wrapping the output of its value into an optional.
+  func parse(
+    _ input: [JSONKey: JSONValue],
+    default missingOutput: Value.Output
+  ) -> Parsed<Value.Output, ParseIssue> {
+    let name = JSONKey(key)
+    guard let jsonValue = input[name] else { return .valid(missingOutput) }
+    return parse(jsonValue, named: name)
+  }
+
+  /// Parses the property if it is there, without wrapping the output of its value into an
+  /// optional.
+  private func parseRequired(
+    _ input: [JSONKey: JSONValue]
+  ) -> Parsed<Value.Output, ParseIssue> {
+    let name = JSONKey(key)
+    guard let jsonValue = input[name] else { return Self.missing(key) }
+    return parse(jsonValue, named: name)
+  }
+
+  // Inlining this would look up its types even if nothing is missing.
+  @inline(never)
+  private static func missing(_ key: String) -> Parsed<Value.Output, ParseIssue> {
+    .error(.missingRequiredProperty(property: key))
+  }
+
+  @inline(__always)
+  private func parse(_ input: JSONValue, named name: JSONKey) -> Parsed<Value.Output, ParseIssue> {
+    let location = ParsingScope.propertyLocation
+    return ParsingScope.parse(
+      value,
+      value: input,
+      keyword: location?.keyword ?? Keywords.Properties.name,
+      at: .key(name),
+      appliedTo: .key(location?.instanceKey ?? name)
+    )
+  }
+
   /// By default, a property is not required and will validate as `.valid(nil)` if the key is not present in the input value.
   /// This method will mark the property as required and will validate as `.error` if the key is not present in the input value.
   public func required() -> JSONPropertyComponents.CompactMap<Self, Value.Output> {
-    self.compactMap { $0 }  // CompactMap type will also wrap property as `isRequired = true`
+    // CompactMap type will also wrap property as `isRequired = true`
+    .init(upstream: self, parser: .direct { $0.parseRequired($1) })
   }
 }

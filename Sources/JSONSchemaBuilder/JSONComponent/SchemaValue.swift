@@ -61,6 +61,10 @@ public enum SchemaValue: Sendable, Equatable {
         object[key] = newValue
         self = .object(object)
       case .object(var dict):
+        // Let go of the object, which would have to be copied otherwise.
+        self = .boolean(true)
+        // Most schemas have a few keywords.
+        if dict.isEmpty { dict.reserveCapacity(4) }
         dict[key] = newValue
         self = .object(dict)
       }
@@ -81,6 +85,8 @@ public enum SchemaValue: Sendable, Equatable {
     case (.object(let dict), .boolean):
       self = .object(dict)
     case (.object(var dict1), .object(let dict2)):
+      // Let go of the object, which would have to be copied otherwise.
+      self = .boolean(true)
       for (key, value2) in dict2 {
         if let value1 = dict1[key] {
           // If both values are objects, merge recursively

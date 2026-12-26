@@ -105,7 +105,10 @@ where Wrapped.Output == WrappedValue {
     if case .null = value {
       return .valid(nil)
     }
-    return wrapped.parse(value).map(Optional.some)
+    switch wrapped.parse(value) {
+    case .valid(let output): return .valid(output)
+    case .invalid(let errors): return .invalid(errors)
+    }
   }
 }
 

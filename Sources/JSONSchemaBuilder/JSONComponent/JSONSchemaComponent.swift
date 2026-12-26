@@ -15,7 +15,7 @@ public protocol JSONSchemaComponent<Output> {
 
 extension JSONSchemaComponent {
   public func definition(context: Context = .init(dialect: .draft2020_12)) -> Schema {
-    Schema(definedBy: schemaValue, context: context)
+    Schema(definedBy: schemaValue.value, context: context)
   }
 
   public func parse(
@@ -73,7 +73,7 @@ extension JSONSchemaComponent {
   ) throws(ParseAndValidateIssue) -> Output {
     let schema =
       validationContext.isDefault
-      ? DefinitionCache.schema(definedBy: schemaValue)
+      ? DefinitionCache.schema(definedBy: schemaValue.value)
       : definition(context: validationContext.independentContext())
     let evaluation = schema.evaluate(value)
     let parsingResult = ParsingScope.$current.withValue(

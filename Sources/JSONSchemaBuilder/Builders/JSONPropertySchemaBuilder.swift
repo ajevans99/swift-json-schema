@@ -81,6 +81,36 @@ public struct PropertyTuple<each Property: JSONPropertyComponent>: PropertyColle
   public func validate(
     _ dictionary: [JSONKey: JSONValue]
   ) -> Parsed<(repeat (each Property).Output), ParseIssue> {
-    zip(repeat (each property).parse(dictionary))
+    // This is the same as zipping all the results, but it looks up fewer types while the program
+    // runs, and it doesn't copy the outputs.
+    var errors: [ParseIssue] = []
+    var parsedCount = 0
+    func parse<Prop: JSONPropertyComponent>(_ property: Prop) throws -> Prop.Output {
+      parsedCount += 1
+      switch property.parse(dictionary) {
+      case .valid(let output): return output
+      case .invalid(let issues):
+        errors = issues
+        throw Invalid()
+      }
+    }
+
+    do {
+      let outputs = (repeat try parse(each property))
+      return .valid(outputs)
+    } catch {
+      // The properties after the first invalid one may have errors too.
+      func collectErrors<Prop: JSONPropertyComponent>(_ property: Prop) {
+        guard parsedCount == 0 else {
+          parsedCount -= 1
+          return
+        }
+        if case .invalid(let issues) = property.parse(dictionary) {
+          errors.append(contentsOf: issues)
+        }
+      }
+      repeat collectErrors(each property)
+      return .invalid(errors)
+    }
   }
 }

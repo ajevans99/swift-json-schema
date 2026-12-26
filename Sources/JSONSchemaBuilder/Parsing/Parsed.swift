@@ -6,6 +6,7 @@ public enum Parsed<Value, Error: Swift.Error> {
 
   static func error(_ error: Error) -> Self { .invalid([error]) }
 
+  @inline(__always)
   public func map<ValueOfResult>(
     _ transform: (Value) -> ValueOfResult
   ) -> Parsed<ValueOfResult, Error> {
@@ -15,6 +16,7 @@ public enum Parsed<Value, Error: Swift.Error> {
     }
   }
 
+  @inline(__always)
   public func flatMap<ValueOfResult>(
     _ transform: (Value) -> Parsed<ValueOfResult, Error>
   ) -> Parsed<ValueOfResult, Error> {

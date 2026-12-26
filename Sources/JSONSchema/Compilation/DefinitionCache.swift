@@ -1,20 +1,19 @@
-import JSONSchema
+import OrderedJSON
 
 /// Remembers the definitions that values were parsed with.
 ///
 /// Types build their components again whenever someone asks for their schema, so parsing would
 /// otherwise compile the same definition for each value, which takes longer than parsing most of
 /// them.
-enum DefinitionCache {
+package enum DefinitionCache {
   /// How many definitions to keep. Few programs parse values of more types over and over.
   private static let capacity = 64
   private static let schemas = LockIsolated<[UInt64: Schema]>([:])
 
   /// The schema with a definition, in a context without remote schemas or format validators.
-  static func schema(definedBy definition: SchemaValue) -> Schema {
-    let value = definition.value
-    let hash = value.quickHash
-    if let known = schemas.read({ $0[hash] }), known.rawSchema.isIdentical(to: value) {
+  package static func schema(definedBy definition: JSONValue) -> Schema {
+    let hash = definition.quickHash
+    if let known = schemas.read({ $0[hash] }), known.rawSchema.isIdentical(to: definition) {
       return known
     }
 
@@ -28,9 +27,10 @@ enum DefinitionCache {
 }
 
 extension Schema {
-  init(definedBy definition: SchemaValue, context: Context) {
+  /// Creates a schema that rejects everything if its definition is invalid.
+  package init(definedBy definition: JSONValue, context: Context) {
     do {
-      self = try Schema(rawSchema: definition.value, location: .init(), context: context)
+      self = try Schema(rawSchema: definition, location: .init(), context: context)
     } catch {
       // If schema construction fails (e.g., vocabulary issues), fall back to a false schema.
       // This conservative default maintains previous behavior.

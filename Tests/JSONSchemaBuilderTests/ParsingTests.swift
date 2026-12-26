@@ -252,3 +252,70 @@ struct RepeatedParsingTests {
     }
   }
 }
+
+struct PropertyParsingTests {
+  private final class Counter: Sendable {
+    private let counts = LockIsolated<[String: Int]>([:])
+    var values: [String: Int] { counts.read { $0 } }
+    func count(_ name: String) { counts.withLock { $0[name, default: 0] += 1 } }
+  }
+
+  /// All properties are parsed exactly once, and all errors are reported in order.
+  @Test func propertiesAfterAnInvalidOneAreParsedToo() {
+    let counter = Counter()
+    func property(
+      _ name: String
+    )
+      -> JSONPropertyComponents.CompactMap<
+        JSONProperty<JSONComponents.CompactMap<JSONInteger, Int>>, Int
+      >
+    {
+      JSONProperty(key: name) {
+        JSONInteger()
+          .compactMap {
+            counter.count(name)
+            return $0 > 0 ? $0 : nil
+          }
+      }
+      .required()
+    }
+    let object = JSONObject {
+      property("a")
+      property("b")
+      property("c")
+      property("d")
+      property("e")
+    }
+
+    let parsed = object.parse(["a": 1, "b": 0, "c": 3, "e": -1])
+    #expect(
+      parsed.errors == [
+        .compactMapValueNil(value: 0),
+        .missingRequiredProperty(property: "d"),
+        .compactMapValueNil(value: -1),
+      ]
+    )
+    #expect(counter.values == ["a": 1, "b": 1, "c": 1, "e": 1])
+  }
+
+  @Test func requiredPropertiesCanBeNull() {
+    let object = JSONObject {
+      JSONProperty(key: "a") { JSONInteger().orNull(style: .type) }.required()
+    }
+    #expect(object.parse(["a": nil]).value == .some(nil))
+    #expect(object.parse(["a": 1]).value == .some(1))
+    #expect(object.parse([:]).errors == [.missingRequiredProperty(property: "a")])
+  }
+
+  @Test func optionalPropertiesCanBeNullOrMissing() {
+    let object = JSONObject {
+      JSONProperty(key: "a") { JSONInteger().orNull(style: .type) }.flatMapOptional()
+    }
+    #expect(object.parse(["a": nil]).value == .some(nil))
+    #expect(object.parse(["a": 1]).value == .some(1))
+    #expect(object.parse([:]).value == .some(nil))
+    #expect(
+      object.parse(["a": "b"]).errors == [.typeMismatch(expected: .integer, actual: "b")]
+    )
+  }
+}

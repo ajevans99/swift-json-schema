@@ -28,6 +28,7 @@ public struct JSONArray<T: JSONSchemaComponent>: JSONSchemaComponent {
   private func parseItems(_ value: JSONValue) -> Parsed<[T.Output], ParseIssue> {
     if case .array(let array) = value {
       var outputs: [T.Output] = []
+      outputs.reserveCapacity(array.count)
       var errors: [ParseIssue] = []
       for (index, item) in array.enumerated() {
         switch ParsingScope.parse(

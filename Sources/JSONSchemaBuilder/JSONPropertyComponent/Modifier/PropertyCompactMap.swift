@@ -8,14 +8,20 @@ extension JSONPropertyComponent {
   public func compactMap<NewOutput>(
     _ transform: @Sendable @escaping (Output) -> NewOutput?
   ) -> JSONPropertyComponents.CompactMap<Self, NewOutput> {
-    .init(upstream: self, transform: transform)
+    .init(upstream: self, parser: .transforming(transform))
   }
 }
 
 extension JSONPropertyComponents {
   public struct CompactMap<Upstream: JSONPropertyComponent, NewOutput>: JSONPropertyComponent {
+    enum Parser {
+      case transforming(@Sendable (Upstream.Output) -> NewOutput?)
+      /// Does the same as transforming the output of upstream, in less time.
+      case direct((Upstream, [JSONKey: JSONValue]) -> Parsed<NewOutput, ParseIssue>)
+    }
+
     let upstream: Upstream
-    let transform: @Sendable (Upstream.Output) -> NewOutput?
+    let parser: Parser
 
     public var key: String { upstream.key }
 
@@ -24,6 +30,18 @@ extension JSONPropertyComponents {
     public var value: Upstream.Value { upstream.value }
 
     public func parse(_ input: [JSONKey: JSONValue]) -> Parsed<NewOutput, ParseIssue> {
+      switch parser {
+      case .transforming(let transform): parse(input, transform: transform)
+      case .direct(let parse): parse(upstream, input)
+      }
+    }
+
+    // Inlining this would look up its types even if it isn't needed.
+    @inline(never)
+    private func parse(
+      _ input: [JSONKey: JSONValue],
+      transform: @Sendable (Upstream.Output) -> NewOutput?
+    ) -> Parsed<NewOutput, ParseIssue> {
       switch upstream.parse(input) {
       case .valid(let output):
         guard let newOutput = transform(output) else {

@@ -4,50 +4,29 @@ enum ParsingScope {
   /// Where parsing is, as a class because it changes all the time.
   final class State: Sendable {
     let evaluation: SchemaEvaluation?
-    let context: Context
-    let rootSchema: JSONValue
-    let allowsIndependentEvaluation: Bool
-    /// The evaluation of a whole document, if the root schema is one.
-    private let document: SchemaEvaluation?
-    /// The components of types that references have led to. Recursive types would otherwise build
-    /// theirs for each value.
-    private let components: LockIsolated<[ObjectIdentifier: SharedComponent]>
+    private let document: Document
+    private let parent: State?
+    private let isTargetOfReference: Bool
+
+    var context: Context { document.context }
+    var rootSchema: JSONValue { document.rootSchema }
 
     init(evaluation: SchemaEvaluation, context: Context, rootSchema: JSONValue? = nil) {
       self.evaluation = evaluation
-      self.context = context
-      self.rootSchema = rootSchema ?? evaluation.schema
-      self.allowsIndependentEvaluation = !Self.hasCustomVocabulary(evaluation.schema)
-      self.document = rootSchema == nil ? evaluation : nil
-      self.components = LockIsolated([:])
+      self.document = Document(
+        evaluation: rootSchema == nil ? evaluation : nil,
+        context: context,
+        rootSchema: rootSchema ?? evaluation.schema
+      )
+      self.parent = nil
+      self.isTargetOfReference = false
     }
 
     private init(evaluation: SchemaEvaluation?, parent: State, throughReference: Bool) {
       self.evaluation = evaluation
-      self.context = parent.context
-      self.rootSchema = parent.rootSchema
       self.document = parent.document
-      self.components = parent.components
-      if throughReference {
-        // A document has been looked through as a whole. Others have to be too.
-        self.allowsIndependentEvaluation =
-          parent.allowsIndependentEvaluation
-          && evaluation.map {
-            parent.document?.isInSameDocument(as: $0) == true
-              || !Self.hasCustomVocabulary($0.schema)
-          } ?? false
-      } else {
-        self.allowsIndependentEvaluation = parent.allowsIndependentEvaluation
-      }
-    }
-
-    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
-    func schema<T: Schemable>(of type: T.Type) -> T.Schema {
-      let id = ObjectIdentifier(type)
-      if let known = components.read({ $0[id] })?.component as? T.Schema { return known }
-      let schema = T.schema
-      components.withLock { $0[id] = SharedComponent(schema) }
-      return schema
+      self.parent = parent
+      self.isTargetOfReference = throughReference
     }
 
     func descending(
@@ -57,12 +36,66 @@ enum ParsingScope {
       State(evaluation: evaluation, parent: self, throughReference: throughReference)
     }
 
+    /// Whether a schema that doesn't refer to anything around it means the same on its own.
+    var allowsIndependentEvaluation: Bool {
+      // Looking through the root schema and the targets of references covers everything in between.
+      guard let parent else { return !Self.hasCustomVocabulary(evaluation) }
+      guard parent.allowsIndependentEvaluation else { return false }
+      guard isTargetOfReference else { return true }
+      return evaluation.map { document.evaluation?.isInSameDocument(as: $0) == true } == true
+        || !Self.hasCustomVocabulary(evaluation)
+    }
+
+    private static func hasCustomVocabulary(_ evaluation: SchemaEvaluation?) -> Bool {
+      evaluation.map { hasCustomVocabulary($0.schema) } ?? true
+    }
+
     static func hasCustomVocabulary(_ value: JSONValue) -> Bool {
       containsScopeKeyword(value) { keyword, value in
         keyword == "$vocabulary"
           || (keyword == "$schema" && value != .string(Dialect.draft2020_12.rawValue))
       }
     }
+
+    /// The schema of a type that a reference has led to.
+    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
+    func schema<T: Schemable>(of type: T.Type) -> T.Schema { document.schema(of: type) }
+  }
+
+  /// What is the same everywhere in a document.
+  private final class Document: Sendable {
+    /// The evaluation of the whole document, if the root schema is one.
+    let evaluation: SchemaEvaluation?
+    let context: Context
+    let rootSchema: JSONValue
+    /// The schemas of types that references have led to, by type. Recursive types would otherwise
+    /// build theirs for each value.
+    private let schemas = SharedInstances()
+
+    init(evaluation: SchemaEvaluation?, context: Context, rootSchema: JSONValue) {
+      self.evaluation = evaluation
+      self.context = context
+      self.rootSchema = rootSchema
+    }
+
+    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
+    func schema<T: Schemable>(of type: T.Type) -> T.Schema {
+      let id = ObjectIdentifier(type)
+      if let known = schemas[id] {
+        // Casting an existential would take longer than parsing many values.
+        return unsafeDowncast(known, to: SharedSchema<T.Schema>.self).schema
+      }
+      let schema = T.schema
+      schemas[id] = SharedSchema(schema)
+      return schema
+    }
+  }
+
+  /// Components aren't `Sendable`, but these are only read, and only while parsing one document.
+  private final class SharedSchema<Schema>: @unchecked Sendable {
+    let schema: Schema
+
+    init(_ schema: Schema) { self.schema = schema }
   }
 
   @TaskLocal static var current: State?
@@ -74,13 +107,14 @@ enum ParsingScope {
 
   @TaskLocal static var propertyLocation: PropertyLocation?
 
+  @inline(__always)
   static func withRoot<Component: JSONSchemaComponent, Result>(
     _ component: Component,
     value: JSONValue,
     operation: () -> Result
   ) -> Result {
     guard current == nil else { return operation() }
-    let schema = DefinitionCache.schema(definedBy: component.schemaValue)
+    let schema = DefinitionCache.schema(definedBy: component.schemaValue.value)
     return $current.withValue(
       State(evaluation: schema.evaluate(value), context: schema.context),
       operation: operation
@@ -96,6 +130,26 @@ enum ParsingScope {
     appliedTo part: JSONPointer.Component? = nil
   ) -> Parsed<Component.Output, ParseIssue> {
     guard !isIndependentOfScope(Component.self), let current else { return component.parse(value) }
+    return parse(
+      component,
+      value: value,
+      keyword: keyword,
+      at: member,
+      appliedTo: part,
+      in: current
+    )
+  }
+
+  // Inlining this would look up its types even if it isn't needed.
+  @inline(never)
+  private static func parse<Component: JSONSchemaComponent>(
+    _ component: Component,
+    value: JSONValue,
+    keyword: String,
+    at member: JSONPointer.Component?,
+    appliedTo part: JSONPointer.Component?,
+    in current: State
+  ) -> Parsed<Component.Output, ParseIssue> {
     let child = current.evaluation?
       .child(of: keyword, at: member, appliedTo: part, instance: value)
     return $current.withValue(current.descending(to: child)) {
@@ -126,8 +180,9 @@ enum ParsingScope {
     ) {
     case .failure(let error): return .failure(error)
     case .success(let evaluation):
-      let result = evaluation.result
-      guard result.isValid else { return .success(.error(.runtimeValidationIssue(result))) }
+      if let failure = evaluation.failure {
+        return .success(.error(.runtimeValidationIssue(failure)))
+      }
       return .success(
         $current.withValue(current?.descending(to: evaluation)) { component.parse(value) }
       )
