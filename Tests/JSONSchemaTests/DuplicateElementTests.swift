@@ -29,6 +29,16 @@ struct DuplicateElementTests {
     #expect(!(distinct + [element, ["a": [1, ["c": 2, "d": 3]], "b": 1]]).hasDuplicates)
   }
 
+  /// Values that share a place in a hash table have to be told apart one after the other.
+  @Test(arguments: [
+    ("", ""), ("id-", ""), ("member-", ""), ("https://example.com/items/", ""), ("user", "@e.com"),
+  ])
+  func spreadsSimilarStrings(prefix: String, suffix: String) {
+    let values = (0 ..< 1_000).map { JSONValue.string("\(prefix)\($0)\(suffix)") }
+    // Random places would leave about 790 different ones.
+    #expect(Set(values.map { $0.quickHash % 2_048 }).count > 650)
+  }
+
   /// All numbers with a huge exponent have the same quick hash.
   @Test func survivesCollisions() throws {
     let numbers = try (0 ..< 500)

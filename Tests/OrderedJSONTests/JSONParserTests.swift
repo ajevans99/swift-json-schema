@@ -46,6 +46,15 @@ struct JSONParserTests {
 
   // MARK: - Strings & escapes
 
+  /// The parser recognizes repeated keys by some of their characters. These only differ in others.
+  @Test func distinguishesSimilarKeys() throws {
+    let keys = (10 ..< 60).map { "aaaaaaaa\($0)aaaaaabbbbbbbbcccccccccccccccc" }
+    let records = (keys + keys).map { "{\"\($0)\": \"\($0)\"}" }
+    let value = try JSONValue.parse("[\(records.joined(separator: ","))]")
+    #expect(value.array?.map { $0.object?.keys.map(\.rawValue) } == (keys + keys).map { [$0] })
+    #expect(value.array?.map { $0.object?.values.first?.string } == keys + keys)
+  }
+
   @Test func parsesStandardEscapes() throws {
     let value = try JSONValue.parse(#""line1\nline2\ttab\\backslash\"quote""#)
     #expect(value == .string("line1\nline2\ttab\\backslash\"quote"))

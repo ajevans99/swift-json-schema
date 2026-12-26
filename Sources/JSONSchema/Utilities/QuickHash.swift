@@ -9,8 +9,10 @@ struct QuickHash {
 
   @inline(__always)
   mutating func combine(_ word: UInt64) {
-    value = (value ^ word) &* 0xFF51_AFD7_ED55_8CCD
-    value ^= value >> 32
+    // The upper half of the product matters. Strings often only differ in their last characters,
+    // and the lower bits of the lower half don't depend on those.
+    let product = (value ^ word).multipliedFullWidth(by: 0x9E37_79B9_7F4A_7C15)
+    value = product.high ^ product.low
   }
 
   @inline(__always)

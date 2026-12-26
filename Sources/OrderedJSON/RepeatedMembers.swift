@@ -20,6 +20,8 @@ struct KeyCache: ~Copyable {
   private static let capacity = 512
   /// Twice the capacity, so that probing stays short.
   private static let slotCount = 1024
+  /// Comparing a key with more others takes longer than creating it again.
+  private static let probeLimit = 8
 
   private let bytes: UnsafeBufferPointer<UInt8>
   private var entries: UnsafeMutablePointer<Entry>?
@@ -71,7 +73,10 @@ struct KeyCache: ~Copyable {
     }
 
     var slot = hash(at: start, count: length) % Self.slotCount
+    var probeCount = 0
     while slots[slot] >= 0 {
+      guard probeCount < Self.probeLimit else { return makeKey(at: start, length: length) }
+      probeCount += 1
       let candidate = Int(slots[slot])
       if entries[candidate].length == length,
         isEqual(start, entries[candidate].offset, count: length)
@@ -83,8 +88,7 @@ struct KeyCache: ~Copyable {
       slot = (slot + 1) % Self.slotCount
     }
 
-    let characters = UnsafeBufferPointer(rebasing: bytes[start ..< start + length])
-    let key = JSONKey(String(decoding: characters, as: UTF8.self))
+    let key = makeKey(at: start, length: length)
     if let length = Int32(exactly: length) {
       (entries + count).initialize(to: Entry(key: key, offset: start, length: length, next: 0))
       slots[slot] = Int16(count)
@@ -93,6 +97,11 @@ struct KeyCache: ~Copyable {
       count += 1
     }
     return key
+  }
+
+  private func makeKey(at start: Int, length: Int) -> JSONKey {
+    let characters = UnsafeBufferPointer(rebasing: bytes[start ..< start + length])
+    return JSONKey(String(decoding: characters, as: UTF8.self))
   }
 
   /// Compares `count` bytes at two positions, of which `earlier` comes first in the input.
@@ -113,7 +122,7 @@ struct KeyCache: ~Copyable {
       && word(position + count - 8) == word(earlier + count - 8)
   }
 
-  /// Hashes the first and last eight bytes, which is enough to tell the keys of a document apart.
+  /// Hashes the first, middle, and last eight bytes, which is enough to tell most keys apart.
   private func hash(at start: Int, count: Int) -> Int {
     let key = UnsafeRawPointer(bytes.baseAddress.unsafelyUnwrapped) + start
     var first: UInt64 = 0
@@ -121,14 +130,20 @@ struct KeyCache: ~Copyable {
     if count >= 8 {
       first = key.loadUnaligned(as: UInt64.self)
       last = key.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+      if count > 16 {
+        let middle = key.loadUnaligned(fromByteOffset: count / 2 - 4, as: UInt64.self)
+        first ^= middle &* 0xC2B2_AE3D_27D4_EB4F
+      }
     } else {
       for offset in 0 ..< count {
         first = first << 8 | UInt64(key.load(fromByteOffset: offset, as: UInt8.self))
       }
     }
-    var hash = (first ^ UInt64(truncatingIfNeeded: count)) &* 0x9E37_79B9_7F4A_7C15
-    hash ^= last &* 0xC2B2_AE3D_27D4_EB4F
-    return Int((hash ^ hash >> 32) >> 16 & 0xFFFF)
+    // The upper half of the product matters. Keys often only differ in their last characters, and
+    // the lower bits of the lower half don't depend on those.
+    let product = (first ^ UInt64(truncatingIfNeeded: count))
+      .multipliedFullWidth(by: last ^ 0x9E37_79B9_7F4A_7C15)
+    return Int((product.high ^ product.low) & 0xFFFF)
   }
 }
 
