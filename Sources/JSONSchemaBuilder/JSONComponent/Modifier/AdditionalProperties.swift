@@ -53,10 +53,10 @@ extension JSONComponents {
       let patternProperties =
         enclosingSchema?[Keywords.PatternProperties.name]?.object
         ?? schemaValue[Keywords.PatternProperties.name]?.object ?? [:]
-      var patterns: [Regex<AnyRegexOutput>] = []
+      var patterns: [SchemaPattern] = []
       for pattern in patternProperties.keys {
         do {
-          patterns.append(try compileSchemaRegex(pattern.rawValue))
+          patterns.append(try SchemaPattern(pattern.rawValue))
         } catch {
           return .error(
             .invalidRegularExpression(pattern: pattern.rawValue, reason: String(describing: error))
@@ -70,7 +70,7 @@ extension JSONComponents {
       var collision: JSONKeyConversionError?
       for (key, value) in dictionary
       where declaredProperties[key] == nil
-        && !patterns.contains(where: { key.rawValue.firstMatch(of: $0) != nil })
+        && !patterns.contains(where: { $0.matches(key.rawValue) })
       {
         switch ParsingScope.parse(
           additionalPropertiesSchema,

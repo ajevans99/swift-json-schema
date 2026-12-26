@@ -373,31 +373,23 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    nonisolated(unsafe)
-      private let regex: Regex<AnyRegexOutput>?
-    private let isUncompilable: Bool
+    private let pattern: String?
+    /// `nil` if the pattern isn't valid.
+    private let compiledPattern: SchemaPattern?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-
-      if let patternString = value.string {
-        self.regex = try? compileSchemaRegex(patternString)
-        self.isUncompilable = regex == nil
-      } else {
-        self.regex = nil
-        self.isUncompilable = false
-      }
+      self.pattern = value.string
+      self.compiledPattern = pattern.flatMap { try? SchemaPattern($0) }
     }
 
     func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .string(let string) = instance else { return nil }
+      guard case .string(let string) = instance, let pattern else { return nil }
       // Fail closed: a pattern that can't be compiled can't be satisfied.
-      if isUncompilable {
-        return .invalidPattern(pattern: value.string ?? "")
-      }
-      guard let regex, string.firstMatch(of: regex) == nil else { return nil }
-      return .patternMismatch(string: string, pattern: value.string ?? "")
+      guard let compiledPattern else { return .invalidPattern(pattern: pattern) }
+      return compiledPattern.matches(string)
+        ? nil : .patternMismatch(string: string, pattern: pattern)
     }
   }
 

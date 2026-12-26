@@ -331,23 +331,22 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    nonisolated(unsafe)
-      private let patterns: [(Regex<AnyRegexOutput>, any EvaluableSchema)]
+    private let patterns: [(pattern: SchemaPattern, schema: any EvaluableSchema)]
     private let uncompilablePattern: String?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
 
-      var patterns: [(Regex<AnyRegexOutput>, any EvaluableSchema)] = []
+      var patterns: [(pattern: SchemaPattern, schema: any EvaluableSchema)] = []
       var uncompilablePattern: String?
-      for (pattern, rawSchema) in value.object ?? [:] {
-        guard let regex = try? compileSchemaRegex(pattern.rawValue) else {
-          uncompilablePattern = uncompilablePattern ?? pattern.rawValue
+      for (name, rawSchema) in value.object ?? [:] {
+        guard let pattern = try? SchemaPattern(name.rawValue) else {
+          uncompilablePattern = uncompilablePattern ?? name.rawValue
           continue
         }
-        if let schema = try? context.compile(rawSchema, in: Self.name, at: .key(pattern)) {
-          patterns.append((regex, schema))
+        if let schema = try? context.compile(rawSchema, in: Self.name, at: .key(name)) {
+          patterns.append((pattern, schema))
         }
       }
       self.patterns = patterns
@@ -373,7 +372,7 @@ extension Keywords {
       for position in 0 ..< members.count {
         let name = members.keys[position].rawValue
         var isMatched = false
-        for (regex, schema) in patterns where name.firstMatch(of: regex) != nil {
+        for (pattern, schema) in patterns where pattern.matches(name) {
           let outcome = evaluation.apply(schema, to: members.values[position], at: position)
           if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
           isMatched = true

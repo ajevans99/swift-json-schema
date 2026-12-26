@@ -56,9 +56,9 @@ extension JSONComponents {
 
       var matches = [JSONKey: PatternPropertiesParseResult<PatternProps.Output>.Match]()
       for (patternString, _) in patternPropertiesSchema.schemaValue.object ?? [:] {
-        let regex: Regex<AnyRegexOutput>
+        let pattern: SchemaPattern
         do {
-          regex = try compileSchemaRegex(patternString.rawValue)
+          pattern = try SchemaPattern(patternString.rawValue)
         } catch {
           return .error(
             .invalidRegularExpression(
@@ -67,7 +67,7 @@ extension JSONComponents {
             )
           )
         }
-        for (key, value) in dict where key.rawValue.firstMatch(of: regex) != nil {
+        for (key, value) in dict where pattern.matches(key.rawValue) {
           let singleKeyDict = [patternString: value]
           let parsed = ParsingScope.$propertyLocation.withValue(
             .init(keyword: Keywords.PatternProperties.name, instanceKey: key.rawValue)
