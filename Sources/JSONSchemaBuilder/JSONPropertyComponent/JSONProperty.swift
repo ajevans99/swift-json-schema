@@ -45,7 +45,7 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
     with parser: inout ComponentParser
   ) throws(ComponentFailure) -> Value.Output? {
     let name = JSONKey(key)
-    guard let member = input.members[name] else { return nil }
+    guard let member = input.value(named: name) else { return nil }
     return try output(of: member, named: name, with: &parser)
   }
 
@@ -54,7 +54,7 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
     with parser: inout ComponentParser
   ) throws(ComponentFailure) -> Value.Output {
     let name = JSONKey(key)
-    guard let member = input.members[name] else {
+    guard let member = input.value(named: name) else {
       throw parser.failure(.missingRequiredProperty(property: key))
     }
     return try output(of: member, named: name, with: &parser)
@@ -66,7 +66,7 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
     orWhenMissing missingOutput: () -> Value.Output
   ) throws(ComponentFailure) -> Value.Output {
     let name = JSONKey(key)
-    guard let member = input.members[name] else { return missingOutput() }
+    guard let member = input.value(named: name) else { return missingOutput() }
     return try output(of: member, named: name, with: &parser)
   }
 

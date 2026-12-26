@@ -40,7 +40,9 @@ public struct ComponentFailure: Error {}
 /// The members of an object that properties are parsed from.
 @_documentation(visibility: internal)
 public struct PropertyInput {
-  let members: JSONValue.Object
+  private let members: JSONValue.Object
+  /// The position after the last member that was asked for.
+  private var nextPosition = 0
   /// The members in the form that components outside of the library need.
   private(set) lazy var dictionary: [JSONKey: JSONValue] = {
     var dictionary = [JSONKey: JSONValue](minimumCapacity: members.count)
@@ -53,6 +55,18 @@ public struct PropertyInput {
   init(_ dictionary: [JSONKey: JSONValue]) {
     self.members = JSONValue.Object(uniqueKeysWithValues: dictionary.lazy.map { ($0, $1) })
     self.dictionary = dictionary
+  }
+
+  /// The value of a member.
+  mutating func value(named name: JSONKey) -> JSONValue? {
+    // Objects usually have their members in the order that the properties were declared in.
+    if nextPosition < members.count, members.keys[nextPosition] == name {
+      nextPosition += 1
+      return members.values[nextPosition - 1]
+    }
+    guard let position = members.index(forKey: name) else { return nil }
+    nextPosition = position + 1
+    return members.values[position]
   }
 }
 

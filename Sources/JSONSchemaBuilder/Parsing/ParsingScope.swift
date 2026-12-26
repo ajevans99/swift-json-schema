@@ -103,7 +103,8 @@ struct ParsingScope: Sendable {
 
   @inline(__always)
   mutating func leave(to mark: Mark) {
-    steps.removeLast(steps.count - mark.count)
+    // Removing several at once takes much longer, even if there is only one.
+    while steps.count > mark.count { steps.removeLast() }
     propertyLocation = mark.propertyLocation
   }
 
