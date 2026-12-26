@@ -581,7 +581,7 @@ struct ReferenceResolver {
 
 extension String {
   /// Whether a reference is `#`, or a `#` and a pointer that means the same in a URL and on its own.
-  fileprivate var isPlainPointerFragment: Bool {
+  var isPlainPointerFragment: Bool {
     var characters = utf8.makeIterator()
     guard characters.next() == UInt8(ascii: "#") else { return false }
     guard let first = characters.next() else { return true }
@@ -593,7 +593,7 @@ extension String {
   }
 
   /// Whether a reference is a `#` and an anchor whose name means the same in a URL and on its own.
-  fileprivate var isPlainNameFragment: Bool {
+  var isPlainNameFragment: Bool {
     let name = utf8.dropFirst()
     return first == "#" && !name.isEmpty
       && name.allSatisfy {

@@ -119,9 +119,7 @@ extension KeywordContext {
   /// Registers an anchor for the schema object, unless its name can't be part of a URL.
   @discardableResult
   fileprivate func registerAnchor(_ name: String) -> Bool {
-    var components = URLComponents(url: uri, resolvingAgainstBaseURL: true)
-    components?.fragment = name
-    guard let url = components?.url else { return false }
+    guard let url = resource.location(ofAnchor: name) else { return false }
     context.registerAnchor(url, named: name, at: position.pointer)
     return true
   }

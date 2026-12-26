@@ -14,6 +14,8 @@ final class ReferenceLinker: Sendable {
   nonisolated(unsafe) private var isFinished = false
   /// Whether all references that an evaluation can get to have been connected.
   nonisolated(unsafe) private(set) var isComplete = true
+  /// Whether references inside the document that are only a fragment lead into it.
+  nonisolated(unsafe) private(set) var isIdentified = false
   /// The risks that references turned out not to have.
   nonisolated(unsafe) private(set) var excludedRisks: EvaluationRisks = []
 
@@ -31,9 +33,8 @@ final class ReferenceLinker: Sendable {
       references = []
     }
     guard !references.isEmpty else { return }
-    guard root.definitionCount <= Self.definitionLimit,
-      root.context.identifies(root, in: document)
-    else {
+    isIdentified = root.context.identifies(root, in: document)
+    guard root.definitionCount <= Self.definitionLimit, isIdentified else {
       isComplete = false
       return
     }

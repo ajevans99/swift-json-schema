@@ -47,6 +47,14 @@ final class SchemaResource: Sendable {
     return locationPrefix.flatMap { URL(string: $0 + fragment) }
   }
 
+  /// The location that references find an anchor of the resource by, unless its name can't be part
+  /// of a URL.
+  func location(ofAnchor name: String) -> URL? {
+    var components = URLComponents(url: uri, resolvingAgainstBaseURL: true)
+    components?.fragment = name
+    return components?.url
+  }
+
   private var locationPrefix: String? {
     if let known = state.read({ $0.locationPrefix }) { return known }
     let prefix = JSONPointer().absoluteLocation(relativeTo: url)?.absoluteString

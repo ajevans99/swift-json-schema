@@ -15,6 +15,8 @@ public struct Schema: ValidatableSchema {
     let excludedRisks: EvaluationRisks
     /// The version of the context's anchors when it was created.
     let anchorVersion: Int
+    /// Whether references that are only a fragment lead into the schema.
+    let isIdentified: Bool
     /// Where earlier evaluations found references to lead, unless all of them are connected.
     let references: LockIsolated<ResolvedReferences>?
 
@@ -25,6 +27,7 @@ public struct Schema: ValidatableSchema {
       self.isRepeatable = context.hasOnlyDefaultFormatValidators
       self.excludedRisks = linker?.excludedRisks ?? []
       self.anchorVersion = context.dynamicAnchorVersion
+      self.isIdentified = linker?.isIdentified ?? false
       self.references =
         linker?.isComplete == true || !context.hasReferences
         ? nil : LockIsolated(ResolvedReferences())
@@ -137,6 +140,11 @@ public struct Schema: ValidatableSchema {
     if evaluation.isUndecided {
       evaluation = Evaluation(isRecording: true)
       outcome = evaluate(instance, with: schema, in: &evaluation)
+    } else if outcome == .invalid, let references = storage.references,
+      evaluation.resolvedReferences.areSelfContained == nil
+    {
+      let areSelfContained = hasSelfContainedReferences
+      references.withLock { $0.areSelfContained = areSelfContained }
     }
     return ValidationResult(
       EvaluationReport(
@@ -150,6 +158,16 @@ public struct Schema: ValidatableSchema {
       ),
       outcome: outcome
     )
+  }
+
+  private var hasSelfContainedReferences: Bool {
+    storage.isIdentified
+      && ReferenceSurvey(
+        document: rawSchema,
+        resource: schema.resource,
+        context: schema.context
+      )
+      .isSelfContained
   }
 
   // MARK: - Evaluation
@@ -266,12 +284,20 @@ public struct Schema: ValidatableSchema {
           ?? storage.evaluationContext._withUnsafeGuaranteedRef { $0.dynamicAnchorVersion }
       )
       for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
+      // Following a reference can load a document or make anchors known, which others may need.
+      // Errors also have to be about what the references meant when the instance was validated.
+      if evaluation.resolvedReferences.areSelfContained != true {
+        evaluation.continueAfterFailures()
+      }
       let result = body(&evaluation)
 
       let references = evaluation.resolvedReferences
       if references.changeCount > knownChangeCount {
         sharedReferences.withLock {
-          if $0.changeCount < references.changeCount { $0 = references }
+          guard $0.changeCount < references.changeCount else { return }
+          let areSelfContained = $0.areSelfContained
+          $0 = references
+          $0.areSelfContained = areSelfContained
         }
       }
       return result

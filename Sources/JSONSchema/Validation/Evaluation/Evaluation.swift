@@ -100,6 +100,9 @@ package struct Evaluation: ~Copyable {
     !isRecording && !location.evaluated.isTracked && risks.isSubset(of: excludedRisks)
   }
 
+  /// Goes on after a failure that settles the outcome, as far as something with risks follows.
+  mutating func continueAfterFailures() { isFailureFinal = false }
+
   /// Runs `body`, which applies subschemas that the instance can be valid without.
   @inline(__always)
   mutating func attempt<Result>(_ body: (inout Evaluation) -> Result) -> Result {

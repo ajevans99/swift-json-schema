@@ -164,6 +164,40 @@ struct ChangingContextTests {
     #expect(after.errors == nil)
   }
 
+  /// The type is wrong already, but errors also have to say what the reference meant back then.
+  @Test func errorsThatAreReadAfterADocumentWasAdded() throws {
+    let context = Context(dialect: .draft2020_12)
+    let schema = try Schema(
+      rawSchema: ["$ref": "https://example.com/address", "type": "string"],
+      context: context,
+      baseURI: #require(URL(string: "https://example.com/order"))
+    )
+    let result = schema.validate(1)
+    _ = try Schema(
+      rawSchema: common,
+      context: context,
+      baseURI: #require(URL(string: "https://example.com/common"))
+    )
+    expectErrors(result, ["$ref", "type"])
+    expectErrors(schema.validate(1), ["$ref", "type", "type"])
+  }
+
+  /// `parts` isn't a keyword, so the anchor inside it is only known once a reference leads there.
+  @Test func anchorsThatAreFoundByInvalidInstances() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "required": ["id"],
+        "properties": ["name": ["$ref": "#name"], "alias": ["$ref": "#/parts/name"]],
+        "parts": ["name": ["$anchor": "name", "type": "string"]],
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    #expect(!schema.validate(["id": 1, "name": "a"]).isValid)
+    #expect(!schema.validate(["alias": "a"]).isValid)
+    #expect(schema.validate(["id": 1, "name": "a"]).isValid)
+    expectErrors(schema.validate(["name": 1]), ["properties", "$ref", "type", "required"])
+  }
+
   @Test func concurrentEvaluationsDescribeTheirOwnOutcome() async throws {
     for _ in 0 ..< 20 {
       let schema = try Schema(

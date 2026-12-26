@@ -12,6 +12,9 @@ struct ResolvedReferences: Sendable {
   private var targets = IdentityTable<Target>()
   /// How many times a target was added or replaced.
   private(set) var changeCount = 0
+  /// Whether none of the schema's references has any effect on others, or the other way around.
+  /// That is only looked into once it matters.
+  var areSelfContained: Bool?
 
   subscript(reference: ObjectIdentifier) -> Target? {
     @inline(__always)
