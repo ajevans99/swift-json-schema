@@ -12,16 +12,18 @@ extension EvaluatedKeyword {
     var evaluation = Evaluation()
     let outcome = evaluate(instance, beside: &siblings, in: &evaluation)
     let report = EvaluationReport(
-      schema: BooleanSchema(schemaValue: true, location: .init(), context: context.context)
-        .asSchema(),
+      schema: Schema(accepting: true),
       instance: instance,
       rootLocation: .init(),
       instanceLocation: .init(),
       log: evaluation.log
     )
     annotations = report.annotations ?? []
-    if outcome != .valid, case .issue(let issue)? = evaluation.log.failures.last?.reason {
-      throw issue
+    guard outcome != .valid, let failure = evaluation.log.failures.last else { return }
+    switch failure.reason {
+    case .described(let detail): throw failure.source.issue(with: instance, detail: Int(detail))
+    case .issue(let issue): throw issue
+    case .incomplete, .referenceLoop: throw .evaluationFailed(errors: [])
     }
   }
 

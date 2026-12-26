@@ -61,14 +61,13 @@ public final class Context: Sendable {
     registry.read { $0.dynamicAnchorVersion }
   }
 
+  /// Whether any schema of the context contains a reference.
+  var hasReferences: Bool {
+    registry.read { $0.hasReferences }
+  }
+
   /// Validators used when the ``Keywords.Format`` keyword is present.
-  private var lockedFormatValidators: LockIsolated<[String: any FormatValidator]> {
-    storage.formats
-  }
-  var formatValidators: [String: any FormatValidator] {
-    get { lockedFormatValidators.read { $0 } }
-    set { lockedFormatValidators.withLock { $0 = newValue } }
-  }
+  var formatValidators: [String: any FormatValidator] { storage.formats }
 
   /// Identifies a schema compiled for a dynamic anchor found in a dynamic scope.
   struct DynamicTargetKey: Hashable, Sendable {
@@ -89,9 +88,10 @@ public final class Context: Sendable {
     var referenceTargets: [URL: Schema] = [:]
     var dynamicTargets: [DynamicTargetKey: Schema] = [:]
     /// Targets that were part of a compiled document.
-    var compiledTargets: [ObjectIdentifier: any EvaluableSchema] = [:]
+    var compiledTargets: [ObjectIdentifier: CompiledSchema] = [:]
     var anchors: [URL: JSONPointer] = [:]
     var hasPointerLikeAnchors = false
+    var hasReferences = false
   }
 
   /// Public schemas retain storage. Cached compiled graphs borrow it, so storage
@@ -100,14 +100,12 @@ public final class Context: Sendable {
   private final class Storage: Sendable {
     let registry: LockIsolated<Registry>
     let remotes: LockIsolated<[String: JSONValue]>
-    let formats: LockIsolated<[String: any FormatValidator]>
+    let formats: [String: any FormatValidator]
 
     init(dialect: Dialect, remotes: [String: JSONValue], formats: [any FormatValidator]) {
       self.registry = LockIsolated(Registry(dialect: dialect))
       self.remotes = LockIsolated(remotes)
-      self.formats = LockIsolated(
-        Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
-      )
+      self.formats = Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
     }
   }
 
@@ -152,7 +150,7 @@ public final class Context: Sendable {
   }
 
   /// Keeps the target of a reference alive as long as the storage.
-  func retainReferenceTarget(_ schema: any EvaluableSchema) {
+  func retainReferenceTarget(_ schema: CompiledSchema) {
     registry.withLock { $0.compiledTargets[ObjectIdentifier(schema)] = schema }
   }
 
@@ -199,12 +197,16 @@ public final class Context: Sendable {
     }
   }
 
+  func registerReference() {
+    registry.withLock { $0.hasReferences = true }
+  }
+
   func registerDynamicAnchor(_ name: String, at location: JSONPointer, baseURI: URL) {
     let document = baseURI.withoutFragment ?? baseURI
     registry.withLock {
       let anchors = $0.dynamicAnchors[document] ?? ResourceAnchors()
       guard anchors[name] == nil else { return }
-      let anchor = ResourceAnchors.Anchor(pointer: location, baseURI: baseURI)
+      let anchor = ResourceAnchor(pointer: location, baseURI: baseURI)
       $0.dynamicAnchors[document] = anchors.adding(anchor, named: name)
       $0.dynamicAnchorVersion += 1
     }

@@ -34,6 +34,10 @@ package struct Evaluation: ~Copyable {
 
   /// The dynamic scope, outermost first.
   var dynamicScope = DynamicScope()
+  /// Where references lead, including the ones that earlier evaluations have followed.
+  var resolvedReferences = ResolvedReferences()
+  /// Where references lead that depend on the dynamic scope.
+  var resolvedDynamicReferences = ResolvedReferences()
   /// The references that led here, outermost first.
   private var activeReferences: ContiguousArray<ActiveReference> = []
 
@@ -45,7 +49,7 @@ package struct Evaluation: ~Copyable {
 
   /// Applies a subschema to the instance that its parent is being applied to.
   mutating func apply(
-    _ schema: any EvaluableSchema,
+    _ schema: CompiledSchema,
     to instance: JSONValue,
     keepingAnnotations policy: AnnotationPolicy = .ifValid,
     reference: String? = nil
@@ -78,7 +82,7 @@ package struct Evaluation: ~Copyable {
   /// Applies a subschema to a member or element of the instance that its parent is being
   /// applied to.
   mutating func apply(
-    _ schema: any EvaluableSchema,
+    _ schema: CompiledSchema,
     to child: JSONValue,
     at position: Int,
     keepingAnnotations policy: AnnotationPolicy = .ifValid
@@ -92,7 +96,7 @@ package struct Evaluation: ~Copyable {
 
   /// Applies a subschema to the name of a member. The result is located at the member.
   mutating func apply(
-    _ schema: any EvaluableSchema,
+    _ schema: CompiledSchema,
     toName name: JSONKey,
     at position: Int
   ) -> Outcome {
@@ -177,33 +181,28 @@ package struct Evaluation: ~Copyable {
 
   var failureCount: Int { log.failures.count }
 
-  /// Records that a schema or keyword failed, because of the failures since `cause` if given.
+  /// Records that a schema or keyword failed, because of the failures since `cause` if given. The
+  /// source can describe the failure from the instance and the detail.
   mutating func fail(
     _ source: any FailureSource,
-    _ issue: ValidationIssue,
+    detail: Int = 0,
     causedByFailuresSince cause: Int? = nil,
-    target: (any EvaluableSchema)? = nil
+    target: Unmanaged<CompiledSchema>? = nil
   ) -> Outcome {
-    log.failures.append(
-      EvaluationLog.Failure(
-        source: source,
-        reason: .issue(issue),
-        path: currentPath(),
-        count: Int32(truncatingIfNeeded: log.failures.count - (cause ?? log.failures.count) + 1),
-        target: target
-      )
-    )
+    let reason = EvaluationLog.Failure.Reason.described(detail: Int32(truncatingIfNeeded: detail))
+    record(source, reason, since: cause ?? log.failures.count, target: target)
+    return .invalid
+  }
+
+  /// Records that a keyword failed because of an issue that it can't work out again.
+  mutating func fail(_ keyword: any FailureSource, _ issue: ValidationIssue) -> Outcome {
+    record(keyword, .issue(issue), since: log.failures.count)
     return issue.isEvaluationFailure ? .incomplete : .invalid
   }
 
   /// The outcome of a keyword that fails if any subschema it applied since `mark` did.
-  mutating func conclude(_ keyword: some FailureSource & Keyword, since mark: Int) -> Outcome {
-    guard log.failures.count > mark else { return .valid }
-    return fail(
-      keyword,
-      .keywordFailure(keyword: type(of: keyword).name, errors: []),
-      causedByFailuresSince: mark
-    )
+  mutating func conclude(_ keyword: any FailureSource, since mark: Int) -> Outcome {
+    log.failures.count > mark ? fail(keyword, causedByFailuresSince: mark) : .valid
   }
 
   /// The outcome of a keyword whose last subschema couldn't be evaluated. That is all there is to
@@ -211,15 +210,28 @@ package struct Evaluation: ~Copyable {
   mutating func abandon(
     _ keyword: any FailureSource,
     since mark: Int,
-    target: (any EvaluableSchema)? = nil
+    target: Unmanaged<CompiledSchema>? = nil
   ) -> Outcome {
     let cause = Int(log.failures.last?.count ?? 0)
     log.failures.removeSubrange(mark ..< log.failures.count - cause)
-    return fail(
-      keyword,
-      .evaluationFailed(errors: []),
-      causedByFailuresSince: mark,
-      target: target
+    record(keyword, .incomplete, since: mark, target: target)
+    return .incomplete
+  }
+
+  private mutating func record(
+    _ source: any FailureSource,
+    _ reason: EvaluationLog.Failure.Reason,
+    since cause: Int,
+    target: Unmanaged<CompiledSchema>? = nil
+  ) {
+    log.failures.append(
+      EvaluationLog.Failure(
+        source: source,
+        reason: reason,
+        path: currentPath(),
+        count: Int32(truncatingIfNeeded: log.failures.count - cause + 1),
+        target: target
+      )
     )
   }
 
@@ -261,7 +273,7 @@ package struct Evaluation: ~Copyable {
 
   /// A reference that is being followed.
   private struct ActiveReference {
-    let target: any EvaluableSchema
+    let target: Unmanaged<CompiledSchema>
     /// How deep in the instance the reference was followed.
     let depth: Int
     let scopeCount: Int
@@ -271,7 +283,7 @@ package struct Evaluation: ~Copyable {
   /// that is still in progress.
   mutating func follow(
     _ reference: String,
-    to target: any EvaluableSchema,
+    to target: CompiledSchema,
     instance: JSONValue
   ) -> Outcome? {
     log.mayRepeatAnnotations = true
@@ -285,7 +297,7 @@ package struct Evaluation: ~Copyable {
     let depth = enclosingLocations.count
     for active in activeReferences.reversed() {
       guard active.depth == depth else { break }
-      if active.target.isSameSchema(as: target),
+      if active.target._withUnsafeGuaranteedRef({ $0.isSameSchema(as: target) }),
         // An anchor that has since come into scope can lead a `$dynamicRef` elsewhere.
         !dynamicScope.hasNewAnchors(in: target.context, since: active.scopeCount)
       {
@@ -294,7 +306,11 @@ package struct Evaluation: ~Copyable {
     }
 
     activeReferences.append(
-      ActiveReference(target: target, depth: depth, scopeCount: dynamicScope.count)
+      ActiveReference(
+        target: Unmanaged.passUnretained(target),
+        depth: depth,
+        scopeCount: dynamicScope.count
+      )
     )
     let outcome = apply(target, to: instance, reference: reference)
     activeReferences.removeLast()
@@ -305,15 +321,7 @@ package struct Evaluation: ~Copyable {
   /// no outcome, so it must not count as a failure that `not` could turn into success.
   mutating func failLoop(_ keyword: any FailureSource) -> Outcome {
     let mark = log.failures.count
-    log.failures.append(
-      EvaluationLog.Failure(
-        source: keyword,
-        reason: .referenceLoop,
-        path: currentPath(),
-        count: 1,
-        target: nil
-      )
-    )
+    record(keyword, .referenceLoop, since: mark)
     return abandon(keyword, since: mark)
   }
 
@@ -321,7 +329,7 @@ package struct Evaluation: ~Copyable {
 
   /// A completed evaluation of a subschema, with its part of the log.
   struct RecordedEvaluation {
-    let schema: any EvaluableSchema
+    let schema: CompiledSchema
     let instance: JSONValue
     let outcome: Outcome
     let path: Int32
@@ -340,7 +348,7 @@ package struct Evaluation: ~Copyable {
   }
 
   private mutating func record(
-    _ schema: any EvaluableSchema,
+    _ schema: CompiledSchema,
     instance: JSONValue,
     reference: String?
   ) -> Outcome {

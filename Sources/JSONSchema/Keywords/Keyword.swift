@@ -35,7 +35,7 @@ extension Keyword {
 protocol SubschemaContainer: Keyword {
   /// Returns a compiled schema that is a member or element of the value, or the value itself if
   /// there is no member. Invalid schemas and any that the keyword can't find are `nil`.
-  func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)?
+  func subschema(at member: JSONPointer.Component?) -> CompiledSchema?
 }
 
 /// A keyword that asserts or annotates something about an instance.
@@ -51,29 +51,25 @@ package protocol EvaluatedKeyword: Keyword {
 
 extension EvaluatedKeyword {
   package var evaluated: (any EvaluatedKeyword)? { self }
+}
+
+extension FailureSource where Self: EvaluatedKeyword {
+  /// By default, a keyword fails because of its subschemas.
+  func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+    .keywordFailure(keyword: Self.name, errors: [])
+  }
 
   func makeError(
     _ failure: EvaluationLog.Failure,
-    at instanceLocation: JSONPointer,
+    at instanceLocation: InstanceLocations.Location,
     causes: [ValidationError]
   ) -> ValidationError {
+    let issue: ValidationIssue
     switch failure.reason {
-    case .issue(let issue):
-      let location = context.errorLocation(of: Self.name)
-      var causes = causes
-      if let target = failure.target {
-        let base = target.location
-        causes = causes.map {
-          $0.prefixedKeywordLocation(with: location.pointer, removingBase: base)
-        }
-      }
-      return issue.adding(causes: causes)
-        .makeValidationError(
-          keyword: Self.name,
-          keywordLocation: location.pointer,
-          absoluteKeywordLocation: location.url,
-          instanceLocation: instanceLocation
-        )
+    case .described(let detail):
+      issue = self.issue(with: instanceLocation.instance, detail: Int(detail))
+    case .issue(let recorded): issue = recorded
+    case .incomplete: issue = .evaluationFailed(errors: [])
     case .referenceLoop:
       let location = context.annotationLocation(of: Self.name)
       return ValidationError(
@@ -82,8 +78,24 @@ extension EvaluatedKeyword {
           "Cannot evaluate '\(Self.name)': '\(value.string ?? "")' is an infinite reference loop",
         keywordLocation: location.pointer,
         absoluteKeywordLocation: location.url,
-        instanceLocation: instanceLocation
+        instanceLocation: instanceLocation.pointer
       )
     }
+
+    let location = context.errorLocation(of: Self.name)
+    var causes = causes
+    if let target = failure.target {
+      let base = target.takeUnretainedValue().location
+      causes = causes.map {
+        $0.prefixedKeywordLocation(with: location.pointer, removingBase: base)
+      }
+    }
+    return issue.adding(causes: causes)
+      .makeValidationError(
+        keyword: Self.name,
+        keywordLocation: location.pointer,
+        absoluteKeywordLocation: location.url,
+        instanceLocation: instanceLocation.pointer
+      )
   }
 }

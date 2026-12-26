@@ -68,12 +68,9 @@ struct SchemaTests {
       ],
       "required": ["name", "age"],
     ]
-    let schema = try #require(
-      try Schema(rawSchema: rawSchema, context: Context(dialect: .draft2020_12)).schema
-        as? ObjectSchema
-    )
+    let schema = try Schema(rawSchema: rawSchema, context: Context(dialect: .draft2020_12))
 
-    #expect(rawSchema.object?.keys.count == schema.keywords.count)
+    #expect(rawSchema.object?.keys.count == schema.schema.keywords.count)
   }
 
   @Test func defsAndRefs() throws {

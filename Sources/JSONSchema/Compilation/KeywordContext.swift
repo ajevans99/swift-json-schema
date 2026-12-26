@@ -77,8 +77,8 @@ package final class KeywordContext: Sendable {
     in keyword: String,
     at member: JSONPointer.Component? = nil,
     isFreeOfIdentifiers: Bool = false
-  ) throws(SchemaIssue) -> any EvaluableSchema {
-    try Schema.compile(
+  ) throws(SchemaIssue) -> CompiledSchema {
+    try CompiledSchema(
       rawSchema,
       at: .inside(self, keyword: keyword, member: member),
       in: resource,
@@ -89,10 +89,10 @@ package final class KeywordContext: Sendable {
   }
 
   /// Compiles the value of a keyword. An invalid schema accepts everything.
-  func compileValue(_ rawSchema: JSONValue, of keyword: String) -> any EvaluableSchema {
+  func compileValue(_ rawSchema: JSONValue, of keyword: String) -> CompiledSchema {
     if let schema = try? compile(rawSchema, in: keyword) { return schema }
-    return BooleanSchema(
-      true,
+    return CompiledSchema(
+      accepting: true,
       at: .inside(self, keyword: keyword),
       in: resource,
       context: context
@@ -100,9 +100,9 @@ package final class KeywordContext: Sendable {
   }
 
   /// Compiles the elements of the value of a keyword, except for invalid schemas.
-  func compileElements(_ value: JSONValue, of keyword: String) -> [any EvaluableSchema] {
+  func compileElements(_ value: JSONValue, of keyword: String) -> [CompiledSchema] {
     guard case .array(let elements) = value else { return [] }
-    var schemas: [any EvaluableSchema] = []
+    var schemas: [CompiledSchema] = []
     schemas.reserveCapacity(elements.count)
     for (index, element) in elements.enumerated() {
       if let schema = try? compile(element, in: keyword, at: .index(index)) {
@@ -116,9 +116,9 @@ package final class KeywordContext: Sendable {
   func compileMembers(
     _ value: JSONValue,
     of keyword: String
-  ) -> [(name: JSONKey, schema: any EvaluableSchema)] {
+  ) -> [(name: JSONKey, schema: CompiledSchema)] {
     guard case .object(let members) = value else { return [] }
-    var schemas: [(name: JSONKey, schema: any EvaluableSchema)] = []
+    var schemas: [(name: JSONKey, schema: CompiledSchema)] = []
     schemas.reserveCapacity(members.count)
     for (name, member) in members {
       if let schema = try? compile(member, in: keyword, at: .key(name)) {

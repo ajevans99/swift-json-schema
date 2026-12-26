@@ -24,12 +24,7 @@ extension JSONSchemaComponent {
     } catch {
       // If schema construction fails (e.g., vocabulary issues), fall back to a false schema.
       // This conservative default maintains previous behavior.
-      return BooleanSchema(
-        schemaValue: false,
-        location: .init(),
-        context: context
-      )
-      .asSchema()
+      return Schema(accepting: false, context: context)
     }
   }
 

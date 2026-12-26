@@ -52,8 +52,12 @@ struct EvaluationLog: Sendable {
 
   struct Failure: Sendable {
     enum Reason: Sendable {
-      /// Issues that are caused by other failures don't list them.
-      case issue(ValidationIssue)
+      /// The source can describe the failure from the instance and this detail. It doesn't have to
+      /// unless someone reads the error.
+      case described(detail: Int32)
+      indirect case issue(ValidationIssue)
+      /// A subschema couldn't be evaluated.
+      case incomplete
       case referenceLoop
     }
 
@@ -65,7 +69,7 @@ struct EvaluationLog: Sendable {
     /// directly before it, and itself.
     let count: Int32
     /// The target of a reference, for failures caused by applying it.
-    unowned(unsafe) let target: (any EvaluableSchema)?
+    let target: Unmanaged<CompiledSchema>?
   }
 
   var paths: ContiguousArray<PathStep> = []
@@ -88,9 +92,13 @@ protocol AnnotatingKeyword: AnyObject, Sendable {
 
 /// A schema or keyword that can fail.
 protocol FailureSource: AnyObject, Sendable {
+  /// Describes a failure that was recorded without an issue. It doesn't list the failures that
+  /// caused it.
+  func issue(with instance: JSONValue, detail: Int) -> ValidationIssue
+
   func makeError(
     _ failure: EvaluationLog.Failure,
-    at instanceLocation: JSONPointer,
+    at location: InstanceLocations.Location,
     causes: [ValidationError]
   ) -> ValidationError
 }

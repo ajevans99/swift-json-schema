@@ -15,7 +15,7 @@ struct EvaluationReport: Sendable {
   var errors: [ValidationError]? {
     guard !log.failures.isEmpty else {
       // The result of a boolean schema always has a list.
-      return schema.schema is BooleanSchema ? [] : nil
+      return schema.schema.isBoolean ? [] : nil
     }
     var locations = InstanceLocations(self)
     return errors(in: 0 ..< log.failures.count, at: &locations)
@@ -53,7 +53,7 @@ struct EvaluationReport: Sendable {
         let failure = log.failures[index]
         return failure.source.makeError(
           failure,
-          at: locations[failure.path].pointer,
+          at: locations[failure.path],
           causes: errors(in: index + 1 - Int(failure.count) ..< index, at: &locations)
         )
       }

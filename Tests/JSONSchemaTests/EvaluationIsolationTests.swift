@@ -5,12 +5,12 @@ import Testing
 
 struct EvaluationIsolationTests {
   @Test func dynamicScopeKeepsContextsApart() throws {
-    func schema(_ name: String, in context: Context) throws -> ObjectSchema {
-      let schema = try Schema(
+    func schema(_ name: String, in context: Context) throws -> CompiledSchema {
+      try Schema(
         rawSchema: ["$id": .string("https://example.com/\(name)"), "$dynamicAnchor": "item"],
         context: context
       )
-      return try #require(schema.schema as? ObjectSchema)
+      .schema
     }
     let context = Context(dialect: .draft2020_12)
     let other = Context(dialect: .draft2020_12)

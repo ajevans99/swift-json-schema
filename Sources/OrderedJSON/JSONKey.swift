@@ -20,6 +20,9 @@ public struct JSONKey: RawRepresentable, Hashable, Sendable, ExpressibleByString
   // Equal UTF-8 bytes means equal Unicode scalars. Both operations work on the bytes directly:
   // they skip String's canonical-equivalence work, so non-ASCII keys are faster than String keys.
   public static func == (lhs: Self, rhs: Self) -> Bool {
+    // Short strings with the same characters usually have the same representation, and long ones
+    // often share their storage.
+    if lhs.hasSameRepresentation(as: rhs) { return true }
     let fast = lhs.rawValue.utf8.withContiguousStorageIfAvailable { l in
       rhs.rawValue.utf8.withContiguousStorageIfAvailable { r in
         l.count == r.count
@@ -29,6 +32,14 @@ public struct JSONKey: RawRepresentable, Hashable, Sendable, ExpressibleByString
     }
     if let fast, let fast { return fast }
     return lhs.rawValue.utf8.elementsEqual(rhs.rawValue.utf8)
+  }
+
+  private func hasSameRepresentation(as other: Self) -> Bool {
+    withUnsafeBytes(of: rawValue) { lhs in
+      withUnsafeBytes(of: other.rawValue) { rhs in
+        memcmp(lhs.baseAddress!, rhs.baseAddress!, MemoryLayout<String>.size) == 0
+      }
+    }
   }
 
   public func hash(into hasher: inout Hasher) {

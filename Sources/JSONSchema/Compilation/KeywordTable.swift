@@ -4,7 +4,7 @@ import OrderedCollections
 struct KeywordTable: Sendable {
   let types: [any Keyword.Type]
   let names: [JSONKey]
-  private let orders: [JSONKey: Int]
+  private let orders: NameTable
 
   // The keywords that affect how a schema object is compiled.
   let schema: Int
@@ -15,8 +15,8 @@ struct KeywordTable: Sendable {
   init(_ types: [any Keyword.Type]) {
     precondition(types.count <= UInt64.bitWidth)
     let names = types.map { JSONKey($0.name) }
-    let orders = Dictionary(uniqueKeysWithValues: zip(names, names.indices))
-    func order(of keyword: any Keyword.Type) -> Int { orders[JSONKey(keyword.name)]! }
+    let orders = NameTable(names)
+    func order(of keyword: any Keyword.Type) -> Int { orders.position(of: JSONKey(keyword.name))! }
     self.types = types
     self.names = names
     self.orders = orders
@@ -26,7 +26,7 @@ struct KeywordTable: Sendable {
     self.minContains = order(of: Keywords.MinContains.self)
   }
 
-  func order(of name: JSONKey) -> Int? { orders[name] }
+  func order(of name: JSONKey) -> Int? { orders.position(of: name) }
 
   /// The keywords to ignore if only some vocabularies are active. The ones that decide which are
   /// always apply.

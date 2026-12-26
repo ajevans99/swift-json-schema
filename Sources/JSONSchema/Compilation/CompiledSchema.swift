@@ -1,0 +1,269 @@
+import Foundation
+
+/// A schema, or a schema inside another one, in the form that evaluations use.
+///
+/// Threads that evaluate the same schema share it, so evaluations avoid retaining any part of it.
+final class CompiledSchema: Sendable {
+  let rawSchema: JSONValue
+  let context: Context
+  let position: SchemaPosition
+  /// The resource around the schema, which its own `$id` is relative to.
+  let base: SchemaResource
+  /// The resource that the schema belongs to, which it may be the root of.
+  let resource: SchemaResource
+  let keywords: [any Keyword]
+  /// Whether a keyword applies another schema to the same instance, as every step of a reference
+  /// loop must.
+  let appliesInPlace: Bool
+
+  /// What a boolean schema says about every instance.
+  private let verdict: Bool?
+  /// The keywords that evaluation involves, in the order it needs them.
+  private let evaluatedKeywords: ContiguousArray<any EvaluatedKeyword>
+  /// Keywords without a definition, which are annotations with their own value, sorted by name.
+  private let unknownKeywords: ContiguousArray<UnknownKeyword>
+  private let allowsNoMatches: Bool
+
+  /// Whether its keywords or those of the schemas inside it may be limited by a vocabulary.
+  private let inheritsVocabularies: Bool
+  private let limitsVocabularies: Bool
+
+  // Only accessed through `resource.synchronized`.
+  nonisolated(unsafe) private var knownLocation: KeywordContext.Location?
+
+  var location: JSONPointer { position.pointer }
+  var documentURL: URL { base.url }
+  var uri: URL { resource.uri }
+  var isBoolean: Bool { verdict != nil }
+
+  /// Compiles a schema and everything inside it.
+  convenience init(
+    _ rawSchema: JSONValue,
+    at position: SchemaPosition,
+    in base: SchemaResource,
+    context: Context,
+    inactiveKeywords: KeywordOrders? = nil,
+    isFreeOfIdentifiers: Bool = false
+  ) throws(SchemaIssue) {
+    switch rawSchema {
+    case .boolean(let verdict):
+      self.init(accepting: verdict, at: position, in: base, context: context)
+    case .object(let schemaValue):
+      try self.init(
+        schemaValue,
+        at: position,
+        in: base,
+        context: context,
+        inactiveKeywords: inactiveKeywords,
+        isFreeOfIdentifiers: isFreeOfIdentifiers
+      )
+    default:
+      throw .schemaShouldBeBooleanOrObject
+    }
+  }
+
+  init(
+    accepting verdict: Bool,
+    at position: SchemaPosition,
+    in base: SchemaResource,
+    context: Context
+  ) {
+    self.rawSchema = .boolean(verdict)
+    self.context = context
+    self.position = position
+    self.base = base
+    self.resource = base
+    self.keywords = []
+    self.appliesInPlace = false
+    self.verdict = verdict
+    self.evaluatedKeywords = []
+    self.unknownKeywords = []
+    self.allowsNoMatches = false
+    self.inheritsVocabularies = false
+    self.limitsVocabularies = false
+  }
+
+  private init(
+    _ schemaValue: JSONValue.Object,
+    at position: SchemaPosition,
+    in base: SchemaResource,
+    context: Context,
+    inactiveKeywords inherited: KeywordOrders?,
+    isFreeOfIdentifiers: Bool
+  ) throws(SchemaIssue) {
+    // Find out which keywords there are, so that they can be compiled in the order of the table.
+    let table = context.dialect.keywordTable
+    var known = KeywordOrders()
+    for name in schemaValue.keys {
+      if let order = table.order(of: name) { known.insert(order) }
+    }
+    func value(_ order: Int) -> JSONValue? {
+      known.contains(order) ? schemaValue[table.names[order]] : nil
+    }
+
+    var inactive = inherited
+    if let value = value(table.schema),
+      let vocabularies = Keywords.SchemaKeyword.vocabularies(of: value, in: context)
+    {
+      inactive = table.inactiveKeywords(vocabularies: vocabularies)
+    }
+    if let value = value(table.vocabulary) {
+      inactive = table.inactiveKeywords(
+        vocabularies: try Keywords.Vocabulary.vocabularies(in: value, dialect: context.dialect)
+      )
+    }
+    if let inactive { known.subtract(inactive) }
+
+    var resource = base
+    if let id = value(table.identifier)?.string,
+      let uri = URL(string: id, relativeTo: base.uri)?.absoluteURL
+    {
+      context.registerIdentifier(
+        uri,
+        location: .init(document: base.url, pointer: position.pointer)
+      )
+      resource = SchemaResource(uri: uri)
+    }
+
+    let keywordContext = KeywordContext(
+      context: context,
+      position: position,
+      resource: resource,
+      inactiveKeywords: inactive,
+      isFreeOfIdentifiers: isFreeOfIdentifiers
+    )
+    var keywords: [any Keyword] = []
+    keywords.reserveCapacity(known.count)
+    var evaluatedKeywords: ContiguousArray<any EvaluatedKeyword> = []
+    evaluatedKeywords.reserveCapacity(known.count)
+    var appliesInPlace = false
+    for order in known {
+      let type = table.types[order]
+      let keyword = type.init(value: schemaValue[table.names[order]]!, context: keywordContext)
+      keyword.register()
+      keywords.append(keyword)
+      if let evaluated = keyword.evaluated { evaluatedKeywords.append(evaluated) }
+      if type.appliesInPlace { appliesInPlace = true }
+    }
+
+    if case .root(let pointer) = position, pointer.isRoot, !known.contains(table.identifier) {
+      context.registerIdentifier(base.uri, location: .init(document: base.url, pointer: pointer))
+    }
+
+    var unknownKeywords: ContiguousArray<UnknownKeyword> = []
+    if known.count < schemaValue.count {
+      let names = schemaValue.keys.filter { table.order(of: $0).map(known.contains) != true }
+      for name in names.sorted() {
+        unknownKeywords.append(
+          UnknownKeyword(name: name.rawValue, value: schemaValue[name]!, context: keywordContext)
+        )
+      }
+    }
+
+    self.rawSchema = .object(schemaValue)
+    self.context = context
+    self.position = position
+    self.base = base
+    self.resource = resource
+    self.keywords = keywords
+    self.appliesInPlace = appliesInPlace
+    self.verdict = nil
+    self.evaluatedKeywords = evaluatedKeywords
+    self.unknownKeywords = unknownKeywords
+    self.allowsNoMatches = value(table.minContains)?.exactInteger == 0
+    self.inheritsVocabularies = inherited != nil
+    self.limitsVocabularies = inactive != nil
+  }
+
+  /// Whether both were compiled from the same place, which can happen more than once.
+  func isSameSchema(as other: CompiledSchema) -> Bool {
+    if self === other { return true }
+    // Resources belong to a single compilation, which compiles every schema once.
+    if base === other.base { return false }
+    return position.isSame(as: other.position) && base.url == other.base.url
+      && context.sharesStorage(with: other.context)
+  }
+
+  /// The schema that a pointer leads to from this one, if compiling it separately would yield
+  /// the same.
+  func subschema(at path: ArraySlice<JSONPointer.Component>) -> CompiledSchema? {
+    guard let name = path.first?.key.rawValue else { return inheritsVocabularies ? nil : self }
+    // References aren't subject to the vocabularies of the schemas around their target.
+    guard !limitsVocabularies,
+      let keyword = keywords.first(where: { type(of: $0).name == name })
+        as? any SubschemaContainer
+    else { return nil }
+
+    let rest = path.dropFirst()
+    if let schema = keyword.subschema(at: nil) { return schema.subschema(at: rest) }
+    guard let member = rest.first,
+      // On the way to a target, any `$id` counts as an identifier, even if it is only the name
+      // of a member. Leave that to the reference resolver.
+      keyword.value.object?[Keywords.Identifier.name]?.string == nil
+    else { return nil }
+    return keyword.subschema(at: member)?.subschema(at: rest.dropFirst())
+  }
+
+  func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {
+    if let verdict {
+      return verdict
+        ? .valid : evaluation.fail(self)
+    }
+
+    let scope = evaluation.dynamicScope.enter(self)
+
+    var siblings = SiblingResults(
+      firstAnnotation: evaluation.annotationCount,
+      allowsNoMatches: allowsNoMatches
+    )
+    var outcome = Evaluation.Outcome.valid
+    for keyword in evaluatedKeywords {
+      let result = keyword.evaluate(instance, beside: &siblings, in: &evaluation)
+      if result != .valid {
+        outcome = result
+        if result == .incomplete { break }
+      }
+    }
+    for keyword in unknownKeywords {
+      evaluation.annotate(keyword)
+    }
+
+    evaluation.dynamicScope.leave(to: scope)
+    return outcome
+  }
+}
+
+extension CompiledSchema: FailureSource {
+  /// The location of the schema in terms of its resource's URI.
+  var absoluteLocation: URL? { resolvedLocation.url }
+
+  private var resolvedLocation: KeywordContext.Location {
+    if let known = resource.synchronized({ knownLocation }) { return known }
+
+    let pointer = position.pointer
+    let location = KeywordContext.Location(pointer: pointer, url: resource.location(of: pointer))
+    resource.synchronized { knownLocation = location }
+    return location
+  }
+
+  // Only boolean schemas fail themselves. Others do through their keywords.
+
+  func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+    .keywordFailure(keyword: "boolean", errors: [])
+  }
+
+  func makeError(
+    _ failure: EvaluationLog.Failure,
+    at instanceLocation: InstanceLocations.Location,
+    causes: [ValidationError]
+  ) -> ValidationError {
+    let location = resolvedLocation
+    return ValidationError(
+      keyword: "boolean",
+      message: "",
+      keywordLocation: location.pointer,
+      absoluteKeywordLocation: location.url,
+      instanceLocation: instanceLocation.pointer
+    )
+  }
+}

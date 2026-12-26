@@ -26,7 +26,7 @@ struct SchemaLifetimeTests {
       )
       context = owner
       let schema = try Schema(rawSchema: JSONValue.parse(document), context: owner)
-      compiledContext = (schema.schema as? ObjectSchema)?.context
+      compiledContext = schema.schema.context
       _ = schema.validate(["child": ["child": [:]]])
       _ = schema.validate("hello")
       #expect(context != nil)
@@ -87,10 +87,18 @@ struct SchemaLifetimeTests {
     do {
       let configuration = LifetimeValidator()
       validator = configuration
-      let schema = try Dialect.draft2020_12.loadMetaSchema()
+      let metaSchema = try Dialect.draft2020_12.loadMetaSchema()
+      let schema = try Schema(
+        rawSchema: metaSchema.rawSchema,
+        context: Context(
+          dialect: .draft2020_12,
+          remoteSchema: metaSchema.context.remoteSchemaStorage,
+          formatValidators: [configuration]
+        ),
+        baseURI: metaSchema.documentURL
+      )
       context = schema.context
-      compiledContext = (schema.schema as? ObjectSchema)?.context
-      schema.context.formatValidators[configuration.formatName] = configuration
+      compiledContext = schema.schema.context
       #expect(schema.validate(["type": "string"]).isValid)
       #expect(!schema.validate(["type": "invalid-type"]).isValid)
     }

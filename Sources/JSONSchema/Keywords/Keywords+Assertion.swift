@@ -1,9 +1,15 @@
 import OrderedCollections
+import OrderedJSON
 
 /// A keyword that checks the instance on its own.
+///
+/// Evaluations only find out whether it accepts an instance. What is wrong with an instance is
+/// worked out when someone reads the error, which few do: branches of `anyOf` that don't apply
+/// fail all the time.
 protocol AssertionKeyword: EvaluatedKeyword, FailureSource {
-  /// Returns what is wrong with the instance, if anything.
-  func issue(with instance: JSONValue) -> ValidationIssue?
+  func accepts(_ instance: JSONValue) -> Bool
+  /// What is wrong with an instance that the keyword doesn't accept.
+  func issue(with instance: JSONValue) -> ValidationIssue
 }
 
 extension AssertionKeyword {
@@ -12,9 +18,10 @@ extension AssertionKeyword {
     beside siblings: inout SiblingResults,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    guard let issue = issue(with: instance) else { return .valid }
-    return evaluation.fail(self, issue)
+    accepts(instance) ? .valid : evaluation.fail(self)
   }
+
+  func issue(with instance: JSONValue, detail: Int) -> ValidationIssue { issue(with: instance) }
 }
 
 protocol ValidationVocabularyKeyword: EvaluatedKeyword, FailureSource {}
@@ -26,65 +33,6 @@ extension ValidationVocabularyKeyword {
 }
 
 protocol ValidationKeyword: ValidationVocabularyKeyword, AssertionKeyword {}
-
-/// The value of a keyword that limits a number of things, such as `minLength`.
-enum CountBound {
-  case exact(Int)
-  /// A nonnegative integer that no count can reach.
-  case unreachable(JSONNumberLiteral)
-  case invalid
-
-  init(_ value: JSONValue) {
-    guard let bound = value.numberLiteral, bound.isInteger, bound >= JSONNumberLiteral(0) else {
-      self = .invalid
-      return
-    }
-    self = (try? bound.integerValue()).map(Self.exact) ?? .unreachable(bound)
-  }
-
-  /// Checks the least allowed count and describes a violation with `issue`.
-  func issue(
-    minimumOf count: @autoclosure () -> Int,
-    for keyword: String,
-    _ issue: (_ count: Int, _ bound: Int) -> ValidationIssue
-  ) -> ValidationIssue? {
-    switch self {
-    case .exact(let bound):
-      let count = count()
-      return count < bound ? issue(count, bound) : nil
-    case .unreachable(let bound):
-      // Reporting a representable bound instead would be misleading.
-      return .numericValidationFailure(
-        reason: "'\(keyword)' bound \(bound) is outside the representable range"
-      )
-    case .invalid:
-      return invalidBound(for: keyword)
-    }
-  }
-
-  /// Checks the greatest allowed count and describes a violation with `issue`.
-  func issue(
-    maximumOf count: @autoclosure () -> Int,
-    for keyword: String,
-    _ issue: (_ count: Int, _ bound: Int) -> ValidationIssue
-  ) -> ValidationIssue? {
-    switch self {
-    case .exact(let bound):
-      let count = count()
-      return count > bound ? issue(count, bound) : nil
-    case .unreachable:
-      return nil
-    case .invalid:
-      return invalidBound(for: keyword)
-    }
-  }
-
-  /// The issue to report for every instance, if the bound is unusable.
-  func invalidBound(for keyword: String) -> ValidationIssue? {
-    guard case .invalid = self else { return nil }
-    return .numericValidationFailure(reason: "'\(keyword)' must be a nonnegative integer")
-  }
-}
 
 protocol FormatKeyword: AssertionKeyword {}
 
@@ -101,34 +49,49 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let allowedPrimitives: [JSONType]
+    private let allowedTypes: [JSONType]
+    private let allowsString: Bool
+    private let allowsNumber: Bool
+    private let allowsInteger: Bool
+    private let allowsObject: Bool
+    private let allowsArray: Bool
+    private let allowsBoolean: Bool
+    private let allowsNull: Bool
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
 
-      self.allowedPrimitives =
+      let names =
         switch value {
-        case .array(let allowedTypes):
-          allowedTypes
-            .compactMap {
-              if case .string(let string) = $0 {
-                return string
-              }
-              return nil
-            }
-            .compactMap { JSONType(rawValue: $0) }
-        case .string(let allowedType):
-          JSONType(rawValue: allowedType).map { [$0] } ?? []
-        default:
-          []
+        case .array(let names): names.compactMap(\.string)
+        case .string(let name): [name]
+        default: [String]()
         }
+      let types = names.compactMap(JSONType.init(rawValue:))
+      self.allowedTypes = types
+      self.allowsString = types.contains(.string)
+      self.allowsNumber = types.contains(.number)
+      self.allowsInteger = types.contains(.integer)
+      self.allowsObject = types.contains(.object)
+      self.allowsArray = types.contains(.array)
+      self.allowsBoolean = types.contains(.boolean)
+      self.allowsNull = types.contains(.null)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      let instanceType = instance.primitive
-      let isValid = allowedPrimitives.contains { $0.matches(instanceType: instanceType) }
-      return isValid ? nil : .typeMismatch(expected: allowedPrimitives, actual: instanceType)
+    func accepts(_ instance: JSONValue) -> Bool {
+      switch instance {
+      case .string: allowsString
+      case .numberLiteral(let number): allowsNumber || allowsInteger && number.isInteger
+      case .object: allowsObject
+      case .array: allowsArray
+      case .boolean: allowsBoolean
+      case .null: allowsNull
+      }
+    }
+
+    func issue(with instance: JSONValue) -> ValidationIssue {
+      .typeMismatch(expected: allowedTypes, actual: instance.primitive)
     }
   }
 
@@ -138,25 +101,29 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let enumCases: [JSONValue]
+    private let strings: NameTable
+    private let otherCases: [JSONValue]
+    /// The other cases again, if there are too many to go through.
     private let indexedCases: Set<JSONValue>?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.enumCases = value.array ?? []
-      // Keep small domains allocation-free; amortize the index over repeated validations.
-      self.indexedCases = enumCases.count >= 32 ? Set(enumCases) : nil
+      let cases = value.array ?? []
+      self.strings = NameTable(cases.lazy.compactMap(\.string).map(JSONKey.init(_:)))
+      self.otherCases = cases.filter { $0.string == nil }
+      self.indexedCases = otherCases.count >= 32 ? Set(otherCases) : nil
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      let isValid: Bool
-      if let indexedCases {
-        isValid = enumCases.first == instance || indexedCases.contains(instance)
-      } else {
-        isValid = enumCases.contains(instance)
+    func accepts(_ instance: JSONValue) -> Bool {
+      if case .string(let string) = instance {
+        return strings.position(of: JSONKey(string)) != nil
       }
-      return isValid ? nil : .notEnumCase(value: instance, allowedValues: enumCases)
+      return indexedCases?.contains(instance) ?? otherCases.contains(instance)
+    }
+
+    func issue(with instance: JSONValue) -> ValidationIssue {
+      .notEnumCase(value: instance, allowedValues: value.array ?? [])
     }
   }
 
@@ -171,144 +138,276 @@ extension Keywords {
       self.context = context
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      instance == value ? nil : .constantMismatch(expected: value, actual: instance)
+    func accepts(_ instance: JSONValue) -> Bool { instance == value }
+
+    func issue(with instance: JSONValue) -> ValidationIssue {
+      .constantMismatch(expected: value, actual: instance)
     }
   }
 }
 
 // MARK: - Numbers
 
+/// The value of a keyword that limits numbers.
+struct NumericLimit {
+  let literal: JSONNumberLiteral
+  let comparable: ComparableNumber
+
+  init?(_ value: JSONValue) {
+    guard case .numberLiteral(let literal) = value else { return nil }
+    self.literal = literal
+    self.comparable = ComparableNumber(literal)
+  }
+}
+
+/// A keyword that only accepts numbers on one side of its value.
+protocol NumericLimitKeyword: ValidationVocabularyKeyword {
+  /// `nil` if the value isn't a number, which makes it impossible to evaluate any instance.
+  var limit: NumericLimit? { get }
+
+  static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool
+  static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue
+}
+
+extension NumericLimitKeyword {
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    guard let limit else {
+      return evaluation.fail(
+        self,
+        .numericValidationFailure(reason: "'\(Self.name)' must be a number")
+      )
+    }
+    guard case .numberLiteral(let number) = instance,
+      !Self.accepts(ComparableNumber(number), limit: limit.comparable)
+    else { return .valid }
+    return evaluation.fail(self)
+  }
+
+  func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+    guard case .numberLiteral(let number) = instance, let limit else {
+      preconditionFailure("Only numbers can be beyond a limit")
+    }
+    return Self.issue(with: number, limit: limit.literal)
+  }
+}
+
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-multipleof
-  package final class MultipleOf: ValidationKeyword {
+  package final class MultipleOf: ValidationVocabularyKeyword {
     package static let name = "multipleOf"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    /// `nil` if the value isn't a positive number.
     private let divisor: JSONNumberLiteral?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-
-      divisor = value.numberLiteral
+      self.divisor = value.numberLiteral.flatMap { $0 > JSONNumberLiteral(0) ? $0 : nil }
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard let divisor, divisor > JSONNumberLiteral(0) else {
-        return .numericValidationFailure(reason: "'multipleOf' must be a positive number")
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard let divisor else {
+        return evaluation.fail(
+          self,
+          .numericValidationFailure(reason: "'multipleOf' must be a positive number")
+        )
       }
-      guard case .numberLiteral(let number) = instance else { return nil }
+      guard case .numberLiteral(let number) = instance else { return .valid }
       do {
-        return try number.isMultiple(of: divisor)
-          ? nil : .notMultipleOf(number: number, multiple: divisor)
+        return try number.isMultiple(of: divisor) ? .valid : evaluation.fail(self)
       } catch {
-        return .numericValidationFailure(reason: "Cannot evaluate 'multipleOf': \(error)")
+        return evaluation.fail(
+          self,
+          .numericValidationFailure(reason: "Cannot evaluate 'multipleOf': \(error)")
+        )
       }
+    }
+
+    func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+      guard case .numberLiteral(let number) = instance, let divisor else {
+        preconditionFailure("Only numbers can have a divisor")
+      }
+      return .notMultipleOf(number: number, multiple: divisor)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maximum
-  package final class Maximum: ValidationKeyword {
+  package final class Maximum: NumericLimitKeyword {
     package static let name = "maximum"
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
+    let limit: NumericLimit?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
+      self.limit = NumericLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard let bound else {
-        return .numericValidationFailure(reason: "'maximum' must be a number")
-      }
-      guard case .numberLiteral(let number) = instance,
-        ComparableNumber(number) > bound.comparable
-      else { return nil }
-      return .exceedsMaximum(number: number, maximum: bound.literal)
+    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
+      number <= limit
+    }
+
+    static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
+      .exceedsMaximum(number: number, maximum: limit)
     }
   }
 
-  package final class ExclusiveMaximum: ValidationKeyword {
+  package final class ExclusiveMaximum: NumericLimitKeyword {
     package static let name = "exclusiveMaximum"
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
+    let limit: NumericLimit?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
+      self.limit = NumericLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard let bound else {
-        return .numericValidationFailure(reason: "'exclusiveMaximum' must be a number")
-      }
-      guard case .numberLiteral(let number) = instance,
-        ComparableNumber(number) >= bound.comparable
-      else { return nil }
-      return .exceedsExclusiveMaximum(number: number, maximum: bound.literal)
+    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
+      number < limit
+    }
+
+    static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
+      .exceedsExclusiveMaximum(number: number, maximum: limit)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minimum
-  package final class Minimum: ValidationKeyword {
+  package final class Minimum: NumericLimitKeyword {
     package static let name = "minimum"
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
+    let limit: NumericLimit?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
+      self.limit = NumericLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard let bound else {
-        return .numericValidationFailure(reason: "'minimum' must be a number")
-      }
-      guard case .numberLiteral(let number) = instance,
-        ComparableNumber(number) < bound.comparable
-      else { return nil }
-      return .belowMinimum(number: number, minimum: bound.literal)
+    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
+      number >= limit
+    }
+
+    static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
+      .belowMinimum(number: number, minimum: limit)
     }
   }
 
-  package final class ExclusiveMinimum: ValidationKeyword {
+  package final class ExclusiveMinimum: NumericLimitKeyword {
     package static let name = "exclusiveMinimum"
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
+    let limit: NumericLimit?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
+      self.limit = NumericLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard let bound else {
-        return .numericValidationFailure(reason: "'exclusiveMinimum' must be a number")
-      }
-      guard case .numberLiteral(let number) = instance,
-        ComparableNumber(number) <= bound.comparable
-      else { return nil }
-      return .belowExclusiveMinimum(number: number, minimum: bound.literal)
+    static func accepts(_ number: ComparableNumber, limit: ComparableNumber) -> Bool {
+      number > limit
+    }
+
+    static func issue(with number: JSONNumberLiteral, limit: JSONNumberLiteral) -> ValidationIssue {
+      .belowExclusiveMinimum(number: number, minimum: limit)
+    }
+  }
+}
+
+// MARK: - Counts
+
+/// The value of a keyword that limits a number of things, such as `minLength`.
+enum CountLimit {
+  case exact(Int)
+  /// A nonnegative integer that no count can reach.
+  case unreachable(JSONNumberLiteral)
+  case invalid
+
+  init(_ value: JSONValue) {
+    guard let limit = value.numberLiteral, limit.isInteger, limit >= JSONNumberLiteral(0) else {
+      self = .invalid
+      return
+    }
+    self = (try? limit.integerValue()).map(Self.exact) ?? .unreachable(limit)
+  }
+}
+
+/// A keyword that limits a number of things.
+protocol CountLimitKeyword: ValidationVocabularyKeyword {
+  var limit: CountLimit { get }
+
+  /// Whether the limit is the least allowed count rather than the greatest.
+  static var isMinimum: Bool { get }
+  /// Whether an unusable value is a problem even for instances that the keyword doesn't apply to.
+  static var alwaysNeedsValidLimit: Bool { get }
+
+  /// Whether the instance has something that can be counted.
+  static func applies(to instance: JSONValue) -> Bool
+  /// Whether the instance has no more, or no less, than `limit` of what the keyword counts.
+  static func accepts(_ instance: JSONValue, limit: Int) -> Bool
+  static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue
+}
+
+extension CountLimitKeyword {
+  static var alwaysNeedsValidLimit: Bool { true }
+
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    if case .exact(let limit) = limit {
+      return Self.accepts(instance, limit: limit) ? .valid : evaluation.fail(self)
+    }
+    guard Self.alwaysNeedsValidLimit || Self.applies(to: instance),
+      let issue = limit.problem(
+        for: Self.name,
+        isMinimum: Self.isMinimum,
+        applies: Self.applies(to: instance)
+      )
+    else { return .valid }
+    return evaluation.fail(self, issue)
+  }
+
+  func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+    guard case .exact(let limit) = limit else {
+      preconditionFailure("Only exact limits can be exceeded")
+    }
+    return Self.issue(with: instance, limit: limit)
+  }
+}
+
+extension CountLimit {
+  /// Why a limit that isn't exact makes it impossible to evaluate an instance, if it does.
+  func problem(for keyword: String, isMinimum: Bool, applies: Bool) -> ValidationIssue? {
+    switch self {
+    case .unreachable(let limit) where isMinimum && applies:
+      // Reporting a representable limit instead would be misleading.
+      .numericValidationFailure(
+        reason: "'\(keyword)' bound \(limit) is outside the representable range"
+      )
+    case .invalid:
+      .numericValidationFailure(reason: "'\(keyword)' must be a nonnegative integer")
+    default: nil
     }
   }
 }
@@ -317,52 +416,56 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxlength
-  package final class MaxLength: ValidationKeyword {
+  package final class MaxLength: CountLimitKeyword {
     package static let name = "maxLength"
+    static let isMinimum = false
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: CountBound
+    let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .string(let string) = instance else {
-        return bound.invalidBound(for: Self.name)
-      }
-      return bound.issue(maximumOf: string.unicodeScalars.count, for: Self.name) {
-        .exceedsMaxLength(string: string, maxLength: $1)
-      }
+    static func applies(to instance: JSONValue) -> Bool { instance.string != nil }
+
+    static func accepts(_ instance: JSONValue, limit: Int) -> Bool {
+      guard case .string(let string) = instance else { return true }
+      return string.hasScalars(atMost: limit)
+    }
+
+    static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue {
+      .exceedsMaxLength(string: instance.string ?? "", maxLength: limit)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minlength
-  package final class MinLength: ValidationKeyword {
+  package final class MinLength: CountLimitKeyword {
     package static let name = "minLength"
+    static let isMinimum = true
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: CountBound
+    let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .string(let string) = instance else {
-        return bound.invalidBound(for: Self.name)
-      }
-      return bound.issue(minimumOf: string.unicodeScalars.count, for: Self.name) {
-        .belowMinLength(string: string, minLength: $1)
-      }
+    static func applies(to instance: JSONValue) -> Bool { instance.string != nil }
+
+    static func accepts(_ instance: JSONValue, limit: Int) -> Bool {
+      guard case .string(let string) = instance else { return true }
+      return string.hasScalars(atLeast: limit)
+    }
+
+    static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue {
+      .belowMinLength(string: instance.string ?? "", minLength: limit)
     }
   }
 
@@ -384,12 +487,16 @@ extension Keywords {
       self.compiledPattern = pattern.flatMap { try? SchemaPattern($0) }
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .string(let string) = instance, let pattern else { return nil }
+    func accepts(_ instance: JSONValue) -> Bool {
+      guard case .string(let string) = instance, pattern != nil else { return true }
       // Fail closed: a pattern that can't be compiled can't be satisfied.
-      guard let compiledPattern else { return .invalidPattern(pattern: pattern) }
-      return compiledPattern.matches(string)
-        ? nil : .patternMismatch(string: string, pattern: pattern)
+      return compiledPattern?.matches(string) ?? false
+    }
+
+    func issue(with instance: JSONValue) -> ValidationIssue {
+      compiledPattern == nil
+        ? .invalidPattern(pattern: pattern ?? "")
+        : .patternMismatch(string: instance.string ?? "", pattern: pattern ?? "")
     }
   }
 
@@ -400,19 +507,21 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let validator: (any FormatValidator)?
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.validator = value.string.flatMap { context.context.formatValidators[$0] }
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard
-        case .string(let name) = value,
-        case .string(let string) = instance,
-        let validator = context.context.formatValidators[name],
-        !validator.validate(string)
-      else { return nil }
-      return .invalidFormat(name: name, value: string)
+    func accepts(_ instance: JSONValue) -> Bool {
+      guard let validator, case .string(let string) = instance else { return true }
+      return validator.validate(string)
+    }
+
+    func issue(with instance: JSONValue) -> ValidationIssue {
+      .invalidFormat(name: value.string ?? "", value: instance.string ?? "")
     }
 
     package func evaluate(
@@ -420,10 +529,35 @@ extension Keywords {
       beside siblings: inout SiblingResults,
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
-      if let issue = issue(with: instance) { return evaluation.fail(self, issue) }
+      guard accepts(instance) else { return evaluation.fail(self) }
       evaluation.annotate(self)
       return .valid
     }
+  }
+}
+
+extension String {
+  /// Whether the string has at least a number of Unicode scalars. Each of them takes one to four
+  /// bytes, so there is rarely a need to count them.
+  fileprivate func hasScalars(atLeast count: Int) -> Bool {
+    let size = utf8.count
+    if size < count { return false }
+    return size / 4 >= count || size - continuationByteCount >= count
+  }
+
+  fileprivate func hasScalars(atMost count: Int) -> Bool {
+    let size = utf8.count
+    return size <= count || size - continuationByteCount <= count
+  }
+
+  /// The number of bytes that aren't the first one of a scalar.
+  private var continuationByteCount: Int {
+    func count(_ bytes: UnsafeBufferPointer<UInt8>) -> Int {
+      bytes.reduce(into: 0) { $0 += $1 & 0xC0 == 0x80 ? 1 : 0 }
+    }
+    if let result = utf8.withContiguousStorageIfAvailable(count) { return result }
+    var string = self
+    return string.withUTF8(count)
   }
 }
 
@@ -431,52 +565,56 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxitems
-  package final class MaxItems: ValidationKeyword {
+  package final class MaxItems: CountLimitKeyword {
     package static let name = "maxItems"
+    static let isMinimum = false
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: CountBound
+    let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .array(let array) = instance else {
-        return bound.invalidBound(for: Self.name)
-      }
-      return bound.issue(maximumOf: array.count, for: Self.name) {
-        .exceedsMaxItems(count: $0, maxItems: $1)
-      }
+    static func applies(to instance: JSONValue) -> Bool { instance.array != nil }
+
+    static func accepts(_ instance: JSONValue, limit: Int) -> Bool {
+      guard case .array(let elements) = instance else { return true }
+      return elements.count <= limit
+    }
+
+    static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue {
+      .exceedsMaxItems(count: instance.array?.count ?? 0, maxItems: limit)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minitems
-  package final class MinItems: ValidationKeyword {
+  package final class MinItems: CountLimitKeyword {
     package static let name = "minItems"
+    static let isMinimum = true
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: CountBound
+    let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .array(let array) = instance else {
-        return bound.invalidBound(for: Self.name)
-      }
-      return bound.issue(minimumOf: array.count, for: Self.name) {
-        .belowMinItems(count: $0, minItems: $1)
-      }
+    static func applies(to instance: JSONValue) -> Bool { instance.array != nil }
+
+    static func accepts(_ instance: JSONValue, limit: Int) -> Bool {
+      guard case .array(let elements) = instance else { return true }
+      return elements.count >= limit
+    }
+
+    static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue {
+      .belowMinItems(count: instance.array?.count ?? 0, minItems: limit)
     }
   }
 
@@ -495,10 +633,18 @@ extension Keywords {
       self.uniqueItemsRequired = value.boolean ?? false
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard uniqueItemsRequired, case .array(let array) = instance else { return nil }
-      return Set(array).count == array.count ? nil : .itemsNotUnique
+    func accepts(_ instance: JSONValue) -> Bool {
+      guard uniqueItemsRequired, case .array(let elements) = instance else { return true }
+      // Comparing a few elements with each other takes less time than hashing them.
+      guard elements.count <= 8 else { return Set(elements).count == elements.count }
+      for index in elements.indices.dropFirst()
+      where elements[..<index].contains(elements[index]) {
+        return false
+      }
+      return true
     }
+
+    func issue(with instance: JSONValue) -> ValidationIssue { .itemsNotUnique }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxcontains
@@ -508,12 +654,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let bound: CountBound
+    private let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
     package func evaluate(
@@ -523,10 +669,15 @@ extension Keywords {
     ) -> Evaluation.Outcome {
       // Without a successful `contains` there is nothing to count.
       guard case .array = instance, let matchCount = siblings.matchCount else { return .valid }
-      let issue = bound.issue(maximumOf: matchCount, for: Self.name) {
-        .containsExcessiveMatches(count: $0, maxAllowed: $1)
+      if case .exact(let limit) = limit {
+        return matchCount <= limit ? .valid : evaluation.fail(self, detail: matchCount)
       }
-      return issue.map { evaluation.fail(self, $0) } ?? .valid
+      return limit.problem(for: Self.name, isMinimum: false, applies: true)
+        .map { evaluation.fail(self, $0) } ?? .valid
+    }
+
+    func issue(with instance: JSONValue, detail matchCount: Int) -> ValidationIssue {
+      .containsExcessiveMatches(count: matchCount, maxAllowed: value.integer ?? 0)
     }
   }
 
@@ -537,12 +688,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let bound: CountBound
+    private let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
     package func evaluate(
@@ -552,10 +703,15 @@ extension Keywords {
     ) -> Evaluation.Outcome {
       // Without a successful `contains` there is nothing to count.
       guard case .array = instance, let matchCount = siblings.matchCount else { return .valid }
-      let issue = bound.issue(minimumOf: matchCount, for: Self.name) {
-        .containsInsufficientMatches(count: $0, required: $1)
+      if case .exact(let limit) = limit {
+        return matchCount >= limit ? .valid : evaluation.fail(self, detail: matchCount)
       }
-      return issue.map { evaluation.fail(self, $0) } ?? .valid
+      return limit.problem(for: Self.name, isMinimum: true, applies: true)
+        .map { evaluation.fail(self, $0) } ?? .valid
+    }
+
+    func issue(with instance: JSONValue, detail matchCount: Int) -> ValidationIssue {
+      .containsInsufficientMatches(count: matchCount, required: value.integer ?? 0)
     }
   }
 }
@@ -564,48 +720,58 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxproperties
-  package final class MaxProperties: ValidationKeyword {
+  package final class MaxProperties: CountLimitKeyword {
     package static let name = "maxProperties"
+    static let isMinimum = false
+    static let alwaysNeedsValidLimit = false
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: CountBound
+    let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .object(let object) = instance else { return nil }
-      return bound.issue(maximumOf: object.count, for: Self.name) {
-        .exceedsMaxProperties(count: $0, maxProperties: $1)
-      }
+    static func applies(to instance: JSONValue) -> Bool { instance.object != nil }
+
+    static func accepts(_ instance: JSONValue, limit: Int) -> Bool {
+      guard case .object(let members) = instance else { return true }
+      return members.count <= limit
+    }
+
+    static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue {
+      .exceedsMaxProperties(count: instance.object?.count ?? 0, maxProperties: limit)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minproperties
-  package final class MinProperties: ValidationKeyword {
+  package final class MinProperties: CountLimitKeyword {
     package static let name = "minProperties"
+    static let isMinimum = true
+    static let alwaysNeedsValidLimit = false
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    private let bound: CountBound
+    let limit: CountLimit
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.bound = CountBound(value)
+      self.limit = CountLimit(value)
     }
 
-    func issue(with instance: JSONValue) -> ValidationIssue? {
-      guard case .object(let object) = instance else { return nil }
-      return bound.issue(minimumOf: object.count, for: Self.name) {
-        .belowMinProperties(count: $0, minProperties: $1)
-      }
+    static func applies(to instance: JSONValue) -> Bool { instance.object != nil }
+
+    static func accepts(_ instance: JSONValue, limit: Int) -> Bool {
+      guard case .object(let members) = instance else { return true }
+      return members.count >= limit
+    }
+
+    static func issue(with instance: JSONValue, limit: Int) -> ValidationIssue {
+      .belowMinProperties(count: instance.object?.count ?? 0, minProperties: limit)
     }
   }
 
@@ -617,11 +783,16 @@ extension Keywords {
     package let context: KeywordContext
 
     private let requiredKeys: [JSONKey]
+    /// Whether several of the names look the same, in which case only the first one is reported.
+    private let hasEquivalentKeys: Bool
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.requiredKeys = value.array?.compactMap { $0.string.map(JSONKey.init(_:)) } ?? []
+      let keys = value.array?.compactMap { $0.string.map(JSONKey.init(_:)) } ?? []
+      self.requiredKeys = keys
+      self.hasEquivalentKeys =
+        keys.count > 1 && Set(keys.lazy.map(\.rawValue)).count < keys.count
     }
 
     package func evaluate(
@@ -629,13 +800,24 @@ extension Keywords {
       beside siblings: inout SiblingResults,
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
-      guard case .object(let object) = instance else { return .valid }
+      guard case .object(let members) = instance else { return .valid }
 
-      var issues: [ValidationIssue] = []
-      for key in requiredKeys where !object.keys.contains(key) {
-        issues.append(.missingRequiredProperty(key: key.rawValue))
+      if hasEquivalentKeys {
+        let missing = requiredKeys.indices.filter { !members.keys.contains(requiredKeys[$0]) }
+        return evaluation.fail(
+          self,
+          missingProperties: missing.map { issue(with: instance, detail: $0) }
+        )
       }
-      return evaluation.fail(self, missingProperties: issues)
+      var outcome = Evaluation.Outcome.valid
+      for index in requiredKeys.indices where !members.keys.contains(requiredKeys[index]) {
+        outcome = evaluation.fail(self, detail: index)
+      }
+      return outcome
+    }
+
+    func issue(with instance: JSONValue, detail index: Int) -> ValidationIssue {
+      .missingRequiredProperty(key: requiredKeys[index].rawValue)
     }
   }
 

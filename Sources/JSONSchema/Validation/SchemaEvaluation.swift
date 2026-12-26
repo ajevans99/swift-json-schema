@@ -71,7 +71,7 @@ extension Schema {
   package func evaluate(_ instance: JSONValue) -> SchemaEvaluation {
     var evaluation = Evaluation()
     evaluation.startRecording()
-    let outcome = withExtendedLifetime(context) { schema.evaluate(instance, in: &evaluation) }
+    let outcome = evaluate(instance, in: &evaluation)
     let recorded = evaluation.finishRecording()
 
     let log = evaluation.log

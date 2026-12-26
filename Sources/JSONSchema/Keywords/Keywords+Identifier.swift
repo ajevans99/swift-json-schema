@@ -31,7 +31,7 @@ extension Keywords {
     package let context: KeywordContext
 
     /// The definitions that have been compiled so far.
-    private let definitions = LockIsolated<[JSONKey: any EvaluableSchema]>([:])
+    private let definitions = LockIsolated<[JSONKey: CompiledSchema]>([:])
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -47,7 +47,7 @@ extension Keywords {
       }
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       guard let name = member?.key else { return nil }
       if let definition = definitions.read({ $0[name] }) { return definition }
       guard let definition = value.object?[name] else { return nil }
@@ -59,7 +59,7 @@ extension Keywords {
       _ definition: JSONValue,
       named name: JSONKey,
       isFreeOfIdentifiers: Bool
-    ) -> (any EvaluableSchema)? {
+    ) -> CompiledSchema? {
       let schema = try? context.compile(
         definition,
         in: Self.name,

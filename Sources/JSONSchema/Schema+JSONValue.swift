@@ -17,17 +17,15 @@ extension Schema {
   }
 }
 
-extension BooleanSchema {
-  package var jsonValue: JSONValue { .boolean(schemaValue) }
-}
+extension CompiledSchema {
+  var jsonValue: JSONValue {
+    if isBoolean { return rawSchema }
 
-extension ObjectSchema {
-  package var jsonValue: JSONValue {
-    var dict = JSONValue.Object()
-    dict.reserveCapacity(keywords.count)
+    var members = JSONValue.Object()
+    members.reserveCapacity(keywords.count)
     for keyword in keywords {
-      dict[type(of: keyword).name] = keyword.value
+      members[type(of: keyword).name] = keyword.value
     }
-    return .object(dict)
+    return .object(members)
   }
 }

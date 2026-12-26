@@ -27,14 +27,16 @@ public enum ValidationIssue: Error, Codable, Equatable {
   case itemsNotUnique
   case containsInsufficientMatches(count: Int, required: Int)
   case containsExcessiveMatches(count: Int, maxAllowed: Int)
-  case invalidItem(index: Int, error: ValidationError)
+  // Indirect, because errors contain a URL. Its size isn't known at compile time, which would make
+  // every use of an issue many times as expensive.
+  indirect case invalidItem(index: Int, error: ValidationError)
 
   // Objects
   case exceedsMaxProperties(count: Int, maxProperties: Int)
   case belowMinProperties(count: Int, minProperties: Int)
   case missingRequiredProperty(key: String)
   case missingDependentProperty(key: String, dependentOn: String)
-  case invalidProperty(key: String, error: ValidationError)
+  indirect case invalidProperty(key: String, error: ValidationError)
   case invalidPatternProperty(key: String, pattern: String)
   case invalidAdditionalProperty(key: String)
 

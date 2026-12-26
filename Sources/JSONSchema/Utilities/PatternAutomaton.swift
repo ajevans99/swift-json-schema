@@ -8,7 +8,7 @@
 /// The initializer returns `nil` for every expression that it doesn't fully understand, including
 /// invalid ones. Everything else means the same as for a `Regex` with Unicode scalar semantics, and
 /// ASCII digits and word characters.
-struct PatternAutomaton: Sendable {
+final class PatternAutomaton: Sendable {
   /// A set of up to 256 states.
   typealias States = SIMD4<UInt64>
 

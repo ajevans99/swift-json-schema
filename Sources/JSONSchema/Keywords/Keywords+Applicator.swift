@@ -27,7 +27,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [any EvaluableSchema]
+    private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -35,7 +35,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       subschemas.element(at: member, of: value)
     }
 
@@ -80,7 +80,9 @@ extension Keywords {
       let failures = evaluation.failureCount
       let count = min(elements.count, subschemas.count)
       for index in 0 ..< count {
-        let outcome = evaluation.apply(subschemas[index], to: elements[index], at: index)
+        let outcome = subschemas.withBorrowedElement(at: index) {
+          evaluation.apply($0, to: elements[index], at: index)
+        }
         if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
       guard evaluation.failureCount == failures else {
@@ -117,7 +119,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -125,7 +127,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -161,7 +163,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -169,7 +171,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -200,6 +202,10 @@ extension Keywords {
       }
     }
 
+    func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+      .containsInsufficientMatches(count: instance.array?.count ?? 0, required: 1)
+    }
+
     package func evaluate(
       _ instance: JSONValue,
       beside siblings: inout SiblingResults,
@@ -223,10 +229,7 @@ extension Keywords {
       }
 
       if matchCount == 0 && !siblings.allowsNoMatches {
-        return evaluation.fail(
-          self,
-          .containsInsufficientMatches(count: elements.count, required: 1)
-        )
+        return evaluation.fail(self)
       }
 
       siblings.matchCount = matchCount
@@ -265,18 +268,19 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [JSONKey: any EvaluableSchema]
+    private let names: NameTable
+    private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschemas = Dictionary(
-        uniqueKeysWithValues: context.compileMembers(value, of: Self.name)
-      )
+      let members = context.compileMembers(value, of: Self.name)
+      self.names = NameTable(members.lazy.map(\.name))
+      self.subschemas = members.map(\.schema)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
-      member.flatMap { subschemas[$0.key] }
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+      member.flatMap { names.position(of: $0.key) }.map { subschemas[$0] }
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
@@ -292,13 +296,15 @@ extension Keywords {
       var matches = PositionSet()
       var matchCount = 0
       for position in 0 ..< members.count {
-        guard let schema = subschemas[members.keys[position]] else { continue }
-        let outcome = evaluation.apply(
-          schema,
-          to: members.values[position],
-          at: position,
-          keepingAnnotations: .always
-        )
+        guard let index = names.position(of: members.keys[position]) else { continue }
+        let outcome = subschemas.withBorrowedElement(at: index) {
+          evaluation.apply(
+            $0,
+            to: members.values[position],
+            at: position,
+            keepingAnnotations: .always
+          )
+        }
         if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
         matches.insert(position)
         matchCount += 1
@@ -331,14 +337,16 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let patterns: [(pattern: SchemaPattern, schema: any EvaluableSchema)]
+    private let patterns: [SchemaPattern]
+    private let subschemas: [CompiledSchema]
     private let uncompilablePattern: String?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
 
-      var patterns: [(pattern: SchemaPattern, schema: any EvaluableSchema)] = []
+      var patterns: [SchemaPattern] = []
+      var subschemas: [CompiledSchema] = []
       var uncompilablePattern: String?
       for (name, rawSchema) in value.object ?? [:] {
         guard let pattern = try? SchemaPattern(name.rawValue) else {
@@ -346,10 +354,12 @@ extension Keywords {
           continue
         }
         if let schema = try? context.compile(rawSchema, in: Self.name, at: .key(name)) {
-          patterns.append((pattern, schema))
+          patterns.append(pattern)
+          subschemas.append(schema)
         }
       }
       self.patterns = patterns
+      self.subschemas = subschemas
       self.uncompilablePattern = uncompilablePattern
     }
 
@@ -372,8 +382,11 @@ extension Keywords {
       for position in 0 ..< members.count {
         let name = members.keys[position].rawValue
         var isMatched = false
-        for (pattern, schema) in patterns where pattern.matches(name) {
-          let outcome = evaluation.apply(schema, to: members.values[position], at: position)
+        for index in patterns.indices
+        where patterns.withBorrowedElement(at: index, { $0.matches(name) }) {
+          let outcome = subschemas.withBorrowedElement(at: index) {
+            evaluation.apply($0, to: members.values[position], at: position)
+          }
           if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
           isMatched = true
         }
@@ -406,7 +419,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -414,7 +427,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -458,7 +471,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -466,7 +479,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -500,7 +513,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [any EvaluableSchema]
+    private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -508,7 +521,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       subschemas.element(at: member, of: value)
     }
 
@@ -520,13 +533,15 @@ extension Keywords {
       in evaluation: inout Evaluation
     ) -> Evaluation.Outcome {
       let failures = evaluation.failureCount
-      for subschema in subschemas {
+      for index in subschemas.indices {
         // Per spec §10.2.1.1, allOf produces no annotations of its own, but the
         // annotations of each successful subschema propagate to the surrounding
         // schema. A failing subschema's annotations MUST NOT leak through, or
         // sibling `unevaluatedProperties`/`unevaluatedItems` will treat
         // properties/indices "matched" by a failed branch as evaluated.
-        let outcome = evaluation.apply(subschema, to: instance)
+        let outcome = subschemas.withBorrowedElement(at: index) {
+          evaluation.apply($0, to: instance)
+        }
         if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
       return evaluation.conclude(self, since: failures)
@@ -541,7 +556,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [any EvaluableSchema]
+    private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -549,7 +564,7 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       subschemas.element(at: member, of: value)
     }
 
@@ -562,13 +577,16 @@ extension Keywords {
     ) -> Evaluation.Outcome {
       let failures = evaluation.failureCount
       var isValid = false
-      for subschema in subschemas {
+      for index in subschemas.indices {
         // Per spec §10.2.1.2, anyOf collects annotations only from MATCHING
         // (passing) subschemas, so every one has to be applied. Merging from
         // failing branches would cause sibling
         // `unevaluatedProperties`/`unevaluatedItems` to treat properties/indices
         // "matched" by a non-applicable branch as evaluated.
-        switch evaluation.apply(subschema, to: instance) {
+        let outcome = subschemas.withBorrowedElement(at: index) {
+          evaluation.apply($0, to: instance)
+        }
+        switch outcome {
         case .valid: isValid = true
         case .invalid: break
         case .incomplete: return evaluation.abandon(self, since: failures)
@@ -591,7 +609,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [any EvaluableSchema]
+    private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -599,11 +617,15 @@ extension Keywords {
       self.subschemas = context.compileElements(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       subschemas.element(at: member, of: value)
     }
 
     package typealias AnnotationValue = Never
+
+    func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+      .oneOfFailed(errors: [])
+    }
 
     package func evaluate(
       _ instance: JSONValue,
@@ -612,8 +634,11 @@ extension Keywords {
     ) -> Evaluation.Outcome {
       let failures = evaluation.failureCount
       var validCount = 0
-      for subschema in subschemas {
-        switch evaluation.apply(subschema, to: instance) {
+      for index in subschemas.indices {
+        let outcome = subschemas.withBorrowedElement(at: index) {
+          evaluation.apply($0, to: instance)
+        }
+        switch outcome {
         case .valid: validCount += 1
         case .invalid: break
         case .incomplete: return evaluation.abandon(self, since: failures)
@@ -633,7 +658,7 @@ extension Keywords {
       // subschemas match, because matching subschemas contribute no errors.
       // The failure is then the keyword-level "exactly one" rule, not any
       // individual subschema's verdict.
-      return evaluation.fail(self, .oneOfFailed(errors: []), causedByFailuresSince: failures)
+      return evaluation.fail(self, causedByFailuresSince: failures)
     }
   }
 
@@ -645,7 +670,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -653,11 +678,15 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
+
+    func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+      .notFailed
+    }
 
     package func evaluate(
       _ instance: JSONValue,
@@ -667,7 +696,7 @@ extension Keywords {
       let failures = evaluation.failureCount
       switch evaluation.apply(subschema, to: instance) {
       case .valid:
-        return evaluation.fail(self, .notFailed)
+        return evaluation.fail(self)
       case .invalid:
         evaluation.discardFailures(since: failures)
         return .valid
@@ -689,7 +718,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -697,7 +726,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -734,7 +763,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -742,11 +771,15 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
+
+    func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+      .conditionalFailed(condition: "then", errors: [])
+    }
 
     package func evaluate(
       _ instance: JSONValue,
@@ -760,11 +793,7 @@ extension Keywords {
       case .valid:
         return .valid
       case .invalid:
-        return evaluation.fail(
-          self,
-          .conditionalFailed(condition: "then", errors: []),
-          causedByFailuresSince: failures
-        )
+        return evaluation.fail(self, causedByFailuresSince: failures)
       case .incomplete:
         return evaluation.abandon(self, since: failures)
       }
@@ -778,7 +807,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -786,11 +815,15 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
     package typealias AnnotationValue = Never
+
+    func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
+      .conditionalFailed(condition: "else", errors: [])
+    }
 
     package func evaluate(
       _ instance: JSONValue,
@@ -804,11 +837,7 @@ extension Keywords {
       case .valid:
         return .valid
       case .invalid:
-        return evaluation.fail(
-          self,
-          .conditionalFailed(condition: "else", errors: []),
-          causedByFailuresSince: failures
-        )
+        return evaluation.fail(self, causedByFailuresSince: failures)
       case .incomplete:
         return evaluation.abandon(self, since: failures)
       }
@@ -824,17 +853,19 @@ extension Keywords {
     package let context: KeywordContext
 
     /// In the order that they were declared in, which is the order that errors are reported in.
-    private let subschemas: [(name: JSONKey, schema: any EvaluableSchema)]
+    private let names: [JSONKey]
+    private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.subschemas = context.compileMembers(value, of: Self.name)
+      let members = context.compileMembers(value, of: Self.name)
+      self.names = members.map(\.name)
+      self.subschemas = members.map(\.schema)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
-      guard let name = member?.key else { return nil }
-      return subschemas.first { $0.name == name }?.schema
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
+      member.flatMap { names.firstIndex(of: $0.key) }.map { subschemas[$0] }
     }
 
     package typealias AnnotationValue = Never
@@ -847,11 +878,13 @@ extension Keywords {
       guard case .object(let members) = instance else { return .valid }
 
       let failures = evaluation.failureCount
-      for (name, schema) in subschemas where members.keys.contains(name) {
+      for index in names.indices where members.keys.contains(names[index]) {
         // Per spec §10.2.2.4, dependentSchemas collects annotations only from
         // matching (passing) subschemas — the same rule as in-place applicators
         // like allOf/anyOf.
-        let outcome = evaluation.apply(schema, to: instance)
+        let outcome = subschemas.withBorrowedElement(at: index) {
+          evaluation.apply($0, to: instance)
+        }
         if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
       return evaluation.conclude(self, since: failures)
@@ -869,7 +902,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -877,7 +910,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -927,7 +960,7 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: any EvaluableSchema
+    private let subschema: CompiledSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -935,7 +968,7 @@ extension Keywords {
       self.subschema = context.compileValue(value, of: Self.name)
     }
 
-    func subschema(at member: JSONPointer.Component?) -> (any EvaluableSchema)? {
+    func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {
       member == nil ? subschema.unlessInvalid(value) : nil
     }
 
@@ -1012,24 +1045,24 @@ extension Bool: AnnotationValueConvertible {
   }
 }
 
-extension EvaluableSchema {
+extension CompiledSchema {
   /// The schema itself, unless it stands in for a value that isn't a valid schema.
-  fileprivate func unlessInvalid(_ value: JSONValue) -> (any EvaluableSchema)? {
+  fileprivate func unlessInvalid(_ value: JSONValue) -> CompiledSchema? {
     switch value {
     case .boolean: self
-    case .object: self as? ObjectSchema
+    case .object: isBoolean ? nil : self
     default: nil
     }
   }
 }
 
-extension [any EvaluableSchema] {
+extension [CompiledSchema] {
   /// The schema that an element of `value` was compiled to. If any of them wasn't valid, the
   /// positions don't match.
   fileprivate func element(
     at member: JSONPointer.Component?,
     of value: JSONValue
-  ) -> (any EvaluableSchema)? {
+  ) -> CompiledSchema? {
     guard let index = member?.arrayIndex, indices.contains(index), count == value.array?.count
     else { return nil }
     return self[index]
