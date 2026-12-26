@@ -121,7 +121,7 @@ extension KeywordContext {
     var components = URLComponents(url: uri, resolvingAgainstBaseURL: true)
     components?.fragment = name
     guard let url = components?.url else { return false }
-    context.registerAnchor(url, at: position.pointer)
+    context.registerAnchor(url, named: name, at: position.pointer)
     return true
   }
 }

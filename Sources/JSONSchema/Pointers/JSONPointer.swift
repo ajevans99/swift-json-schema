@@ -19,6 +19,12 @@ public struct JSONPointer: Sendable, Hashable {
   /// Numeric tokens name object members when traversing objects. When traversing arrays,
   /// only `0` or an unsigned decimal index without leading zeroes can select an element.
   public init(from string: String) {
+    var string = string
+    if let path = string.withUTF8(Self.path(inASCII:)) {
+      self.path = path
+      return
+    }
+
     let elements = string.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
     for element in elements {
       // https://datatracker.ietf.org/doc/html/rfc6901#section-4
@@ -35,6 +41,67 @@ public struct JSONPointer: Sendable, Hashable {
 
   init(path: [Component]) {
     self.path = path
+  }
+
+  /// Parses a pointer that only contains ASCII characters. In others, a slash can be part of a
+  /// longer `Character`.
+  private static func path(inASCII string: UnsafeBufferPointer<UInt8>) -> [Component]? {
+    let slash = UInt8(ascii: "/")
+    let tilde = UInt8(ascii: "~")
+    var count = 0
+    for character in string {
+      if character >= 0x80 { return nil }
+      if character == slash { count += 1 }
+    }
+    guard count > 0 else { return [] }
+
+    var path: [Component] = []
+    path.reserveCapacity(count)
+    var rest = string[string.firstIndex(of: slash)!...]
+    while !rest.isEmpty {
+      let token = rest.dropFirst().prefix { $0 != slash }
+      rest = rest[token.endIndex...]
+      if let index = arrayIndex(token) {
+        path.append(.index(index))
+      } else if token.contains(tilde) {
+        path.append(.key(unescape(token)))
+      } else {
+        path.append(.key(String(decoding: token, as: UTF8.self)))
+      }
+    }
+    return path
+  }
+
+  private static func arrayIndex(_ token: Slice<UnsafeBufferPointer<UInt8>>) -> Int? {
+    guard let first = token.first, first != UInt8(ascii: "0") || token.count == 1 else {
+      return nil
+    }
+    var index = 0
+    for digit in token {
+      guard UInt8(ascii: "0") ... UInt8(ascii: "9") ~= digit else { return nil }
+      let (tens, didOverflow) = index.multipliedReportingOverflow(by: 10)
+      let (sum, didOverflowAgain) = tens.addingReportingOverflow(Int(digit - UInt8(ascii: "0")))
+      if didOverflow || didOverflowAgain { return nil }
+      index = sum
+    }
+    return index
+  }
+
+  // https://datatracker.ietf.org/doc/html/rfc6901#section-4
+  private static func unescape(_ token: Slice<UnsafeBufferPointer<UInt8>>) -> String {
+    var result: [UInt8] = []
+    var iterator = token.makeIterator()
+    var next = iterator.next()
+    while let character = next {
+      next = iterator.next()
+      if character == UInt8(ascii: "~"), next == UInt8(ascii: "0") || next == UInt8(ascii: "1") {
+        result.append(next == UInt8(ascii: "0") ? character : UInt8(ascii: "/"))
+        next = iterator.next()
+      } else {
+        result.append(character)
+      }
+    }
+    return String(decoding: result, as: UTF8.self)
   }
 
   mutating func append(_ component: Component) { path.append(component) }

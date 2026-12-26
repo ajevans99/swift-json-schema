@@ -75,7 +75,7 @@ public struct Schema: ValidatableSchema {
     at position: SchemaPosition,
     in resource: SchemaResource,
     context: Context,
-    vocabularies: Set<String>? = nil,
+    inactiveKeywords: KeywordOrders? = nil,
     isFreeOfIdentifiers: Bool = false
   ) throws(SchemaIssue) -> any EvaluableSchema {
     switch rawSchema {
@@ -87,7 +87,7 @@ public struct Schema: ValidatableSchema {
         at: position,
         in: resource,
         context: context,
-        vocabularies: vocabularies,
+        inactiveKeywords: inactiveKeywords,
         isFreeOfIdentifiers: isFreeOfIdentifiers
       )
     default:
@@ -276,12 +276,12 @@ package final class ObjectSchema: EvaluableSchema {
     at position: SchemaPosition,
     in base: SchemaResource,
     context: Context,
-    vocabularies inheritedVocabularies: Set<String>?,
+    inactiveKeywords inherited: KeywordOrders?,
     isFreeOfIdentifiers: Bool
   ) throws(SchemaIssue) {
     self.schemaValue = schemaValue
     self.base = base
-    self.inheritsVocabularies = inheritedVocabularies != nil
+    self.inheritsVocabularies = inherited != nil
 
     // Find out which keywords there are, so that they can be compiled in the order of the table.
     let table = context.dialect.keywordTable
@@ -293,18 +293,18 @@ package final class ObjectSchema: EvaluableSchema {
       known.contains(order) ? schemaValue[table.names[order]] : nil
     }
 
-    var vocabularies = inheritedVocabularies
+    var inactive = inherited
     if let value = value(table.schema),
-      let declared = Keywords.SchemaKeyword.vocabularies(of: value, in: context)
+      let vocabularies = Keywords.SchemaKeyword.vocabularies(of: value, in: context)
     {
-      vocabularies = declared
+      inactive = table.inactiveKeywords(vocabularies: vocabularies)
     }
     if let value = value(table.vocabulary) {
-      vocabularies = try Keywords.Vocabulary.vocabularies(in: value, dialect: context.dialect)
+      inactive = table.inactiveKeywords(
+        vocabularies: try Keywords.Vocabulary.vocabularies(in: value, dialect: context.dialect)
+      )
     }
-    if let vocabularies, !vocabularies.isEmpty {
-      known.subtract(table.inactiveKeywords(vocabularies: vocabularies))
-    }
+    if let inactive { known.subtract(inactive) }
 
     var resource = base
     if let id = value(table.identifier)?.string,
@@ -321,7 +321,7 @@ package final class ObjectSchema: EvaluableSchema {
       context: context,
       position: position,
       resource: resource,
-      vocabularies: vocabularies,
+      inactiveKeywords: inactive,
       isFreeOfIdentifiers: isFreeOfIdentifiers
     )
     var keywords: [any Keyword] = []
@@ -374,7 +374,7 @@ package final class ObjectSchema: EvaluableSchema {
   func compiledSchema(at path: ArraySlice<JSONPointer.Component>) -> (any EvaluableSchema)? {
     guard let name = path.first?.key.rawValue else { return inheritsVocabularies ? nil : self }
     // References aren't subject to the vocabularies of the schemas around their target.
-    guard keywordContext.vocabularies == nil,
+    guard keywordContext.inactiveKeywords == nil,
       let keyword = keywords.first(where: { type(of: $0).name == name })
         as? any SubschemaContainer
     else { return nil }

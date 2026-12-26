@@ -68,7 +68,7 @@ struct SchemaLifetimeTests {
       try ReferenceResolver(
         context: schema.context,
         referenceURI: "#node",
-        baseURI: schema.documentURL
+        resource: SchemaResource(uri: schema.documentURL)
       )
       .resolveSchema(isDynamic: true)
     }
@@ -119,7 +119,7 @@ struct SchemaLifetimeTests {
       let resolver = ReferenceResolver(
         context: context,
         referenceURI: dynamic ? "#node" : "#",
-        baseURI: schema.documentURL
+        resource: SchemaResource(uri: schema.documentURL)
       )
       escaped = try resolver.resolveSchema(isDynamic: dynamic)
       #expect(escaped != nil)

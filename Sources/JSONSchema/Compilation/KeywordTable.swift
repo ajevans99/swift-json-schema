@@ -32,6 +32,8 @@ struct KeywordTable: Sendable {
   /// always apply.
   func inactiveKeywords(vocabularies: Set<String>) -> KeywordOrders {
     var result = KeywordOrders()
+    // Without any, there is no restriction.
+    if vocabularies.isEmpty { return result }
     for (order, type) in types.enumerated()
     where order != schema && order != vocabulary
       && !type.vocabulary.isEmpty && !vocabularies.contains(type.vocabulary)
@@ -43,7 +45,7 @@ struct KeywordTable: Sendable {
 }
 
 /// A set of keywords, which iterates in order.
-struct KeywordOrders: Sequence, IteratorProtocol {
+struct KeywordOrders: Sequence, IteratorProtocol, Sendable {
   private var bits: UInt64 = 0
 
   mutating func insert(_ order: Int) { bits |= 1 &<< UInt64(order) }

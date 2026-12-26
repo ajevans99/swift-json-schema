@@ -58,7 +58,7 @@ struct DynamicReferenceCachingTests {
     let resolver = ReferenceResolver(
       context: context,
       referenceURI: reference,
-      baseURI: baseURI
+      resource: SchemaResource(uri: baseURI)
     )
     let first = try resolver.resolveSchema(isDynamic: isDynamic)
     #expect(first.context !== context)
@@ -70,7 +70,7 @@ struct DynamicReferenceCachingTests {
     let independent = ReferenceResolver(
       context: context,
       referenceURI: reference,
-      baseURI: baseURI
+      resource: SchemaResource(uri: baseURI)
     )
     let other = try independent.resolveSchema(isDynamic: isDynamic)
     #expect(other.context !== first.context)
@@ -81,7 +81,9 @@ struct DynamicReferenceCachingTests {
     let resolver = ReferenceResolver(
       context: try Dialect.draft2020_12.loadMetaSchema().context,
       referenceURI: reference,
-      baseURI: try #require(URL(string: "https://example.com/reference"))
+      resource: SchemaResource(
+        uri: try #require(URL(string: "https://example.com/reference"))
+      )
     )
     let contexts = LockIsolated<[Context]>([])
     DispatchQueue.concurrentPerform(iterations: 16) { _ in

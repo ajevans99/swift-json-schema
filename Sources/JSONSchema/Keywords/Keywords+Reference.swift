@@ -1,5 +1,4 @@
 import Foundation
-import OrderedCollections
 
 /// A keyword that applies a schema from somewhere else.
 protocol ReferenceKeyword: CoreKeyword, EvaluatedKeyword, FailureSource {
@@ -61,7 +60,7 @@ extension Keywords {
       self.resolver = ReferenceResolver(
         context: context.context,
         referenceURI: referenceURI,
-        baseURI: context.uri
+        resource: context.resource
       )
     }
   }
@@ -82,18 +81,9 @@ extension Keywords {
       self.resolver = ReferenceResolver(
         context: context.context,
         referenceURI: referenceURI,
-        baseURI: context.uri
+        resource: context.resource
       )
     }
-  }
-}
-
-extension URL {
-  /// Returns the URL without the fragment part (everything before the `#`)
-  var withoutFragment: URL? {
-    var components = URLComponents(url: self, resolvingAgainstBaseURL: true)
-    components?.fragment = nil  // Remove the fragment part
-    return components?.url  // Rebuild the URL without the fragment
   }
 }
 
@@ -117,7 +107,16 @@ enum ReferenceResolverError: Error, CustomStringConvertible {
 struct ReferenceResolver {
   let context: Context
   let referenceURI: String
-  let baseURI: URL
+  /// The resource that the reference is in.
+  let resource: SchemaResource
+
+  private var baseURI: URL { resource.uri }
+
+  init(context: Context, referenceURI: String, resource: SchemaResource) {
+    self.context = context
+    self.referenceURI = referenceURI
+    self.resource = resource
+  }
 
   private enum InitialTarget: Sendable {
     /// Local schemas are owned by the context's storage, which never replaces them. A resolver
@@ -212,6 +211,40 @@ struct ReferenceResolver {
   /// Compiles the initial target. Racing evaluations may each do so; the first one that is
   /// stored wins, and all of them use it.
   private func resolve() throws -> Resolution {
+    let resolution: Resolution
+    if let target = compiledLocalTarget() {
+      context.retainReferenceTarget(target)
+      resolution = Resolution(
+        target: .local(BorrowedSchema(schema: target)),
+        anchorVersion: context.dynamicAnchorVersion
+      )
+    } else {
+      resolution = try resolveURL()
+    }
+    return self.resolution.withLock { stored in
+      if let stored { return stored }
+      stored = resolution
+      return resolution
+    }
+  }
+
+  /// The target of a reference that is only a pointer, such as `#/$defs/name`, if it was compiled
+  /// along with the rest of the resource. Finding it doesn't involve any URLs.
+  private func compiledLocalTarget() -> (any EvaluableSchema)? {
+    guard referenceURI.isPlainPointerFragment, !context.hasPointerLikeAnchors else { return nil }
+    let url = resource.url.absoluteString
+    // Metaschemas are loaded separately, even for references inside them.
+    guard url.hasPrefix("http"), url != context.dialect.rawValue else { return nil }
+
+    var root = context.schemaCache[url]?.schema
+    if root == nil, let location = context.identifierRegistry[resource.url] {
+      root = context.documentCache[location.document]?
+        .compiledSchema(at: location.pointer, baseURI: location.document)
+    }
+    return root?.compiledSchema(at: JSONPointer(from: referenceURI).path[...])
+  }
+
+  private func resolveURL() throws -> Resolution {
     guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
@@ -236,16 +269,11 @@ struct ReferenceResolver {
       )
     }
 
-    let resolution = Resolution(
+    return Resolution(
       target: target,
       anchorVersion: context.dynamicAnchorVersion,
       dynamicAnchor: dynamicAnchor
     )
-    return self.resolution.withLock { stored in
-      if let stored { return stored }
-      stored = resolution
-      return resolution
-    }
   }
 
   private func schema(for refURL: URL) throws -> Schema {
@@ -420,5 +448,19 @@ struct ReferenceResolver {
       context: context,
       baseURI: targetBaseURI
     )
+  }
+}
+
+extension String {
+  /// Whether a reference is `#`, or a `#` and a pointer that means the same in a URL and on its own.
+  fileprivate var isPlainPointerFragment: Bool {
+    var characters = utf8.makeIterator()
+    guard characters.next() == UInt8(ascii: "#") else { return false }
+    guard let first = characters.next() else { return true }
+    guard first == UInt8(ascii: "/") else { return false }
+    while let character = characters.next() {
+      guard character.isUnescapedInFragment else { return false }
+    }
+    return true
   }
 }

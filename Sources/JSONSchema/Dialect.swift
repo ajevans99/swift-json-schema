@@ -15,18 +15,19 @@ public enum Dialect: String, Hashable, Sendable {
   /// The vocabularies supported by this dialect.
   package var supportedVocabularies: Set<String> {
     switch self {
-    case .draft2020_12:
-      [
-        "https://json-schema.org/draft/2020-12/vocab/core",
-        "https://json-schema.org/draft/2020-12/vocab/applicator",
-        "https://json-schema.org/draft/2020-12/vocab/unevaluated",
-        "https://json-schema.org/draft/2020-12/vocab/validation",
-        "https://json-schema.org/draft/2020-12/vocab/meta-data",
-        "https://json-schema.org/draft/2020-12/vocab/format-annotation",
-        "https://json-schema.org/draft/2020-12/vocab/content",
-      ]
+    case .draft2020_12: Self.draft202012Vocabularies
     }
   }
+
+  private static let draft202012Vocabularies: Set<String> = [
+    "https://json-schema.org/draft/2020-12/vocab/core",
+    "https://json-schema.org/draft/2020-12/vocab/applicator",
+    "https://json-schema.org/draft/2020-12/vocab/unevaluated",
+    "https://json-schema.org/draft/2020-12/vocab/validation",
+    "https://json-schema.org/draft/2020-12/vocab/meta-data",
+    "https://json-schema.org/draft/2020-12/vocab/format-annotation",
+    "https://json-schema.org/draft/2020-12/vocab/content",
+  ]
 
   /// The supported keywords by dialect.
   /// Order matters as some keywords require annoation results of others.

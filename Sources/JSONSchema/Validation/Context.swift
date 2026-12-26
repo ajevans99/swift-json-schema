@@ -52,6 +52,11 @@ public final class Context: Sendable {
     registry.read { $0.anchors }
   }
 
+  /// Whether the name of an anchor could be mistaken for a pointer.
+  var hasPointerLikeAnchors: Bool {
+    registry.read { $0.hasPointerLikeAnchors }
+  }
+
   var dynamicAnchorVersion: Int {
     registry.read { $0.dynamicAnchorVersion }
   }
@@ -83,7 +88,10 @@ public final class Context: Sendable {
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
     var dynamicTargets: [DynamicTargetKey: Schema] = [:]
+    /// Targets that were part of a compiled document.
+    var compiledTargets: [ObjectIdentifier: any EvaluableSchema] = [:]
     var anchors: [URL: JSONPointer] = [:]
+    var hasPointerLikeAnchors = false
   }
 
   /// Public schemas retain storage. Cached compiled graphs borrow it, so storage
@@ -143,6 +151,11 @@ public final class Context: Sendable {
     }
   }
 
+  /// Keeps the target of a reference alive as long as the storage.
+  func retainReferenceTarget(_ schema: any EvaluableSchema) {
+    registry.withLock { $0.compiledTargets[ObjectIdentifier(schema)] = schema }
+  }
+
   func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
     registry.read { $0.dynamicTargets[key] }
   }
@@ -179,9 +192,10 @@ public final class Context: Sendable {
     }
   }
 
-  func registerAnchor(_ url: URL, at location: JSONPointer) {
+  func registerAnchor(_ url: URL, named name: String, at location: JSONPointer) {
     registry.withLock {
       if $0.anchors[url] == nil { $0.anchors[url] = location }
+      if name.isEmpty || name.hasPrefix("/") { $0.hasPointerLikeAnchors = true }
     }
   }
 

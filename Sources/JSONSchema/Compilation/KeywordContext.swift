@@ -8,8 +8,8 @@ package final class KeywordContext: Sendable {
   let position: SchemaPosition
   /// The resource that the schema object belongs to.
   let resource: SchemaResource
-  /// The vocabularies that schemas inside it are limited to, if any.
-  let vocabularies: Set<String>?
+  /// The keywords that schemas inside it ignore, if they are limited to some vocabularies.
+  let inactiveKeywords: KeywordOrders?
   /// Whether it is certain that no schema inside it declares an identifier or an anchor.
   let isFreeOfIdentifiers: Bool
 
@@ -31,13 +31,13 @@ package final class KeywordContext: Sendable {
     context: Context,
     position: SchemaPosition,
     resource: SchemaResource,
-    vocabularies: Set<String>? = nil,
+    inactiveKeywords: KeywordOrders? = nil,
     isFreeOfIdentifiers: Bool = false
   ) {
     self.context = context
     self.position = position
     self.resource = resource
-    self.vocabularies = vocabularies
+    self.inactiveKeywords = inactiveKeywords
     self.isFreeOfIdentifiers = isFreeOfIdentifiers
   }
 
@@ -83,7 +83,7 @@ package final class KeywordContext: Sendable {
       at: .inside(self, keyword: keyword, member: member),
       in: resource,
       context: context,
-      vocabularies: vocabularies,
+      inactiveKeywords: inactiveKeywords,
       isFreeOfIdentifiers: self.isFreeOfIdentifiers || isFreeOfIdentifiers
     )
   }
