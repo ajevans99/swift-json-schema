@@ -174,6 +174,23 @@ The third example will validate that:
 - The `name` property is a string
 - Any additional properties must be numbers greater than or equal to 0
 
+A boolean schema can carry annotations too. Adding a keyword to `false` writes it as the
+equivalent object schema from the JSON Schema specification, `{"not": {}}`, plus that keyword:
+
+```swift
+let noExtras: JSONBooleanSchema = false
+let schema4 = JSONObject {
+  JSONProperty(key: "name") {
+    JSONString()
+  }
+}
+.additionalProperties(noExtras.description("Only name is allowed"))
+// "additionalProperties": {"not": {}, "description": "Only name is allowed"}
+```
+
+The `not` keyword is what keeps it rejecting, so replacing or removing `not` changes what the
+schema accepts. Adding a keyword to `true` writes it as `{}` plus that keyword.
+
 ### Property Names
 
 The `propertyNames` modifier validates each property name using a subschema and captures the ones that match. The captured result is provided as a ``CapturedPropertyNames`` value containing the names seen, their raw strings, and an optional whitelist derived from `enum` values.

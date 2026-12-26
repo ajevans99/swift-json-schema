@@ -69,10 +69,75 @@ public final class Context: Sendable {
   @TaskLocal static var evaluationScope: DynamicScopeFrame?
   @TaskLocal private static var vocabularyScopes: [ObjectIdentifier: Set<String>] = [:]
 
-  var dynamicScopes: [DynamicScope] {
+  /// A reference being followed, linked to the references that led to it.
+  final class ReferenceFrame: Sendable {
+    let target: Schema
+    let instanceLocation: JSONPointer
+    let scope: DynamicScopeFrame?
+    let parent: ReferenceFrame?
+
+    init(
+      target: Schema,
+      instanceLocation: JSONPointer,
+      scope: DynamicScopeFrame?,
+      parent: ReferenceFrame?
+    ) {
+      self.target = target
+      self.instanceLocation = instanceLocation
+      self.scope = scope
+      self.parent = parent
+    }
+  }
+
+  @TaskLocal private static var activeReference: ReferenceFrame?
+
+  /// Runs `operation` with `target` recorded as an active reference, or returns `nil`
+  /// if following it would repeat an evaluation that is still in progress.
+  ///
+  /// Targets that can't be part of a loop aren't recorded.
+  static func followingReference<Result>(
+    to target: Schema,
+    at instanceLocation: JSONPointer,
+    operation: () -> Result
+  ) -> Result? {
+    guard (target.schema as? ObjectSchema)?.appliesInPlace == true else { return operation() }
+
+    // Moving into an instance extends its location, so an equal location means the same value,
+    // and the frames for that value are the innermost ones. Stopping at the first other location
+    // keeps deeply recursive instances cheap.
+    var frame = activeReference
+    while let current = frame, current.instanceLocation == instanceLocation {
+      if current.target.location == target.location,
+        current.target.documentURL == target.documentURL,
+        current.target.context.sharesStorage(with: target.context),
+        // An anchor that has since come into scope can lead a `$dynamicRef` elsewhere.
+        target.context.dynamicAnchorNames(in: current.scope)
+          == target.context.dynamicAnchorNames(in: evaluationScope)
+      {
+        return nil
+      }
+      frame = current.parent
+    }
+
+    let entered = ReferenceFrame(
+      target: target,
+      instanceLocation: instanceLocation,
+      scope: evaluationScope,
+      parent: activeReference
+    )
+    return $activeReference.withValue(entered, operation: operation)
+  }
+
+  private func dynamicAnchorNames(in scope: DynamicScopeFrame?) -> Set<String> {
+    Set(dynamicScopes(in: scope).flatMap(\.keys))
+  }
+
+  var dynamicScopes: [DynamicScope] { dynamicScopes(in: Self.evaluationScope) }
+
+  private func dynamicScopes(in scope: DynamicScopeFrame?) -> [DynamicScope] {
     // Materialize outermost-first order only for reference lookup, not on scope entry.
     var reversedScopes: [DynamicScope] = []
-    var frame = Self.evaluationScope
+    var frame = scope
     let identifier = ObjectIdentifier(storage)
     while let current = frame {
       if current.context == identifier {
@@ -84,7 +149,9 @@ public final class Context: Sendable {
   }
 
   static func withFreshEvaluation<Result>(_ operation: () -> Result) -> Result {
-    $evaluationScope.withValue(nil, operation: operation)
+    $evaluationScope.withValue(nil) {
+      $activeReference.withValue(nil, operation: operation)
+    }
   }
 
   func withDynamicScopes<Result>(_ scopes: [DynamicScope], operation: () -> Result) -> Result {
