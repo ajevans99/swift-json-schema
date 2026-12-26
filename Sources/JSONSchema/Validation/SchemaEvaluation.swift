@@ -43,6 +43,16 @@ package struct SchemaEvaluation: Sendable {
     }
   }
 
+  /// Where the schema and the instance are, as in the result.
+  private var locations: (schema: JSONPointer, instance: JSONPointer) {
+    switch source {
+    case .application(let application):
+      (application.schema.location, application.instanceLocation)
+    case .recording(let recording):
+      (recording.result.keywordLocation, recording.result.instanceLocation)
+    }
+  }
+
   /// Whether the schema allows the instance, which takes less time than getting the result.
   package var isValid: Bool {
     switch source {
@@ -112,17 +122,22 @@ package struct SchemaEvaluation: Sendable {
       case .unknown: break
       }
     }
+    return recordedChild(of: keyword.name, at: member, appliedTo: part, instance: instance)
+  }
 
-    let schemaLocation = result.keywordLocation.appending(
-      pointer: JSONPointer(path: [.key(keyword.name)] + (member.map { [$0] } ?? []))
-    )
-    let instanceLocation = result.instanceLocation.appending(
-      pointer: JSONPointer(path: part.map { [$0] } ?? [])
-    )
+  private func recordedChild(
+    of keyword: String,
+    at member: JSONPointer.Component?,
+    appliedTo part: JSONPointer.Component?,
+    instance: JSONValue
+  ) -> SchemaEvaluation? {
+    var (schemaLocation, instanceLocation) = locations
+    schemaLocation = schemaLocation.appending(.key(JSONKey(keyword)))
+    if let member { schemaLocation = schemaLocation.appending(member) }
+    if let part { instanceLocation = instanceLocation.appending(part) }
     return children.first {
       $0.reference == nil
-        && $0.result.keywordLocation == schemaLocation
-        && $0.result.instanceLocation == instanceLocation
+        && $0.locations == (schemaLocation, instanceLocation)
         && $0.instance == instance
     }
   }
@@ -264,7 +279,7 @@ private final class SchemaApplication: Sendable {
     SchemaApplication(subschema, to: instance, at: part, reference: reference, in: self)
   }
 
-  private var instanceLocation: JSONPointer {
+  var instanceLocation: JSONPointer {
     var path: [JSONPointer.Component] = []
     var application = self
     while let parent = application.parent {
