@@ -3,18 +3,20 @@ import Foundation
 public struct ValidationResult: Sendable, Encodable, Equatable {
   public let isValid: Bool
   public let keywordLocation: JSONPointer
-  public let absoluteKeywordLocation: URL?
   public let instanceLocation: JSONPointer
-  public let errors: [ValidationError]?
+  private let details: Details
+
+  public var absoluteKeywordLocation: URL? { details.absoluteKeywordLocation }
+  public var errors: [ValidationError]? { details.errors }
   /// Operational failures that prevented evaluation, rather than ordinary constraint mismatches.
   ///
   /// Examples are arithmetic that exceeds a resource limit and a `$ref` that leads back to itself
   /// without moving into the instance.
-  public let evaluationErrors: [ValidationError]?
-  public let annotations: [AnyAnnotation]?
+  public var evaluationErrors: [ValidationError]? { details.evaluationErrors }
+  public var annotations: [AnyAnnotation]? { details.annotations }
 
   /// Incomplete evaluations always have `isValid == false` and cannot be negated into a match.
-  public var isEvaluationComplete: Bool { evaluationErrors?.isEmpty ?? true }
+  public var isEvaluationComplete: Bool { details.isEvaluationComplete }
 
   init(
     valid: Bool,
@@ -27,11 +29,71 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
   ) {
     self.isValid = valid && (evaluationErrors?.isEmpty ?? true)
     self.keywordLocation = keywordLocation
-    self.absoluteKeywordLocation = absoluteKeywordLocation
     self.instanceLocation = instanceLocation
-    self.errors = errors
-    self.evaluationErrors = evaluationErrors
-    self.annotations = annotations
+    self.details = .given(
+      GivenDetails(
+        absoluteKeywordLocation: absoluteKeywordLocation,
+        errors: errors,
+        evaluationErrors: evaluationErrors,
+        annotations: annotations
+      )
+    )
+  }
+
+  init(_ report: EvaluationReport, outcome: Evaluation.Outcome) {
+    self.isValid = outcome == .valid
+    self.keywordLocation = report.schema.location
+    self.instanceLocation = report.instanceLocation
+    self.details = .reported(ReportedDetails(report), isComplete: outcome != .incomplete)
+  }
+
+  private struct GivenDetails: Sendable {
+    let absoluteKeywordLocation: URL?
+    let errors: [ValidationError]?
+    let evaluationErrors: [ValidationError]?
+    let annotations: [AnyAnnotation]?
+  }
+
+  private enum Details: Sendable {
+    indirect case given(GivenDetails)
+    case reported(ReportedDetails, isComplete: Bool)
+
+    var absoluteKeywordLocation: URL? {
+      switch self {
+      case .given(let details): details.absoluteKeywordLocation
+      case .reported(let details, _): details.absoluteKeywordLocation
+      }
+    }
+
+    var errors: [ValidationError]? {
+      switch self {
+      case .given(let details): details.errors
+      case .reported(let details, _): details.errors
+      }
+    }
+
+    var evaluationErrors: [ValidationError]? {
+      switch self {
+      case .given(let details): details.evaluationErrors
+      // Evaluation stops at the first failure to evaluate, so that is the last error.
+      case .reported(let details, let isComplete):
+        isComplete ? nil : details.errors.map { Array($0.suffix(1)) }
+      }
+    }
+
+    var annotations: [AnyAnnotation]? {
+      switch self {
+      case .given(let details): details.annotations
+      case .reported(let details, _): details.annotations
+      }
+    }
+
+    var isEvaluationComplete: Bool {
+      switch self {
+      case .given(let details): details.evaluationErrors?.isEmpty ?? true
+      case .reported(_, let isComplete): isComplete
+      }
+    }
   }
 
   enum CodingKeys: String, CodingKey {
@@ -66,12 +128,71 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
       && lhs.errors == rhs.errors
       && lhs.evaluationErrors == rhs.evaluationErrors
   }
+}
 
-  func requiringComplete() throws(ValidationIssue) -> Self {
-    if let evaluationErrors, !evaluationErrors.isEmpty {
-      throw .evaluationFailed(errors: evaluationErrors)
+/// The parts of a result that are built from the log of the evaluation when they are first used.
+///
+/// Callers often only need to know whether the instance is valid, and describing every error and
+/// annotation takes longer than the evaluation itself.
+private struct ReportedDetails: Sendable {
+  private struct State: Sendable {
+    let report: EvaluationReport
+    var errors: [ValidationError]??
+    var annotations: [AnyAnnotation]??
+  }
+
+  private let state: LockIsolated<State>
+
+  init(_ report: EvaluationReport) {
+    state = LockIsolated(State(report: report))
+  }
+
+  var absoluteKeywordLocation: URL? {
+    let schema = state.read { $0.report.schema }
+    return withExtendedLifetime(schema.context) { schema.schema.absoluteLocation }
+  }
+
+  // Both are built outside the lock. The first one that is stored wins.
+
+  var errors: [ValidationError]? {
+    if let errors = state.read({ $0.errors }) { return errors }
+    let report = state.read { $0.report }
+    let errors = withExtendedLifetime(report) { report.errors }
+    return state.withLock { state in
+      if let stored = state.errors { return stored }
+      state.errors = .some(errors)
+      return errors
     }
-    return self
+  }
+
+  var annotations: [AnyAnnotation]? {
+    if let annotations = state.read({ $0.annotations }) { return annotations }
+    let report = state.read { $0.report }
+    let annotations = withExtendedLifetime(report) { report.annotations }
+    return state.withLock { state in
+      if let stored = state.annotations { return stored }
+      state.annotations = .some(annotations)
+      return annotations
+    }
+  }
+}
+
+// Present the parts of the result, not how they are stored.
+extension ValidationResult: CustomReflectable {
+  public var customMirror: Mirror {
+    Mirror(
+      self,
+      children: [
+        "isValid": isValid,
+        "keywordLocation": keywordLocation,
+        "absoluteKeywordLocation": absoluteKeywordLocation as Any,
+        "instanceLocation": instanceLocation,
+        "errors": errors as Any,
+        "evaluationErrors": evaluationErrors as Any,
+        "annotations": annotations as Any,
+      ],
+      displayStyle: .struct
+    )
   }
 }
 

@@ -38,44 +38,14 @@ extension Schema: Codable {
   }
 }
 
-extension BooleanSchema: Codable {
-  public init(from decoder: any Decoder) throws {
-    let container = try decoder.singleValueContainer()
-    let bool = try container.decode(Bool.self)
-    self.init(
-      schemaValue: bool,
-      location: .init(),
-      context: Context(dialect: .draft2020_12),
-      documentURL: URL(string: "https://swift-json-schema.invalid/in-memory")!
-    )
-  }
-
-  public func encode(to encoder: any Encoder) throws {
+extension BooleanSchema: Encodable {
+  package func encode(to encoder: any Encoder) throws {
     var container = encoder.singleValueContainer()
     try container.encode(schemaValue)
   }
 }
 
-extension ObjectSchema: Codable {
-  public init(from decoder: any Decoder) throws {
-    let schemaValue = try Self.decodeSchemaValue(from: decoder)
-
-    do {
-      try self.init(
-        schemaValue: schemaValue,
-        location: .init(),
-        context: Context(dialect: .draft2020_12)
-      )
-    } catch {
-      throw DecodingError.dataCorrupted(
-        .init(
-          codingPath: decoder.codingPath,
-          debugDescription: "Failed to initialize schema: \(error)"
-        )
-      )
-    }
-  }
-
+extension ObjectSchema: Encodable {
   fileprivate static func decodeSchemaValue(from decoder: any Decoder) throws -> JSONValue.Object {
     let container = try decoder.container(keyedBy: DynamicCodingKey.self)
 
@@ -98,7 +68,7 @@ extension ObjectSchema: Codable {
     return schemaValue
   }
 
-  public func encode(to encoder: any Encoder) throws {
+  package func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: DynamicCodingKey.self)
     for keyword in keywords {
       let key = DynamicCodingKey(stringValue: type(of: keyword).name)!

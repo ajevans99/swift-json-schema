@@ -186,8 +186,21 @@ extension JSONNumberLiteral: CustomReflectable {
   }
 }
 
+/// A number prepared once for repeated exact comparisons, such as a schema's bound.
+package struct ComparableNumber: Comparable, Sendable {
+  private let normalized: JSONNumberNormalized
+
+  package init(_ literal: JSONNumberLiteral) {
+    normalized = JSONNumberNormalized(literal.token)
+  }
+
+  package static func < (lhs: Self, rhs: Self) -> Bool {
+    lhs.normalized < rhs.normalized
+  }
+}
+
 /// Canonical transient metadata. Only values outside the compact range allocate digit arrays.
-private enum JSONNumberNormalized: Hashable, Comparable {
+private enum JSONNumberNormalized: Hashable, Comparable, Sendable {
   case compact(JSONNumberCompact)
   case arbitrary(JSONNumberArbitrary)
 
@@ -329,7 +342,7 @@ private enum JSONNumberNormalized: Hashable, Comparable {
   }
 }
 
-private struct JSONNumberCompact: Hashable, Comparable {
+private struct JSONNumberCompact: Hashable, Comparable, Sendable {
   let negative: Bool
   let coefficient: UInt64
   let exponent: Int
@@ -529,7 +542,7 @@ private struct JSONNumberCompact: Hashable, Comparable {
 }
 
 /// Arbitrary-precision fallback; all coefficients and exponents are normalized.
-private struct JSONNumberArbitrary: Hashable, Comparable {
+private struct JSONNumberArbitrary: Hashable, Comparable, Sendable {
   private typealias ConversionError = JSONNumberLiteral.ConversionError
 
   let negative: Bool

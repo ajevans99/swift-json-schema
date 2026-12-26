@@ -5,64 +5,34 @@ import Testing
 @testable import JSONSchema
 
 struct EvaluationIsolationTests {
-  @Test func nestedDynamicScopesShareTheirPrefix() {
-    let context = Context(dialect: .draft2020_12)
-    let depth = 128
-
-    func descend(_ remaining: Int) {
-      let parent = Context.evaluationScope
-      context.withDynamicScopes([[:]]) {
-        let frame = Context.evaluationScope
-        #expect(frame?.parent === parent)
-        #expect(frame?.scopes.count == 1)
-        if remaining > 1 {
-          descend(remaining - 1)
-        } else {
-          #expect(context.dynamicScopes.count == depth)
-        }
-      }
-      #expect(Context.evaluationScope === parent)
+  @Test func dynamicScopeKeepsContextsApart() throws {
+    func schema(_ name: String, in context: Context) throws -> ObjectSchema {
+      let schema = try Schema(
+        rawSchema: ["$id": .string("https://example.com/\(name)"), "$dynamicAnchor": "item"],
+        context: context
+      )
+      return try #require(schema.schema as? ObjectSchema)
     }
-
-    Context.withFreshEvaluation {
-      descend(depth)
-      #expect(Context.evaluationScope == nil)
-    }
-  }
-
-  @Test func linkedDynamicScopesPreserveOrderAndContextIsolation() throws {
     let context = Context(dialect: .draft2020_12)
     let other = Context(dialect: .draft2020_12)
-    let url = try #require(URL(string: "https://example.com/scopes"))
-    func scope(_ token: String) -> Context.DynamicScope {
-      ["item": (document: url, pointer: JSONPointer(tokens: [token]), baseURI: url)]
-    }
-    func locations(_ context: Context) -> [String] {
-      context.dynamicScopes.compactMap { $0["item"]?.pointer.description }
-    }
+    let outer = try schema("outer", in: context)
+    let inner = try schema("inner", in: context)
+    let foreign = try schema("foreign", in: other)
 
-    Context.withFreshEvaluation {
-      context.withDynamicScopes([scope("outer-resource"), scope("outer-anchor")]) {
-        other.withDynamicScopes([scope("other-context")]) {
-          context.withDynamicScopes([scope("inner-resource"), scope("inner-anchor")]) {
-            #expect(
-              locations(context)
-                == ["#/outer-resource", "#/outer-anchor", "#/inner-resource", "#/inner-anchor"]
-            )
-            #expect(locations(other) == ["#/other-context"])
-            let frame = Context.evaluationScope
-            Context.withFreshEvaluation {
-              #expect(context.dynamicScopes.isEmpty)
-              #expect(other.dynamicScopes.isEmpty)
-            }
-            #expect(Context.evaluationScope === frame)
-          }
-          #expect(locations(context) == ["#/outer-resource", "#/outer-anchor"])
-        }
-        #expect(other.dynamicScopes.isEmpty)
-      }
-      #expect(context.dynamicScopes.isEmpty)
-    }
+    var scope = DynamicScope()
+    scope.enterResource(of: foreign)
+    #expect(scope.anchor(named: "item", in: context) == nil)
+    scope.enterResource(of: outer)
+    let count = scope.count
+    scope.enterResource(of: inner)
+    #expect(scope.anchor(named: "item", in: context)?.anchor.baseURI == outer.uri)
+    #expect(scope.anchor(named: "item", in: other)?.anchor.baseURI == foreign.uri)
+    #expect(!scope.hasNewAnchors(in: context, since: count))
+    #expect(scope.hasNewAnchors(in: context, since: 1))
+
+    scope.leave(to: 1)
+    #expect(scope.anchor(named: "item", in: context) == nil)
+    #expect(scope.anchor(named: "item", in: other)?.anchor.baseURI == foreign.uri)
   }
 
   @Test(arguments: [true, false])
@@ -121,7 +91,6 @@ struct EvaluationIsolationTests {
     #expect(evaluation.result == baseline.result)
     // Reentrant public calls are not descendants of the outer projection.
     #expect(evaluationNodes(evaluation) == evaluationNodes(baseline))
-    #expect(schema.context.dynamicScopes.isEmpty)
   }
 
   @Test func recursiveConditionalDoesNotOverwriteItsParent() throws {

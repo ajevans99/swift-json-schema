@@ -14,7 +14,7 @@ protocol IdentifierKeyword: CoreKeyword {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-the-id-keyword
-  package struct Identifier: IdentifierKeyword {
+  package final class Identifier: IdentifierKeyword {
     package static let name = "$id"
 
     package let value: JSONValue
@@ -45,7 +45,7 @@ extension Keywords {
     }
   }
 
-  package struct Defs: IdentifierKeyword {
+  package final class Defs: IdentifierKeyword {
     package static let name = "$defs"
 
     package let value: JSONValue
@@ -71,7 +71,7 @@ extension Keywords {
     }
   }
 
-  package struct Anchor: IdentifierKeyword {
+  package final class Anchor: IdentifierKeyword {
     package static let name = "$anchor"
 
     package let value: JSONValue
@@ -92,7 +92,7 @@ extension Keywords {
     }
   }
 
-  package struct DynamicAnchor: IdentifierKeyword {
+  package final class DynamicAnchor: IdentifierKeyword {
     package static let name = "$dynamicAnchor"
 
     package let value: JSONValue

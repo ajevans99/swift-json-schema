@@ -227,7 +227,7 @@ struct NumberLiteralValidationTests {
     let input = try JSONValue.parse("0.3")
 
     do {
-      try keyword.validate(input, at: .init(), using: AnnotationContainer())
+      try keyword.validate(input)
       Issue.record("Expected an explicit numeric validation failure")
     } catch {
       guard case .numericValidationFailure(let reason) = error else {
@@ -250,11 +250,7 @@ struct NumberLiteralValidationTests {
     let keyword = Keywords.Maximum(value: .numberLiteral(limit))
 
     do {
-      try keyword.validate(
-        .numberLiteral(number),
-        at: .init(),
-        using: AnnotationContainer()
-      )
+      try keyword.validate(.numberLiteral(number))
       Issue.record("Expected the exact maximum to be exceeded")
     } catch {
       guard case .exceedsMaximum(let actual, let maximum) = error else {
@@ -305,7 +301,7 @@ struct NumberLiteralValidationTests {
   @Test(arguments: ["1.5", "-1", "-1e1000", "1e-1000"])
   func invalidCountBoundsReportNumericValidationFailures(token: String) throws {
     let bound = try JSONValue.parse(token)
-    let cases: [(String, any AssertionKeyword, JSONValue)] = [
+    let cases: [(String, any EvaluatedKeyword, JSONValue)] = [
       ("minLength", Keywords.MinLength(value: bound), "abc"),
       ("maxLength", Keywords.MaxLength(value: bound), "abc"),
       ("minItems", Keywords.MinItems(value: bound), [1, 2]),
@@ -315,11 +311,11 @@ struct NumberLiteralValidationTests {
       ("minProperties", Keywords.MinProperties(value: bound), ["a": 1]),
       ("maxProperties", Keywords.MaxProperties(value: bound), ["a": 1]),
     ]
-    let annotations = AnnotationContainer().applying(.everyIndex, to: Keywords.Contains.self)
+    let siblings = SiblingResults(matchCount: 2)
 
     for (name, keyword, input) in cases {
       do {
-        try keyword.validate(input, at: .init(), using: annotations)
+        try keyword.validate(input, beside: siblings)
         Issue.record("Expected \(name) to reject invalid count bound \(token)")
       } catch {
         guard case .numericValidationFailure(let reason) = error else {
@@ -342,9 +338,9 @@ struct NumberLiteralValidationTests {
   @Test(arguments: ["1e400", "9223372036854775808"])
   func unrepresentableCountBoundsReportNumericValidationFailures(token: String) throws {
     let bound = try JSONValue.parse(token)
-    let annotations = AnnotationContainer().applying(.everyIndex, to: Keywords.Contains.self)
+    let siblings = SiblingResults(matchCount: 2)
 
-    let unsatisfiable: [(String, any AssertionKeyword, JSONValue)] = [
+    let unsatisfiable: [(String, any EvaluatedKeyword, JSONValue)] = [
       ("minLength", Keywords.MinLength(value: bound), "abc"),
       ("minItems", Keywords.MinItems(value: bound), [1, 2]),
       ("minContains", Keywords.MinContains(value: bound), [1, 2]),
@@ -353,7 +349,7 @@ struct NumberLiteralValidationTests {
 
     for (name, keyword, input) in unsatisfiable {
       do {
-        try keyword.validate(input, at: .init(), using: annotations)
+        try keyword.validate(input, beside: siblings)
         Issue.record("Expected \(name) to reject the unrepresentable bound \(token)")
       } catch {
         guard case .numericValidationFailure(let reason) = error else {
@@ -369,7 +365,7 @@ struct NumberLiteralValidationTests {
     }
 
     // A bound this large can never be exceeded, so the failure path never narrows it.
-    let satisfiable: [(String, any AssertionKeyword, JSONValue)] = [
+    let satisfiable: [(String, any EvaluatedKeyword, JSONValue)] = [
       ("maxLength", Keywords.MaxLength(value: bound), "abc"),
       ("maxItems", Keywords.MaxItems(value: bound), [1, 2]),
       ("maxContains", Keywords.MaxContains(value: bound), [1, 2]),
@@ -378,7 +374,7 @@ struct NumberLiteralValidationTests {
 
     for (name, keyword, input) in satisfiable {
       do {
-        try keyword.validate(input, at: .init(), using: annotations)
+        try keyword.validate(input, beside: siblings)
       } catch {
         Issue.record("Expected \(name) to accept \(token), received \(error)")
       }

@@ -1,6 +1,79 @@
-package protocol AnnotationProducingKeyword: Keyword {
+import Foundation
+import OrderedCollections
+
+package protocol AnnotationProducingKeyword: EvaluatedKeyword {
   /// The type of the annoation value that can be produced as a result of this applying this keyword during validaiton.
   associatedtype AnnotationValue: AnnotationValueConvertible
+}
+
+extension AnnotationProducingKeyword where AnnotationValue == JSONValue {
+  /// These keywords annotate instances with their own value.
+  func makeAnnotation(
+    _ value: EvaluationLog.Annotation.Value,
+    at location: AnnotatedLocation
+  ) -> any AnyAnnotation {
+    Annotation<Self>(keyword: self, instanceLocation: location.pointer, value: self.value)
+  }
+}
+
+extension AnnotationProducingKeyword where AnnotationValue == OrderedSet<JSONKey> {
+  func makeAnnotation(
+    _ value: EvaluationLog.Annotation.Value,
+    at location: AnnotatedLocation
+  ) -> any AnyAnnotation {
+    Annotation<Self>(
+      keyword: self,
+      instanceLocation: location.pointer,
+      value: location.memberNames(for: value)
+    )
+  }
+}
+
+extension AnnotationProducingKeyword where AnnotationValue == Bool {
+  func makeAnnotation(
+    _ value: EvaluationLog.Annotation.Value,
+    at location: AnnotatedLocation
+  ) -> any AnyAnnotation {
+    Annotation<Self>(keyword: self, instanceLocation: location.pointer, value: true)
+  }
+}
+
+/// A keyword without a definition, which annotates instances with its own value.
+final class UnknownKeyword: AnnotatingKeyword {
+  let name: String
+  let value: JSONValue
+  let context: KeywordContext
+
+  init(name: String, value: JSONValue, context: KeywordContext) {
+    self.name = name
+    self.value = value
+    self.context = context
+  }
+
+  func makeAnnotation(
+    _ value: EvaluationLog.Annotation.Value,
+    at location: AnnotatedLocation
+  ) -> any AnyAnnotation {
+    UnknownAnnotation(
+      keyword: name,
+      instanceLocation: location.pointer,
+      schemaLocation: context.location,
+      absoluteSchemaLocation: context.absoluteKeywordLocation(),
+      jsonValue: self.value
+    )
+  }
+}
+
+private struct UnknownAnnotation: AnyAnnotation {
+  let keyword: KeywordIdentifier
+  let instanceLocation: JSONPointer
+  let schemaLocation: JSONPointer
+  let absoluteSchemaLocation: URL?
+  let jsonValue: JSONValue
+
+  func merged(with other: AnyAnnotation) -> AnyAnnotation? {
+    other as? Self
+  }
 }
 
 package protocol AnnotationValueConvertible: Sendable, Equatable {

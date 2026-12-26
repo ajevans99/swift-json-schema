@@ -23,12 +23,12 @@ struct KeywordTests {
         .string("\u{00E4}"),
       ] {
         #expect(throws: Never.self) {
-          try keyword.validate(input, at: .init(), using: AnnotationContainer())
+          try keyword.validate(input)
         }
       }
       for input in [JSONValue.string("absent"), .string("a\u{0308}"), .boolean(true)] {
         #expect(throws: ValidationIssue.notEnumCase(value: input, allowedValues: values)) {
-          try keyword.validate(input, at: .init(), using: AnnotationContainer())
+          try keyword.validate(input)
         }
       }
     }
@@ -41,18 +41,17 @@ struct KeywordTests {
     ])
     func singleType(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = "string"
-      let annotations = AnnotationContainer()
       let keyword = Keywords.TypeKeyword(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
           throws: ValidationIssue.typeMismatch(expected: [.string], actual: instance.primitive)
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -65,12 +64,11 @@ struct KeywordTests {
     ])
     func arrayType(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = ["string", "boolean"]
-      let annotations = AnnotationContainer()
       let keyword = Keywords.TypeKeyword(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self, "\(instance)") {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -79,7 +77,7 @@ struct KeywordTests {
             actual: instance.primitive
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -93,16 +91,15 @@ struct KeywordTests {
     ])
     func enumKeyword(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = ["hello", 1]
-      let annotations = AnnotationContainer()
       let keyword = Keywords.Enum(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(throws: ValidationIssue.notEnumCase(value: instance, allowedValues: ["hello", 1])) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -116,16 +113,15 @@ struct KeywordTests {
     ])
     func const(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = "hello"
-      let annotations = AnnotationContainer()
       let keyword = Keywords.Constant(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(throws: ValidationIssue.constantMismatch(expected: "hello", actual: instance)) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -141,19 +137,18 @@ struct KeywordTests {
     ])
     func multipleOf(instance: JSONValue, isValid: Bool) throws {
       let schemaValue: JSONValue = 2
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MultipleOf(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         let number = try #require(instance.numberLiteral)
         #expect(
           throws: ValidationIssue.notMultipleOf(number: number, multiple: JSONNumberLiteral(2))
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -166,19 +161,18 @@ struct KeywordTests {
     ])
     func maximum(instance: JSONValue, isValid: Bool) throws {
       let schemaValue: JSONValue = 5
-      let annotations = AnnotationContainer()
       let keyword = Keywords.Maximum(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         let number = try #require(instance.numberLiteral)
         #expect(
           throws: ValidationIssue.exceedsMaximum(number: number, maximum: JSONNumberLiteral(5))
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -192,12 +186,11 @@ struct KeywordTests {
     ])
     func exclusiveMaximum(instance: JSONValue, isValid: Bool) throws {
       let schemaValue: JSONValue = 5
-      let annotations = AnnotationContainer()
       let keyword = Keywords.ExclusiveMaximum(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         let number = try #require(instance.numberLiteral)
@@ -207,7 +200,7 @@ struct KeywordTests {
             maximum: JSONNumberLiteral(5)
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -221,18 +214,17 @@ struct KeywordTests {
     ])
     func minimum(instance: JSONValue, isValid: Bool) throws {
       let schemaValue: JSONValue = 5
-      let annotations = AnnotationContainer()
       let keyword = Keywords.Minimum(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         let number = try #require(instance.numberLiteral)
         #expect(throws: ValidationIssue.belowMinimum(number: number, minimum: JSONNumberLiteral(5)))
         {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -246,12 +238,11 @@ struct KeywordTests {
     ])
     func exclusiveMinimum(instance: JSONValue, isValid: Bool) throws {
       let schemaValue: JSONValue = 5
-      let annotations = AnnotationContainer()
       let keyword = Keywords.ExclusiveMinimum(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         let number = try #require(instance.numberLiteral)
@@ -261,7 +252,7 @@ struct KeywordTests {
             minimum: JSONNumberLiteral(5)
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -280,12 +271,11 @@ struct KeywordTests {
     ])
     func maxLength(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = 5
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MaxLength(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -294,7 +284,7 @@ struct KeywordTests {
             maxLength: 5
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -309,12 +299,11 @@ struct KeywordTests {
     ])
     func minLength(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = 3
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MinLength(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -323,7 +312,7 @@ struct KeywordTests {
             minLength: 3
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -336,18 +325,17 @@ struct KeywordTests {
     ])
     func pattern(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = "\\d"
-      let annotations = AnnotationContainer()
       let keyword = Keywords.Pattern(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
           throws: ValidationIssue.patternMismatch(string: instance.string ?? "", pattern: "\\d")
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -355,24 +343,24 @@ struct KeywordTests {
     @Test func patternUncompilableFailsClosed() {
       let keyword = Keywords.Pattern(value: "^(ab$")
       #expect(throws: ValidationIssue.invalidPattern(pattern: "^(ab$")) {
-        try keyword.validate("anything", at: .init(), using: AnnotationContainer())
+        try keyword.validate("anything")
       }
       #expect(throws: Never.self) {
-        try keyword.validate(1, at: .init(), using: AnnotationContainer())
+        try keyword.validate(1)
       }
     }
 
     @Test func patternPropertiesUncompilableFailsClosed() {
       let keyword = Keywords.PatternProperties(value: ["^(ab$": true])
-      var annotations = AnnotationContainer()
+      var annotations: [any AnyAnnotation] = []
       #expect(throws: ValidationIssue.invalidPattern(pattern: "^(ab$")) {
-        try keyword.validate(["property": 1], at: .init(), using: &annotations)
+        try keyword.validate(["property": 1], annotations: &annotations)
       }
       #expect(throws: Never.self) {
-        try keyword.validate([:], at: .init(), using: &annotations)
+        try keyword.validate([:], annotations: &annotations)
       }
       #expect(throws: Never.self) {
-        try keyword.validate(1, at: .init(), using: &annotations)
+        try keyword.validate(1, annotations: &annotations)
       }
     }
 
@@ -384,7 +372,6 @@ struct KeywordTests {
     ])
     func format(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = "email"
-      let annotations = AnnotationContainer()
       let context = KeywordContext(
         context: Context(
           dialect: .draft2020_12,
@@ -395,13 +382,13 @@ struct KeywordTests {
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
           throws: ValidationIssue.invalidFormat(name: "email", value: instance.string ?? "")
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -415,12 +402,11 @@ struct KeywordTests {
     ])
     func maxItems(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = 3
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MaxItems(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -429,7 +415,7 @@ struct KeywordTests {
             maxItems: 3
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -441,12 +427,11 @@ struct KeywordTests {
     ])
     func minItems(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = 2
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MinItems(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -455,7 +440,7 @@ struct KeywordTests {
             minItems: 2
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -467,16 +452,15 @@ struct KeywordTests {
     ])
     func uniqueItems(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = true
-      let annotations = AnnotationContainer()
       let keyword = Keywords.UniqueItems(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(throws: ValidationIssue.itemsNotUnique) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -495,27 +479,26 @@ struct KeywordTests {
       isValid: Bool
     ) {
       let schemaValue: JSONValue = 3
-      let annotations = AnnotationContainer()
-        .applying(containsAnnotation, to: Keywords.Contains.self)
+      let count =
+        switch containsAnnotation {
+        case .everyIndex: instance.array?.count ?? 0
+        case .indicies(let indicies): indicies.count
+        }
+      let siblings = SiblingResults(matchCount: count)
       let keyword = Keywords.MaxContains(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance, beside: siblings)
         }
       } else {
-        let count =
-          switch containsAnnotation {
-          case .everyIndex: instance.array?.count ?? 0
-          case .indicies(let indicies): indicies.count
-          }
         #expect(
           throws: ValidationIssue.containsExcessiveMatches(
             count: count,
             maxAllowed: 3
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance, beside: siblings)
         }
       }
     }
@@ -535,27 +518,26 @@ struct KeywordTests {
       isValid: Bool
     ) {
       let schemaValue: JSONValue = 2
-      let annotations = AnnotationContainer()
-        .applying(containsAnnotation, to: Keywords.Contains.self)
+      let count =
+        switch containsAnnotation {
+        case .everyIndex: instance.array?.count ?? 0
+        case .indicies(let indicies): indicies.count
+        }
+      let siblings = SiblingResults(matchCount: count)
       let keyword = Keywords.MinContains(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance, beside: siblings)
         }
       } else {
-        let count =
-          switch containsAnnotation {
-          case .everyIndex: instance.array?.count ?? 0
-          case .indicies(let indicies): indicies.count
-          }
         #expect(
           throws: ValidationIssue.containsInsufficientMatches(
             count: count,
             required: 2
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance, beside: siblings)
         }
       }
     }
@@ -567,12 +549,11 @@ struct KeywordTests {
     ])
     func maxProperties(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = 2
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MaxProperties(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -581,7 +562,7 @@ struct KeywordTests {
             maxProperties: 2
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -593,12 +574,11 @@ struct KeywordTests {
     ])
     func minProperties(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = 2
-      let annotations = AnnotationContainer()
       let keyword = Keywords.MinProperties(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(
@@ -607,7 +587,7 @@ struct KeywordTests {
             minProperties: 2
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -620,16 +600,15 @@ struct KeywordTests {
     ])
     func required(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = ["a", "b"]
-      let annotations = AnnotationContainer()
       let keyword = Keywords.Required(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(throws: ValidationIssue.missingRequiredProperty(key: "b")) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -642,16 +621,15 @@ struct KeywordTests {
     ])
     func dependentRequired(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = ["a": ["b"]]
-      let annotations = AnnotationContainer()
       let keyword = Keywords.DependentRequired(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       } else {
         #expect(throws: ValidationIssue.missingDependentProperty(key: "b", dependentOn: "a")) {
-          try keyword.validate(instance, at: .init(), using: annotations)
+          try keyword.validate(instance)
         }
       }
     }
@@ -681,20 +659,20 @@ struct KeywordTests {
         ["type": "number"],
       ]
 
-      var annotations = AnnotationContainer()
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.PrefixItems(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self, "\(instance)") {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       } else {
         #expect(throws: ValidationIssue.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       }
       #expect(
-        annotations.annotation(for: Keywords.PrefixItems.self, at: .init())?.value
+        annotations.value(of: Keywords.PrefixItems.self)
           == expectedAnnotation
       )
     }
@@ -717,21 +695,27 @@ struct KeywordTests {
     ) {
       let schemaValue: JSONValue = ["type": "integer"]
 
-      var annotations = AnnotationContainer()
-        .applying(prefixItemsAnnotaion, to: Keywords.PrefixItems.self)
+      let prefixItemCount =
+        switch prefixItemsAnnotaion {
+        case .largestIndex(let index): index + 1
+        case .everyIndex: instance.array?.count ?? 0
+        case nil: 0
+        }
+      let siblings = SiblingResults(prefixItemCount: prefixItemCount)
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.Items(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self, "\(instance)") {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, beside: siblings, annotations: &annotations)
         }
       } else {
         #expect(throws: ValidationIssue.self, "\(instance)") {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, beside: siblings, annotations: &annotations)
         }
       }
       // Nil when invalid, true when valid
-      #expect(annotations.annotation(for: Keywords.Items.self, at: .init())?.value != !isValid)
+      #expect(annotations.value(of: Keywords.Items.self) != !isValid)
     }
 
     @Test(arguments: [
@@ -747,12 +731,12 @@ struct KeywordTests {
     ) {
       let schemaValue: JSONValue = ["type": "integer"]
 
-      var annotations = AnnotationContainer()
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.Contains(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       } else {
         #expect(
@@ -761,11 +745,11 @@ struct KeywordTests {
             required: 1
           )
         ) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       }
       #expect(
-        annotations.annotation(for: Keywords.Contains.self, at: .init())?.value
+        annotations.value(of: Keywords.Contains.self)
           == expectedAnnotation
       )
     }
@@ -791,20 +775,20 @@ struct KeywordTests {
         "b": ["type": "integer"],
       ]
 
-      var annotations = AnnotationContainer()
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.Properties(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       } else {
         #expect(throws: ValidationIssue.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       }
       #expect(
-        annotations.annotation(for: Keywords.Properties.self, at: .init())?.value
+        annotations.value(of: Keywords.Properties.self)
           == expectedAnnotation
       )
     }
@@ -829,20 +813,20 @@ struct KeywordTests {
         "b\\d": ["type": "integer"],
       ]
 
-      var annotations = AnnotationContainer()
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.PatternProperties(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       } else {
         #expect(throws: ValidationIssue.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       }
       #expect(
-        annotations.annotation(for: Keywords.PatternProperties.self, at: .init())?.value
+        annotations.value(of: Keywords.PatternProperties.self)
           == expectedAnnotation
       )
     }
@@ -864,22 +848,25 @@ struct KeywordTests {
     ) {
       let schemaValue: JSONValue = ["type": "integer"]
 
-      var annotations = AnnotationContainer()
-      annotations.apply(["a"], to: Keywords.Properties.self)
-      annotations.apply(["b"], to: Keywords.PatternProperties.self)
+      var siblings = SiblingResults()
+      for name: JSONKey in ["a", "b"] {
+        guard let position = instance.object?.keys.firstIndex(of: name) else { continue }
+        siblings.namedMembers.insert(position)
+      }
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.AdditionalProperties(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, beside: siblings, annotations: &annotations)
         }
       } else {
         #expect(throws: ValidationIssue.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, beside: siblings, annotations: &annotations)
         }
       }
       #expect(
-        annotations.annotation(for: Keywords.AdditionalProperties.self, at: .init())?.value
+        annotations.value(of: Keywords.AdditionalProperties.self)
           == expectedAnnotation
       )
     }
@@ -894,49 +881,19 @@ struct KeywordTests {
     func propertyNames(instance: JSONValue, isValid: Bool) {
       let schemaValue: JSONValue = ["pattern": "^[a-z]+$"]
 
-      var annotations = AnnotationContainer()
+      var annotations: [any AnyAnnotation] = []
       let keyword = Keywords.PropertyNames(value: schemaValue)
 
       if isValid {
         #expect(throws: Never.self) {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       } else {
         #expect(throws: ValidationIssue.self, "\(instance)") {
-          try keyword.validate(instance, at: .init(), using: &annotations)
+          try keyword.validate(instance, annotations: &annotations)
         }
       }
     }
-  }
-}
-
-extension AnnotationContainer {
-  func applying<K: AnnotationProducingKeyword>(
-    _ value: K.AnnotationValue?,
-    to keywordType: K.Type
-  ) -> Self {
-    guard let value else { return self }
-
-    var copy = self
-    copy.apply(value, to: keywordType)
-    return copy
-  }
-
-  mutating func apply<K: AnnotationProducingKeyword>(
-    _ value: K.AnnotationValue,
-    to keywordType: K.Type
-  ) {
-    let location = JSONPointer(tokens: [keywordType.name])
-    let context = KeywordContext(location: location, uri: URL(fileURLWithPath: #file))
-    self.insert(
-      Annotation<K>(
-        keyword: keywordType.name,
-        instanceLocation: .init(),
-        schemaLocation: location,
-        absoluteSchemaLocation: context.absoluteKeywordLocation(),
-        value: value
-      )
-    )
   }
 }
 

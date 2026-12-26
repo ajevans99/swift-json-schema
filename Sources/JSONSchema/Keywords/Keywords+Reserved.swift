@@ -9,7 +9,7 @@ extension ReservedKeyword {
 }
 
 extension Keywords {
-  package struct Definitions: ReservedKeyword {
+  package final class Definitions: ReservedKeyword {
     package static let name = "definitions"
 
     package let value: JSONValue
@@ -21,7 +21,7 @@ extension Keywords {
     }
   }
 
-  package struct Dependencies: ReservedKeyword {
+  package final class Dependencies: ReservedKeyword {
     package static let name = "dependencies"
 
     package let value: JSONValue
@@ -33,7 +33,7 @@ extension Keywords {
     }
   }
 
-  package struct RecursiveAnchor: ReservedKeyword {
+  package final class RecursiveAnchor: ReservedKeyword {
     package static let name = "$recursiveAnchor"
 
     package let value: JSONValue
@@ -45,7 +45,7 @@ extension Keywords {
     }
   }
 
-  package struct RecursiveReference: ReservedKeyword {
+  package final class RecursiveReference: ReservedKeyword {
     package static let name = "$recursiveRef"
 
     package let value: JSONValue

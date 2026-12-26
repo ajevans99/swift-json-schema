@@ -1,40 +1,58 @@
 import Foundation
 import OrderedCollections
 
-protocol ReferenceKeyword: CoreKeyword {
-  func validate(
-    _ input: JSONValue,
-    at instanceLocation: JSONPointer,
-    using annotations: inout AnnotationContainer,
-    with context: Context,
-    baseURI: URL?
-  ) throws(ValidationIssue)
+/// A keyword that applies a schema from somewhere else.
+protocol ReferenceKeyword: CoreKeyword, EvaluatedKeyword, FailureSource {
+  static var isDynamic: Bool { get }
+  var referenceURI: String { get }
+  var resolver: ReferenceResolver { get }
 }
 
 extension ReferenceKeyword {
-  /// A loop has no outcome, so it must not count as a failure that `not` could turn into success.
-  fileprivate func infiniteLoop(at instanceLocation: JSONPointer) -> ValidationIssue {
-    .evaluationFailed(errors: [
-      ValidationError(
-        keyword: Self.name,
-        message:
-          "Cannot evaluate '\(Self.name)': '\(value.string ?? "")' is an infinite reference loop",
-        keywordLocation: context.location,
-        absoluteKeywordLocation: context.absoluteKeywordLocation(),
-        instanceLocation: instanceLocation
+  package static var appliesInPlace: Bool { true }
+
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    let target: any EvaluableSchema
+    do {
+      target = try resolver.target(isDynamic: Self.isDynamic, in: &evaluation)
+    } catch let error as ReferenceResolverError {
+      return evaluation.fail(self, .invalidReference(error.description))
+    } catch {
+      return evaluation.fail(self, .invalidReference("Unable to resolve schema -- \(error)"))
+    }
+
+    let failures = evaluation.failureCount
+    switch evaluation.follow(Self.name, to: target, instance: instance) {
+    case .valid:
+      return .valid
+    case .invalid:
+      return evaluation.fail(
+        self,
+        .referenceValidationFailure(ref: referenceURI, errors: []),
+        causedByFailuresSince: failures,
+        targetLocation: target.location
       )
-    ])
+    case .incomplete:
+      return evaluation.abandon(self, since: failures, targetLocation: target.location)
+    case nil:
+      return evaluation.failLoop(self)
+    }
   }
 }
 
 extension Keywords {
-  package struct Reference: ReferenceKeyword {
+  package final class Reference: ReferenceKeyword {
     package static let name = "$ref"
+    static let isDynamic = false
 
     package let value: JSONValue
     package let context: KeywordContext
-    private let referenceURI: String
-    private let resolver: ReferenceResolver
+    let referenceURI: String
+    let resolver: ReferenceResolver
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -46,64 +64,17 @@ extension Keywords {
         location: context.location,
         baseURI: context.uri
       )
-    }
-
-    func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer,
-      with context: Context,
-      baseURI: URL?
-    ) throws(ValidationIssue) {
-      let schema: Schema
-      do {
-        schema = try resolver.resolveSchema(isDynamic: false, escaping: false)
-      } catch let error as ValidationIssue {
-        throw error
-      } catch let error as ReferenceResolverError {
-        throw .invalidReference(error.description)
-      } catch {
-        throw .invalidReference("Unable to resolve schema -- \(error)")
-      }
-
-      var refAnnotations = AnnotationContainer()
-      let followed = Context.followingReference(to: schema, at: instanceLocation) {
-        SchemaEvaluation.withReferenceKeyword(Self.name) {
-          schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
-        }
-      }
-      guard let result = followed else {
-        throw infiniteLoop(at: instanceLocation)
-      }
-      if let evaluationErrors = result.evaluationErrors, !evaluationErrors.isEmpty {
-        throw .evaluationFailed(
-          errors: evaluationErrors.map {
-            $0.prefixedKeywordLocation(with: self.context.location, removingBase: schema.location)
-          }
-        )
-      }
-      if !result.isValid {
-        let prefixedErrors =
-          result.errors?
-          .map {
-            $0.prefixedKeywordLocation(with: self.context.location, removingBase: schema.location)
-          } ?? []
-        throw ValidationIssue.referenceValidationFailure(
-          ref: referenceURI,
-          errors: prefixedErrors
-        )
-      }
-      annotations.merge(refAnnotations)
     }
   }
 
-  package struct DynamicReference: ReferenceKeyword {
+  package final class DynamicReference: ReferenceKeyword {
     package static let name = "$dynamicRef"
+    static let isDynamic = true
 
     package let value: JSONValue
     package let context: KeywordContext
-    private let referenceURI: String
-    private let resolver: ReferenceResolver
+    let referenceURI: String
+    let resolver: ReferenceResolver
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -115,54 +86,6 @@ extension Keywords {
         location: context.location,
         baseURI: context.uri
       )
-    }
-
-    func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer,
-      with context: Context,
-      baseURI: URL?
-    ) throws(ValidationIssue) {
-      let schema: Schema
-      do {
-        schema = try resolver.resolveSchema(isDynamic: true, escaping: false)
-      } catch let error as ValidationIssue {
-        throw error
-      } catch let error as ReferenceResolverError {
-        throw .invalidReference(error.description)
-      } catch {
-        throw .invalidReference("Unable to resolve schema -- \(error)")
-      }
-
-      var refAnnotations = AnnotationContainer()
-      let followed = Context.followingReference(to: schema, at: instanceLocation) {
-        SchemaEvaluation.withReferenceKeyword(Self.name) {
-          schema.validate(input, at: instanceLocation, annotations: &refAnnotations)
-        }
-      }
-      guard let result = followed else {
-        throw infiniteLoop(at: instanceLocation)
-      }
-      if let evaluationErrors = result.evaluationErrors, !evaluationErrors.isEmpty {
-        throw .evaluationFailed(
-          errors: evaluationErrors.map {
-            $0.prefixedKeywordLocation(with: self.context.location, removingBase: schema.location)
-          }
-        )
-      }
-      if !result.isValid {
-        let prefixedErrors =
-          result.errors?
-          .map {
-            $0.prefixedKeywordLocation(with: self.context.location, removingBase: schema.location)
-          } ?? []
-        throw ValidationIssue.referenceValidationFailure(
-          ref: referenceURI,
-          errors: prefixedErrors
-        )
-      }
-      annotations.merge(refAnnotations)
     }
   }
 }
@@ -198,117 +121,139 @@ struct ReferenceResolver {
   let referenceURI: String
   let location: JSONPointer
   let baseURI: URL
+
   private enum InitialTarget: Sendable {
-    // Local graphs are owned by storage, never by a resolver they may contain.
-    case local(URL)
-    // Metaschemas have independent contexts and cannot contain this resolver.
+    /// Local schemas are owned by the context's storage, which never replaces them. A resolver
+    /// they may contain can only borrow them.
+    case local(BorrowedSchema)
+    /// Metaschemas have independent contexts and cannot contain this resolver.
     case external(Schema)
+
+    var schema: any EvaluableSchema {
+      switch self {
+      case .local(let borrowed): borrowed.schema
+      case .external(let schema): schema.schema
+      }
+    }
   }
 
-  private struct State: Sendable {
-    var referenceURL: URL?
-    var target: InitialTarget?
+  private struct BorrowedSchema: Sendable {
+    unowned(unsafe) let schema: any EvaluableSchema
   }
 
-  private let state = LockIsolated(State())
+  /// What a `$dynamicRef` looks for in the dynamic scope.
+  private struct DynamicAnchorReference: Sendable {
+    let name: String
+    /// The resource that the initial target belongs to.
+    let resource: URL
+    /// Whether that resource declares the anchor too. Without this "bookend" the reference
+    /// behaves like a regular `$ref`. Anchors are only ever added.
+    var isBookended = false
+  }
 
-  /// Resolves the reference URI against the base URI once; it cannot change.
-  private func referenceURL() throws -> URL {
-    if let cached = state.read({ $0.referenceURL }) { return cached }
+  private struct Resolution: Sendable {
+    let target: InitialTarget
+    /// The version of the context's dynamic anchors that includes those of the target.
+    let anchorVersion: Int
+    var dynamicAnchor: DynamicAnchorReference?
+  }
+
+  private let resolution = LockIsolated<Resolution?>(nil)
+
+  /// Resolves the reference outside of an evaluation, so with an empty dynamic scope.
+  func resolveSchema(isDynamic: Bool) throws -> Schema {
+    var evaluation = Evaluation()
+    let schema = try target(isDynamic: isDynamic, in: &evaluation)
+    if case .external(let external)? = resolution.read({ $0?.target }) { return external }
+    return Schema(schema: schema, context: schema.context.retaining())
+  }
+
+  /// The schema that the reference leads to in the current dynamic scope.
+  ///
+  /// The target is only guaranteed to stay alive during the evaluation, whose root schema keeps
+  /// the context's storage alive.
+  func target(
+    isDynamic: Bool,
+    in evaluation: inout Evaluation
+  ) throws -> any EvaluableSchema {
+    // Share only the static target; dynamic overrides depend on the current evaluation.
+    let resolution = try resolution.read { $0 } ?? resolve()
+    evaluation.dynamicScope.update(to: resolution.anchorVersion, in: context)
+
+    // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
+    // dynamic-scope traversal if the reference's INITIAL TARGET resource
+    // (the resource that `$dynamicRef` would land in when treated as a
+    // regular `$ref`) also defines a matching `$dynamicAnchor`
+    // ("bookending"). If not, the reference behaves like a regular `$ref`
+    // to a same-named `$anchor`.
+    guard isDynamic, let anchor = resolution.dynamicAnchor, isBookended(anchor),
+      let (document, target) = evaluation.dynamicScope.anchor(named: anchor.name, in: context)
+    else { return resolution.target.schema }
+
+    // Dynamic targets are compiled once per anchor, not once per evaluation.
+    let key = Context.DynamicTargetKey(
+      document: document,
+      pointer: target.pointer,
+      baseURI: target.baseURI
+    )
+    if let cached = context.dynamicTarget(for: key) { return cached.schema }
+    guard let raw = context.documentCache[document]?.value(at: target.pointer) else {
+      return resolution.target.schema
+    }
+    let schema = try Schema(
+      rawSchema: raw,
+      location: target.pointer,
+      context: context,
+      baseURI: target.baseURI
+    )
+    let cached = context.cacheDynamicTarget(schema, for: key)
+    evaluation.dynamicScope.refresh(context)
+    return cached.schema
+  }
+
+  private func isBookended(_ anchor: DynamicAnchorReference) -> Bool {
+    if anchor.isBookended { return true }
+    guard context.dynamicAnchors(of: anchor.resource)?[anchor.name] != nil else { return false }
+    resolution.withLock { $0?.dynamicAnchor?.isBookended = true }
+    return true
+  }
+
+  /// Compiles the initial target. Racing evaluations may each do so; the first one that is
+  /// stored wins, and all of them use it.
+  private func resolve() throws -> Resolution {
     guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
-    state.withLock { $0.referenceURL = refURL }
-    return refURL
-  }
 
-  // `escaping: false` is for targets used only during the current evaluation. The
-  // evaluation's root already keeps the context storage alive, so the target does not need an
-  // owning context, which would allocate on every use.
-  func resolveSchema(isDynamic: Bool, escaping: Bool = true) throws -> Schema {
-    let refURL = try referenceURL()
+    var schema = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
+    let target: InitialTarget
+    if schema.context.sharesStorage(with: context) {
+      schema = context.cacheReferenceTarget(schema, for: refURL)
+      target = .local(BorrowedSchema(schema: schema.schema))
+    } else {
+      target = .external(schema)
+    }
 
-    // Share only the static target; dynamic overrides depend on the current evaluation.
-    let schema = try initialTarget(for: refURL, escaping: escaping)
-
-    if isDynamic, let fragment = refURL.fragment, !fragment.isEmpty {
-      // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
-      // dynamic-scope traversal if the reference's INITIAL TARGET resource
-      // (the resource that `$dynamicRef` would land in when treated as a
-      // regular `$ref`) also defines a matching `$dynamicAnchor`
-      // ("bookending"). If not, the reference behaves like a regular `$ref`
-      // to a same-named `$anchor`.
-      //
-      // Check the resolved target's resource so retrieval aliases use the
+    var dynamicAnchor: DynamicAnchorReference?
+    if let name = refURL.fragment, !name.isEmpty {
+      // Use the resolved target's resource so retrieval aliases use the
       // canonical `$dynamicAnchor` registrations too.
-      let targetResourceURL =
-        (schema.schema as? ObjectSchema)?.uri?.withoutFragment ?? refURL.withoutFragment ?? refURL
-      let isBookended =
-        context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
-      if isBookended {
-        for scope in context.dynamicScopes {
-          if let entry = scope[fragment] {
-            // Dynamic targets are compiled once per anchor, not once per evaluation.
-            let key = Context.DynamicTargetKey(
-              document: entry.document,
-              pointer: entry.pointer,
-              baseURI: entry.baseURI
-            )
-            if let cached = context.dynamicTarget(for: key) {
-              return escaping ? cached.retainingContext() : cached
-            }
-            guard let document = context.documentCache[entry.document],
-              let raw = document.value(at: entry.pointer)
-            else {
-              break
-            }
-            let target = try Schema(
-              rawSchema: raw,
-              location: entry.pointer,
-              context: context,
-              baseURI: entry.baseURI
-            )
-            context.cacheDynamicTarget(target, for: key)
-            return escaping ? target.retainingContext() : target
-          }
-        }
-      }
+      dynamicAnchor = DynamicAnchorReference(
+        name: name,
+        resource: (schema.schema as? ObjectSchema)?.uri.withoutFragment
+          ?? refURL.withoutFragment ?? refURL
+      )
     }
 
-    return schema
-  }
-
-  private func initialTarget(for refURL: URL, escaping: Bool) throws -> Schema {
-    if let target = state.read({ $0.target }) {
-      return schema(resolving: target, escaping: escaping)
-    }
-
-    // Compile outside the lock, which must never be held while building a schema graph. Racing
-    // resolvers may each compile; the first target published wins and all callers agree on it.
-    let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
-    let isLocal = fresh.context.sharesStorage(with: context)
-    if isLocal {
-      context.cacheReferenceTarget(fresh, for: refURL)
-    }
-    let target: InitialTarget = isLocal ? .local(refURL) : .external(fresh)
-    let published = state.withLock { (state) -> InitialTarget? in
-      if let existing = state.target { return existing }
-      state.target = target
-      return nil
-    }
-    if let published {
-      return schema(resolving: published, escaping: escaping)
-    }
-    return escaping ? fresh.retainingContext() : fresh
-  }
-
-  private func schema(resolving target: InitialTarget, escaping: Bool) -> Schema {
-    switch target {
-    case .local(let key):
-      let local = context.referenceTarget(for: key)!
-      return escaping ? local.retainingContext() : local
-    case .external(let schema):
-      return schema
+    let resolution = Resolution(
+      target: target,
+      anchorVersion: context.dynamicAnchorVersion,
+      dynamicAnchor: dynamicAnchor
+    )
+    return self.resolution.withLock { stored in
+      if let stored { return stored }
+      stored = resolution
+      return resolution
     }
   }
 
@@ -386,7 +331,7 @@ struct ReferenceResolver {
       context: context,
       baseURI: referenceURL
     )
-    let uri = (schema.schema as? ObjectSchema)?.uri?.absoluteString ?? referenceURL.absoluteString
+    let uri = (schema.schema as? ObjectSchema)?.uri.absoluteString ?? referenceURL.absoluteString
     context.cacheSchema(schema, at: uri)
     context.cacheSchema(schema, at: referenceURL.absoluteString)
     return schema
@@ -456,7 +401,7 @@ struct ReferenceResolver {
         uniqueKeysWithValues: objectSchema.schemaValue.map { ($0.key, $0.value) }
       )
     )
-    var targetBaseURI = objectSchema.uri ?? referenceURL
+    var targetBaseURI = objectSchema.uri
     for (index, component) in adjustedPointer.path.enumerated() {
       guard let child = subRawSchema.value(at: JSONPointer(path: [component])) else { return nil }
       subRawSchema = child

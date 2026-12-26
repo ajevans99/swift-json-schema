@@ -1,12 +1,7 @@
 import OrderedCollections
 
-package protocol ApplicatorKeyword: AnnotationProducingKeyword {
-  func validate(
-    _ input: JSONValue,
-    at instanceLocation: JSONPointer,
-    using annotations: inout AnnotationContainer
-  ) throws(ValidationIssue)
-}
+/// A keyword that applies subschemas to the instance or to its members or elements.
+protocol ApplicatorKeyword: AnnotationProducingKeyword, FailureSource {}
 
 extension ApplicatorKeyword {
   package static var vocabulary: String {
@@ -26,13 +21,13 @@ extension UnevaluatedKeyword {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-prefixitems
-  package struct PrefixItems: ApplicatorKeyword {
+  package final class PrefixItems: ApplicatorKeyword, AnnotatingKeyword {
     package static let name = "prefixItems"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [Schema]
+    private let subschemas: [any EvaluableSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -69,44 +64,56 @@ extension Keywords {
       }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instances = input.array, !instances.isEmpty, !subschemas.isEmpty else { return }
-
-      var largestIndex: Int = instances.startIndex
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      for (offset, (instance, schema)) in zip(instances, subschemas).enumerated() {
-        let prefixLocation = instanceLocation.appending(.index(offset))
-        var subAnnotations = AnnotationContainer()
-        let result = try schema.validate(instance, at: prefixLocation, annotations: &subAnnotations)
-          .requiringComplete()
-        builder.merging(result)
-        if result.isValid { annotations.merge(subAnnotations) }
-        largestIndex = offset
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .array(let elements) = instance, !elements.isEmpty, !subschemas.isEmpty else {
+        return .valid
       }
 
-      try builder.throwIfErrors()
+      let failures = evaluation.failureCount
+      let count = min(elements.count, subschemas.count)
+      for index in 0 ..< count {
+        let outcome = evaluation.apply(subschemas[index], to: elements[index], at: index)
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+      }
+      guard evaluation.failureCount == failures else {
+        return evaluation.conclude(self, since: failures)
+      }
 
-      annotations.insert(
+      siblings.prefixItemCount = count
+      evaluation.annotate(
+        self,
+        count == elements.count ? .all : .first(Int32(truncatingIfNeeded: count)),
+        as: .evaluatedItems
+      )
+      return .valid
+    }
+
+    func makeAnnotation(
+      _ value: EvaluationLog.Annotation.Value,
+      at location: AnnotatedLocation
+    ) -> any AnyAnnotation {
+      let extent: PrefixItemsAnnoationValue =
+        if case .first(let count) = value { .largestIndex(Int(count) - 1) } else { .everyIndex }
+      return Annotation<PrefixItems>(
         keyword: self,
-        at: instanceLocation,
-        value: largestIndex == instances.indices.last ? .everyIndex : .largestIndex(largestIndex)
+        instanceLocation: location.pointer,
+        value: extent
       )
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-items
-  package struct Items: ApplicatorKeyword {
+  package final class Items: ApplicatorKeyword, AnnotatingKeyword {
     package static let name = "items"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -116,54 +123,37 @@ extension Keywords {
 
     package typealias AnnotationValue = Bool
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instances = input.array else { return }
-
-      let prefixItemsAnnotation = annotations.annotation(
-        for: PrefixItems.self,
-        at: instanceLocation,
-        adjacentTo: context
-      )
-      let relevantInstanceItems: ArraySlice<JSONValue> =
-        switch prefixItemsAnnotation?.value {
-        case .everyIndex: .init()
-        case .largestIndex(let index): instances.dropFirst(index + 1)
-        case .none: instances[...]
-        }
-
-      guard !relevantInstanceItems.isEmpty else { return }
-
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      // With array slice, original array indicies are used which is important here.
-      for (index, instance) in zip(relevantInstanceItems.indices, relevantInstanceItems) {
-        let itemLocation = instanceLocation.appending(.index(index))
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try subschema.validate(instance, at: itemLocation, annotations: &subAnnotations)
-          .requiringComplete()
-        builder.merging(result)
-        if result.isValid { annotations.merge(subAnnotations) }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .array(let elements) = instance, siblings.prefixItemCount < elements.count else {
+        return .valid
       }
 
-      try builder.throwIfErrors()
+      let failures = evaluation.failureCount
+      for index in siblings.prefixItemCount ..< elements.count {
+        let outcome = evaluation.apply(subschema, to: elements[index], at: index)
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+      }
+      guard evaluation.failureCount == failures else {
+        return evaluation.conclude(self, since: failures)
+      }
 
-      annotations.insert(keyword: self, at: instanceLocation, value: true)
+      evaluation.annotate(self, .all, as: .evaluatedItems)
+      return .valid
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-contains
-  package struct Contains: ApplicatorKeyword {
+  package final class Contains: ApplicatorKeyword, AnnotatingKeyword {
     package static let name = "contains"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -198,45 +188,57 @@ extension Keywords {
       }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      try validate(input, at: instanceLocation, using: &annotations, minContainsIsZero: false)
-    }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .array(let elements) = instance else { return .valid }
 
-    func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer,
-      minContainsIsZero: Bool
-    ) throws(ValidationIssue) {
-      guard let instances = input.array else { return }
-
-      var validIndices = [Int]()
-      for (index, instance) in instances.enumerated() {
-        let pointer = instanceLocation.appending(.index(index))
-        var subAnnotations = AnnotationContainer()
-        let result = try subschema.validate(instance, at: pointer, annotations: &subAnnotations)
-          .requiringComplete()
-        if result.isValid {
-          validIndices.append(index)
-          annotations.merge(subAnnotations)
+      let failures = evaluation.failureCount
+      var matches = PositionSet()
+      var matchCount = 0
+      for index in 0 ..< elements.count {
+        switch evaluation.apply(subschema, to: elements[index], at: index) {
+        case .valid:
+          matches.insert(index)
+          matchCount += 1
+        case .invalid:
+          evaluation.discardFailures(since: failures)
+        case .incomplete:
+          return evaluation.abandon(self, since: failures)
         }
       }
 
-      if validIndices.isEmpty && !minContainsIsZero {
-        throw ValidationIssue.containsInsufficientMatches(
-          count: instances.count,
-          required: 1
+      if matchCount == 0 && !siblings.allowsNoMatches {
+        return evaluation.fail(
+          self,
+          .containsInsufficientMatches(count: elements.count, required: 1)
         )
       }
 
-      let annotationValue =
-        validIndices.count == instances.count
-        ? ContainsAnnotationValue.everyIndex : .indicies(validIndices)
-      annotations.insert(keyword: self, at: instanceLocation, value: annotationValue)
+      siblings.matchCount = matchCount
+      evaluation.annotate(
+        self,
+        positions: matches,
+        count: matchCount,
+        of: elements.count,
+        as: .evaluatedItems
+      )
+      return .valid
+    }
+
+    func makeAnnotation(
+      _ value: EvaluationLog.Annotation.Value,
+      at location: AnnotatedLocation
+    ) -> any AnyAnnotation {
+      let matches: ContainsAnnotationValue =
+        if case .all = value { .everyIndex } else { .indicies(location.positions(for: value)) }
+      return Annotation<Contains>(
+        keyword: self,
+        instanceLocation: location.pointer,
+        value: matches
+      )
     }
   }
 }
@@ -245,13 +247,13 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-properties
-  package struct Properties: ApplicatorKeyword {
+  package final class Properties: ApplicatorKeyword, AnnotatingKeyword {
     package static let name = "properties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let schemaMap: [JSONKey: Schema]
+    private let schemaMap: [JSONKey: any EvaluableSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -268,64 +270,65 @@ extension Keywords {
             context: context.context,
             baseURI: context.uri
           ) {
-            result[key] = schema
+            result[key] = schema.schema
           }
         } ?? [:]
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instanceObject = input.object else {
-        return
-      }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let members) = instance else { return .valid }
 
-      var instancePropertyNames: OrderedSet<JSONKey> = []
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      for (key, value) in instanceObject {
-        guard let schema = schemaMap[key] else { continue }
-        let propertyLocation = instanceLocation.appending(.key(key))
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try schema.validate(
-            value,
-            at: propertyLocation,
-            annotations: &subAnnotations
-          )
-          .requiringComplete()
-        builder.merging(result)
-        annotations.merge(subAnnotations)
-        instancePropertyNames.append(key)
+      let failures = evaluation.failureCount
+      var matches = PositionSet()
+      var matchCount = 0
+      for position in 0 ..< members.count {
+        guard let schema = schemaMap[members.keys[position]] else { continue }
+        let outcome = evaluation.apply(
+          schema,
+          to: members.values[position],
+          at: position,
+          keepingAnnotations: .always
+        )
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        matches.insert(position)
+        matchCount += 1
       }
 
       // The `properties` annotation MUST record every property name this
       // keyword applied to, regardless of whether the sub-validation passed.
-      // Insert before `throwIfErrors()` so that a failing sub-property does
+      // Annotate before concluding so that a failing sub-property does
       // not suppress the annotation — otherwise sibling
       // `unevaluatedProperties: false` reads every applicable property as
       // "unevaluated" and cascades a spurious error to every ancestor.
       // See JSON Schema 2020-12 core §10.3.2.1: the annotation is "the set
       // of instance property names matched by this keyword."
-      annotations.insert(keyword: self, at: instanceLocation, value: instancePropertyNames)
-
-      try builder.throwIfErrors()
+      siblings.namedMembers.formUnion(matches)
+      evaluation.annotate(
+        self,
+        positions: matches,
+        count: matchCount,
+        of: members.count,
+        as: .evaluatedProperties
+      )
+      return evaluation.conclude(self, since: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-patternproperties
-  package struct PatternProperties: ApplicatorKeyword {
+  package final class PatternProperties: ApplicatorKeyword, AnnotatingKeyword {
     package static let name = "patternProperties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     nonisolated(unsafe)
-      private let patterns: [(Regex<AnyRegexOutput>, Schema)]
+      private let patterns: [(Regex<AnyRegexOutput>, any EvaluableSchema)]
     private let uncompilablePattern: String?
 
     package init(value: JSONValue, context: KeywordContext) {
@@ -348,58 +351,64 @@ extension Keywords {
               baseURI: context.uri
             )
           else { return nil }
-          return (regex, subschema)
+          return (regex, subschema.schema)
         } ?? []
       self.uncompilablePattern = uncompilable
     }
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instanceObject = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let members) = instance else { return .valid }
       // Fail closed: with an uncompilable pattern we can't tell which properties it applies to.
-      if let uncompilablePattern, !instanceObject.isEmpty {
-        throw ValidationIssue.invalidPattern(pattern: uncompilablePattern)
+      if let uncompilablePattern, !members.isEmpty {
+        return evaluation.fail(self, .invalidPattern(pattern: uncompilablePattern))
       }
 
-      var matchedPropertyNames: OrderedSet<JSONKey> = []
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      for (key, value) in instanceObject {
-        for (regex, schema) in patterns where key.rawValue.firstMatch(of: regex) != nil {
-          let propertyLocation = instanceLocation.appending(.key(key))
-          var subAnnotations = AnnotationContainer()
-          let result =
-            try schema.validate(value, at: propertyLocation, annotations: &subAnnotations)
-            .requiringComplete()
-          builder.merging(result)
-          if result.isValid { annotations.merge(subAnnotations) }
-          matchedPropertyNames.append(key)
+      let failures = evaluation.failureCount
+      var matches = PositionSet()
+      var matchCount = 0
+      for position in 0 ..< members.count {
+        let name = members.keys[position].rawValue
+        var isMatched = false
+        for (regex, schema) in patterns where name.firstMatch(of: regex) != nil {
+          let outcome = evaluation.apply(schema, to: members.values[position], at: position)
+          if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+          isMatched = true
+        }
+        if isMatched {
+          matches.insert(position)
+          matchCount += 1
         }
       }
 
-      // See `Properties.validate` for the rationale: the annotation must be
-      // recorded before throwing so that `unevaluatedProperties` sees the
-      // property names this keyword applied to, even when one or more
+      // See `Properties` for the rationale: `unevaluatedProperties` must see
+      // the property names this keyword applied to, even when one or more
       // sub-validations failed.
-      annotations.insert(keyword: self, at: instanceLocation, value: matchedPropertyNames)
-
-      try builder.throwIfErrors()
+      siblings.namedMembers.formUnion(matches)
+      evaluation.annotate(
+        self,
+        positions: matches,
+        count: matchCount,
+        of: members.count,
+        as: .evaluatedProperties
+      )
+      return evaluation.conclude(self, since: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-additionalproperties
-  package struct AdditionalProperties: ApplicatorKeyword {
+  package final class AdditionalProperties: ApplicatorKeyword, AnnotatingKeyword {
     package static let name = "additionalProperties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -409,57 +418,45 @@ extension Keywords {
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instanceObject = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let members) = instance else { return .valid }
 
-      let previouslyValidatedKeys =
-        (annotations.annotation(for: Properties.self, at: instanceLocation, adjacentTo: context)?
-        .value ?? [])
-        .union(
-          annotations.annotation(
-            for: PatternProperties.self,
-            at: instanceLocation,
-            adjacentTo: context
-          )?
-          .value ?? []
-        )
-
-      var validatedKeys: OrderedSet<JSONKey> = []
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      for (key, value) in instanceObject where !previouslyValidatedKeys.contains(key) {
-        let propertyLocation = instanceLocation.appending(.key(key))
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try subschema.validate(value, at: propertyLocation, annotations: &subAnnotations)
-          .requiringComplete()
-        builder.merging(result)
-        if result.isValid { annotations.merge(subAnnotations) }
-        validatedKeys.append(key)
+      let failures = evaluation.failureCount
+      var matches = PositionSet()
+      var matchCount = 0
+      for position in 0 ..< members.count where !siblings.namedMembers.contains(position) {
+        let outcome = evaluation.apply(subschema, to: members.values[position], at: position)
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        matches.insert(position)
+        matchCount += 1
       }
 
-      // See `Properties.validate` for the rationale: the annotation must be
-      // recorded before throwing so that `unevaluatedProperties` sees every
-      // property name this keyword applied to, even when one or more
+      // See `Properties` for the rationale: `unevaluatedProperties` must see
+      // every property name this keyword applied to, even when one or more
       // sub-validations failed.
-      annotations.insert(keyword: self, at: instanceLocation, value: validatedKeys)
-
-      try builder.throwIfErrors()
+      evaluation.annotate(
+        self,
+        positions: matches,
+        count: matchCount,
+        of: members.count,
+        as: .evaluatedProperties
+      )
+      return evaluation.conclude(self, since: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-propertynames
-  package struct PropertyNames: ApplicatorKeyword {
+  package final class PropertyNames: ApplicatorKeyword {
     package static let name = "propertyNames"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -469,27 +466,19 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instanceObject = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let members) = instance else { return .valid }
 
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      for key in instanceObject.keys {
-        let keyValue = JSONValue.string(key.rawValue)
-        let result =
-          try subschema.validateSubschema(
-            keyValue,
-            at: instanceLocation.appending(.key(key))
-          )
-          .requiringComplete()
-        builder.merging(result)
+      let failures = evaluation.failureCount
+      for position in 0 ..< members.count {
+        let outcome = evaluation.apply(subschema, toName: members.keys[position], at: position)
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
-
-      try builder.throwIfErrors()
+      return evaluation.conclude(self, since: failures)
     }
   }
 }
@@ -498,13 +487,14 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-allof
-  package struct AllOf: ApplicatorKeyword {
+  package final class AllOf: ApplicatorKeyword {
     package static let name = "allOf"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [Schema]
+    private let subschemas: [any EvaluableSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -514,41 +504,34 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      let failures = evaluation.failureCount
       for subschema in subschemas {
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-          .requiringComplete()
         // Per spec §10.2.1.1, allOf produces no annotations of its own, but the
         // annotations of each successful subschema propagate to the surrounding
         // schema. A failing subschema's annotations MUST NOT leak through, or
         // sibling `unevaluatedProperties`/`unevaluatedItems` will treat
         // properties/indices "matched" by a failed branch as evaluated.
-        if result.isValid {
-          annotations.merge(subAnnotations)
-        }
-        builder.merging(result)
+        let outcome = evaluation.apply(subschema, to: instance)
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
-
-      try builder.throwIfErrors()
+      return evaluation.conclude(self, since: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-anyof
-  package struct AnyOf: ApplicatorKeyword {
+  package final class AnyOf: ApplicatorKeyword {
     package static let name = "anyOf"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [Schema]
+    private let subschemas: [any EvaluableSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -558,44 +541,43 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      let failures = evaluation.failureCount
       var isValid = false
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
       for subschema in subschemas {
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-          .requiringComplete()
         // Per spec §10.2.1.2, anyOf collects annotations only from MATCHING
-        // (passing) subschemas. Merging from failing branches would cause
-        // sibling `unevaluatedProperties`/`unevaluatedItems` to treat
-        // properties/indices "matched" by a non-applicable branch as evaluated.
-        if result.isValid {
-          isValid = true
-          annotations.merge(subAnnotations)
+        // (passing) subschemas, so every one has to be applied. Merging from
+        // failing branches would cause sibling
+        // `unevaluatedProperties`/`unevaluatedItems` to treat properties/indices
+        // "matched" by a non-applicable branch as evaluated.
+        switch evaluation.apply(subschema, to: instance) {
+        case .valid: isValid = true
+        case .invalid: break
+        case .incomplete: return evaluation.abandon(self, since: failures)
         }
-        builder.merging(result)
       }
 
-      if !isValid {
-        try builder.throwIfErrors()
+      if isValid {
+        evaluation.discardFailures(since: failures)
+        return .valid
       }
+      return evaluation.conclude(self, since: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-oneof
-  package struct OneOf: ApplicatorKeyword {
+  package final class OneOf: ApplicatorKeyword {
     package static let name = "oneOf"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschemas: [Schema]
+    private let subschemas: [any EvaluableSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -605,50 +587,47 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      let failures = evaluation.failureCount
       var validCount = 0
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
       for subschema in subschemas {
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-          .requiringComplete()
-        if result.isValid {
-          validCount += 1
-          annotations.merge(subAnnotations)
+        switch evaluation.apply(subschema, to: instance) {
+        case .valid: validCount += 1
+        case .invalid: break
+        case .incomplete: return evaluation.abandon(self, since: failures)
         }
-        builder.merging(result)
       }
 
-      if validCount != 1 {
-        // Surface the per-subschema failures so consumers walking the
-        // `errors:` tree (UIs, error renderers, debuggers) can see *why*
-        // each branch failed instead of getting an opaque "did not match
-        // exactly one schema" with no children.
-        //
-        // Note this naturally produces an empty `errors:` array in the
-        // multi-match case (validCount > 1, all matching subschemas
-        // contribute zero errors), which matches the prior behavior for
-        // that branch — the failure is the keyword-level "exactly one"
-        // rule, not any individual subschema's verdict.
-        throw ValidationIssue.oneOfFailed(errors: builder.collectedErrors)
+      if validCount == 1 {
+        evaluation.discardFailures(since: failures)
+        return .valid
       }
+      // Surface the per-subschema failures so consumers walking the
+      // `errors:` tree (UIs, error renderers, debuggers) can see *why*
+      // each branch failed instead of getting an opaque "did not match
+      // exactly one schema" with no children.
+      //
+      // Note this naturally produces an empty `errors:` array when all
+      // subschemas match, because matching subschemas contribute no errors.
+      // The failure is then the keyword-level "exactly one" rule, not any
+      // individual subschema's verdict.
+      return evaluation.fail(self, .oneOfFailed(errors: []), causedByFailuresSince: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#section-10.2.1.4
-  package struct Not: ApplicatorKeyword {
+  package final class Not: ApplicatorKeyword {
     package static let name = "not"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -658,17 +637,20 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      var subAnnotations = AnnotationContainer()
-      let result = try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-        .requiringComplete()
-      if result.isValid {
-        annotations.merge(subAnnotations)
-        throw ValidationIssue.notFailed
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      let failures = evaluation.failureCount
+      switch evaluation.apply(subschema, to: instance) {
+      case .valid:
+        return evaluation.fail(self, .notFailed)
+      case .invalid:
+        evaluation.discardFailures(since: failures)
+        return .valid
+      case .incomplete:
+        return evaluation.abandon(self, since: failures)
       }
     }
   }
@@ -678,13 +660,14 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-if
-  package struct If: ApplicatorKeyword {
+  package final class If: ApplicatorKeyword {
     package static let name = "if"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -694,42 +677,38 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      _ = try evaluate(input, at: instanceLocation, using: &annotations)
-    }
-
-    func evaluate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) -> Bool {
-      var subAnnotations = AnnotationContainer()
-      let result = try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-        .requiringComplete()
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      let failures = evaluation.failureCount
       // Per JSON Schema 2020-12 core §10.2.2.1, `if` only contributes to
       // annotation collection when its subschema validates successfully —
       // otherwise sibling `unevaluatedProperties`/`unevaluatedItems` would
       // treat properties/indices "matched" by a failed `if` branch as
       // evaluated. Mirrors the filter already in `allOf`/`anyOf`/`oneOf`.
-      if result.isValid {
-        annotations.merge(subAnnotations)
+      switch evaluation.apply(subschema, to: instance) {
+      case .valid:
+        siblings.condition = true
+      case .invalid:
+        evaluation.discardFailures(since: failures)
+        siblings.condition = false
+      case .incomplete:
+        return evaluation.abandon(self, since: failures)
       }
-      return result.isValid
+      return .valid
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-then
-  package struct Then: ApplicatorKeyword {
+  package final class Then: ApplicatorKeyword {
     package static let name = "then"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -739,42 +718,37 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      try validate(input, at: instanceLocation, using: &annotations, condition: nil)
-    }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard siblings.condition == true else { return .valid }
 
-    func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer,
-      condition: Bool?
-    ) throws(ValidationIssue) {
-      guard condition == true else {
-        return
+      let failures = evaluation.failureCount
+      switch evaluation.apply(subschema, to: instance) {
+      case .valid:
+        return .valid
+      case .invalid:
+        return evaluation.fail(
+          self,
+          .conditionalFailed(condition: "then", errors: []),
+          causedByFailuresSince: failures
+        )
+      case .incomplete:
+        return evaluation.abandon(self, since: failures)
       }
-
-      var subAnnotations = AnnotationContainer()
-      let result = try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-        .requiringComplete()
-      if !result.isValid {
-        throw ValidationIssue.conditionalFailed(condition: "then", errors: result.errors ?? [])
-      }
-      annotations.merge(subAnnotations)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-else
-  package struct Else: ApplicatorKeyword {
+  package final class Else: ApplicatorKeyword {
     package static let name = "else"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -784,36 +758,33 @@ extension Keywords {
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      try validate(input, at: instanceLocation, using: &annotations, condition: nil)
-    }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard siblings.condition == false else { return .valid }
 
-    func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer,
-      condition: Bool?
-    ) throws(ValidationIssue) {
-      guard condition == false else {
-        return
+      let failures = evaluation.failureCount
+      switch evaluation.apply(subschema, to: instance) {
+      case .valid:
+        return .valid
+      case .invalid:
+        return evaluation.fail(
+          self,
+          .conditionalFailed(condition: "else", errors: []),
+          causedByFailuresSince: failures
+        )
+      case .incomplete:
+        return evaluation.abandon(self, since: failures)
       }
-      var subAnnotations = AnnotationContainer()
-      let result = try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-        .requiringComplete()
-      if !result.isValid {
-        throw ValidationIssue.conditionalFailed(condition: "else", errors: result.errors ?? [])
-      }
-      annotations.merge(subAnnotations)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-dependentschemas
-  package struct DependentSchemas: ApplicatorKeyword {
+  package final class DependentSchemas: ApplicatorKeyword {
     package static let name = "dependentSchemas"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
@@ -821,7 +792,7 @@ extension Keywords {
     // OrderedDictionary so iteration in `validate(...)` happens in declared
     // schema order — the order the user wrote properties in `dependentSchemas`
     // — rather than randomized Dictionary order. Required for #149.
-    private let schemaMap: OrderedDictionary<JSONKey, Schema>
+    private let schemaMap: OrderedDictionary<JSONKey, any EvaluableSchema>
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -829,7 +800,7 @@ extension Keywords {
 
       self.schemaMap = OrderedDictionary(
         uniqueKeysWithValues: value.object?
-          .compactMap { (key, rawSchema) -> (JSONKey, Schema)? in
+          .compactMap { (key, rawSchema) -> (JSONKey, any EvaluableSchema)? in
             // Each per-property sub-schema lives at `<keyword>/<key>` and
             // must inherit the enclosing schema's `$id`-resolved URI so that
             // relative `$ref`s inside it (e.g. `#/$defs/...`) resolve
@@ -843,39 +814,30 @@ extension Keywords {
                 baseURI: context.uri
               )
             else { return nil }
-            return (key, schema)
+            return (key, schema.schema)
           } ?? []
       )
     }
 
     package typealias AnnotationValue = Never
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instanceObject = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let members) = instance else { return .valid }
 
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      // Walk schemaMap (in declared order) and consult the instance via O(1)
-      // subscript. `instanceObject.keys.contains(_:)` is also O(1) on
-      // OrderedDictionary, but `instanceObject[key] != nil` is more idiomatic.
-      for (key, schema) in schemaMap where instanceObject[key] != nil {
-        var subAnnotations = AnnotationContainer()
-        let result = try schema.validate(input, at: instanceLocation, annotations: &subAnnotations)
-          .requiringComplete()
-        builder.merging(result)
+      let failures = evaluation.failureCount
+      // Walk schemaMap in declared order.
+      for (name, schema) in schemaMap where members.keys.contains(name) {
         // Per spec §10.2.2.4, dependentSchemas collects annotations only from
         // matching (passing) subschemas — the same rule as in-place applicators
         // like allOf/anyOf.
-        if result.isValid {
-          annotations.merge(subAnnotations)
-        }
+        let outcome = evaluation.apply(schema, to: instance)
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
-
-      try builder.throwIfErrors()
+      return evaluation.conclude(self, since: failures)
     }
   }
 }
@@ -884,13 +846,13 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluateditems
-  package struct UnevaluatedItems: UnevaluatedKeyword {
+  package final class UnevaluatedItems: UnevaluatedKeyword, AnnotatingKeyword {
     package static let name = "unevaluatedItems"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -900,79 +862,49 @@ extension Keywords {
 
     package typealias AnnotationValue = Bool
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instances = input.array else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .array(let elements) = instance,
+        // Nested unevaluatedItems take precedence.
+        // See "unevaluatedItems with nested unevaluatedItems" from JSON schema test suite.
+        let evaluated = evaluation.evaluatedPositions(
+          since: siblings.firstAnnotation,
+          evaluated: .evaluatedItems,
+          unevaluated: .unevaluatedItems,
+          of: elements.count
+        )
+      else { return .valid }
 
-      // Nested unevaluatedItems take precedence.
-      // See "unevaluatedItems with nested unevaluatedItems" from JSON schema test suite.
-      guard annotations.annotation(for: Self.self, at: instanceLocation) == nil else { return }
-
-      var evaluatedIndices = Set<Int>()
-
-      if let prefixItemsAnnotation = annotations.annotation(
-        for: PrefixItems.self,
-        at: instanceLocation
-      )?
-      .value {
-        switch prefixItemsAnnotation {
-        case .everyIndex:
-          return
-        case .largestIndex(let largestIndex):
-          evaluatedIndices.formUnion(0 ... largestIndex)
-        }
+      let failures = evaluation.failureCount
+      var hasUnevaluatedItems = false
+      for index in 0 ..< elements.count where !evaluated.contains(index) {
+        hasUnevaluatedItems = true
+        let outcome = evaluation.apply(
+          subschema,
+          to: elements[index],
+          at: index,
+          keepingAnnotations: .always
+        )
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
       }
-
-      if let itemsAnnotation = annotations.annotation(for: Items.self, at: instanceLocation)?.value,
-        itemsAnnotation == true
-      {
-        evaluatedIndices.formUnion(0 ..< instances.count)
+      if hasUnevaluatedItems, evaluation.failureCount == failures {
+        evaluation.annotate(self, .all, as: .unevaluatedItems)
       }
-
-      if let containsAnnotation = annotations.annotation(for: Contains.self, at: instanceLocation)?
-        .value
-      {
-        switch containsAnnotation {
-        case .everyIndex:
-          evaluatedIndices.formUnion(0 ..< instances.count)
-        case .indicies(let indicies):
-          evaluatedIndices.formUnion(indicies)
-        }
-      }
-
-      let unevaluatedIndices = instances.indices.filter { !evaluatedIndices.contains($0) }
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-
-      for index in unevaluatedIndices {
-        let instance = instances[index]
-        let itemLocation = instanceLocation.appending(.index(index))
-        var subAnnotations = AnnotationContainer()
-        let result =
-          try subschema.validate(instance, at: itemLocation, annotations: &subAnnotations)
-          .requiringComplete()
-        builder.merging(result)
-        annotations.merge(subAnnotations)
-      }
-
-      try builder.throwIfErrors()
-
-      if !unevaluatedIndices.isEmpty {
-        annotations.insert(keyword: self, at: instanceLocation, value: true)
-      }
+      return evaluation.conclude(self, since: failures)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluatedproperties
-  package struct UnevaluatedProperties: UnevaluatedKeyword {
+  package final class UnevaluatedProperties: UnevaluatedKeyword, AnnotatingKeyword {
     package static let name = "unevaluatedProperties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let subschema: Schema
+    private let subschema: any EvaluableSchema
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -982,71 +914,47 @@ extension Keywords {
 
     package typealias AnnotationValue = OrderedSet<JSONKey>
 
-    package func validate(
-      _ input: JSONValue,
-      at instanceLocation: JSONPointer,
-      using annotations: inout AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let instanceObject = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let members) = instance,
+        // Nested unevaluatedProperties take precedence.
+        // See "unevaluatedProperties with nested unevaluatedProperties" from JSON schema test
+        // suite.
+        let evaluated = evaluation.evaluatedPositions(
+          since: siblings.firstAnnotation,
+          evaluated: .evaluatedProperties,
+          unevaluated: .unevaluatedProperties,
+          of: members.count
+        )
+      else { return .valid }
 
-      // Nested unevaluatedProperties take precedence.
-      // See "unevaluatedProperties with nested unevaluatedProperties" from JSON schema test suite.
-      guard annotations.annotation(for: Self.self, at: instanceLocation) == nil else { return }
-
-      var evaluatedPropertyNames = OrderedSet<JSONKey>()
-
-      if let propertiesAnnotation = annotations.annotation(
-        for: Properties.self,
-        at: instanceLocation
-      )?
-      .value {
-        evaluatedPropertyNames.formUnion(propertiesAnnotation)
+      let failures = evaluation.failureCount
+      var matches = PositionSet()
+      var matchCount = 0
+      for position in 0 ..< members.count where !evaluated.contains(position) {
+        let outcome = evaluation.apply(
+          subschema,
+          to: members.values[position],
+          at: position,
+          keepingAnnotations: .always
+        )
+        if outcome == .incomplete { return evaluation.abandon(self, since: failures) }
+        matches.insert(position)
+        matchCount += 1
       }
-
-      if let patternPropertiesAnnotation = annotations.annotation(
-        for: PatternProperties.self,
-        at: instanceLocation
-      )?
-      .value {
-        evaluatedPropertyNames.formUnion(patternPropertiesAnnotation)
+      if evaluation.failureCount == failures {
+        evaluation.annotate(
+          self,
+          positions: matches,
+          count: matchCount,
+          of: members.count,
+          as: .unevaluatedProperties
+        )
       }
-
-      if let additionalPropertiesAnnotation = annotations.annotation(
-        for: AdditionalProperties.self,
-        at: instanceLocation
-      )?
-      .value {
-        evaluatedPropertyNames.formUnion(additionalPropertiesAnnotation)
-      }
-
-      // Iterate the instance object's keys in declared order (preserved by
-      // JSONValue.object's OrderedDictionary), filtering out previously
-      // evaluated names. Avoids losing order through Set.subtracting.
-      let unevaluatedPropertyNames = instanceObject.keys.filter {
-        !evaluatedPropertyNames.contains($0)
-      }
-      var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
-      var validatedPropertyNames = OrderedSet<JSONKey>()
-
-      for propertyName in unevaluatedPropertyNames {
-        guard let propertyValue = instanceObject[propertyName] else { continue }
-        var subAnnotations = AnnotationContainer()
-        let propertyLocation = instanceLocation.appending(.key(propertyName))
-        let result =
-          try subschema.validate(
-            propertyValue,
-            at: propertyLocation,
-            annotations: &subAnnotations
-          )
-          .requiringComplete()
-        builder.merging(result)
-        annotations.merge(subAnnotations)
-        validatedPropertyNames.append(propertyName)
-      }
-
-      try builder.throwIfErrors()
-
-      annotations.insert(keyword: self, at: instanceLocation, value: validatedPropertyNames)
+      return evaluation.conclude(self, since: failures)
     }
   }
 }
@@ -1078,8 +986,8 @@ extension Bool: AnnotationValueConvertible {
 }
 
 extension Array where Element == JSONValue {
-  fileprivate func extractSubschemas(using context: KeywordContext) -> [Schema] {
-    var subschemas = [Schema]()
+  fileprivate func extractSubschemas(using context: KeywordContext) -> [any EvaluableSchema] {
+    var subschemas = [any EvaluableSchema]()
     subschemas.reserveCapacity(self.count)
     for (index, rawSchema) in self.enumerated() {
       let pointer = context.location.appending(.index(index))
@@ -1089,7 +997,7 @@ extension Array where Element == JSONValue {
         context: context.context,
         baseURI: context.uri
       ) {
-        subschemas.append(subschema)
+        subschemas.append(subschema.schema)
       }
     }
     return subschemas
@@ -1097,64 +1005,19 @@ extension Array where Element == JSONValue {
 }
 
 extension JSONValue {
-  fileprivate func extractSubschema(using context: KeywordContext) -> Schema {
-    (try? Schema(
+  fileprivate func extractSubschema(using context: KeywordContext) -> any EvaluableSchema {
+    let schema = try? Schema(
       rawSchema: self,
       location: context.location,
       context: context.context,
       baseURI: context.uri
-    ))
+    )
+    return schema?.schema
       ?? BooleanSchema(
         schemaValue: true,
         location: context.location,
         context: context.context,
         documentURL: context.uri
       )
-      .asSchema()
-  }
-}
-
-struct ValidationResultBuilder {
-  let keyword: any Keyword
-  let instanceLocation: JSONPointer
-
-  init(keyword: any Keyword, instanceLocation: JSONPointer) {
-    self.keyword = keyword
-    self.instanceLocation = instanceLocation
-  }
-
-  private var errors: [ValidationError] = []
-
-  /// Errors collected so far from `merging(_:)`. Exposed so keywords like
-  /// `oneOf` — which need to decide whether/how to throw based on a count
-  /// of *passing* subschemas (not just whether errors accumulated) — can
-  /// surface the per-subschema failures inside their own
-  /// `ValidationIssue` case rather than relying on `throwIfErrors`.
-  var collectedErrors: [ValidationError] { errors }
-
-  mutating func merging(_ result: ValidationResult) {
-    if result.isValid {
-
-    } else {
-      if let resultErrors = result.errors {
-        errors.append(contentsOf: resultErrors)
-      } else {
-        errors.append(
-          .init(
-            keyword: type(of: keyword).name,
-            message: "Validation failed",
-            keywordLocation: keyword.context.location,
-            absoluteKeywordLocation: keyword.context.absoluteKeywordLocation(),
-            instanceLocation: instanceLocation
-          )
-        )
-      }
-    }
-  }
-
-  func throwIfErrors() throws(ValidationIssue) {
-    if !errors.isEmpty {
-      throw .keywordFailure(keyword: type(of: keyword).name, errors: errors)
-    }
   }
 }

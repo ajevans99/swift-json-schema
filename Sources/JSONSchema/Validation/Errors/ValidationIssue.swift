@@ -65,14 +65,17 @@ extension ValidationIssue {
     }
   }
 
-  /// The messages to report as separate errors, when several properties are missing.
-  var missingPropertyMessages: [String]? {
+  /// The issue with the errors of the subschemas that caused it, if it has any.
+  func adding(causes: [ValidationError]) -> ValidationIssue {
     switch self {
-    case .keywordFailure(Keywords.Required.name, let errors),
-      .keywordFailure(Keywords.DependentRequired.name, let errors):
-      errors.map(\.message)
-    default:
-      nil
+    case .keywordFailure(let keyword, _): .keywordFailure(keyword: keyword, errors: causes)
+    case .referenceValidationFailure(let ref, _):
+      .referenceValidationFailure(ref: ref, errors: causes)
+    case .evaluationFailed: .evaluationFailed(errors: causes)
+    case .oneOfFailed: .oneOfFailed(errors: causes)
+    case .conditionalFailed(let condition, _):
+      .conditionalFailed(condition: condition, errors: causes)
+    default: self
     }
   }
 

@@ -1,0 +1,96 @@
+/// What an ``Evaluation`` found out, in the order it did.
+///
+/// Records refer to keywords and to places in the instance instead of describing them, so that
+/// writing one costs next to nothing. An evaluation writes many records that nobody will look
+/// at: those of branches that turn out not to apply, and annotations and errors that the caller
+/// doesn't ask for. ``EvaluationReport`` builds the public descriptions on demand.
+struct EvaluationLog: Sendable {
+  /// One step from the root of the instance to a location inside it.
+  ///
+  /// Locations are identified by the index of their last step; ``root`` stands for the instance
+  /// itself.
+  struct PathStep: Sendable {
+    let parent: Int32
+    /// The position of a member or element, or the complement of the position of a member whose
+    /// name is meant instead of its value.
+    let position: Int32
+  }
+
+  static let root: Int32 = -1
+
+  struct Annotation: Sendable {
+    /// What the value of an annotation is, in terms of the keyword and the instance.
+    enum Value: Sendable {
+      /// The value of the keyword itself, as for `title`.
+      case keywordValue
+      /// Every member or element of the instance.
+      case all
+      /// The first elements of the instance.
+      case first(Int32)
+      /// The positions in this range of ``EvaluationLog/positions``.
+      case listed(start: Int32, count: Int32)
+    }
+
+    /// Whether the annotation tells `unevaluatedProperties` or `unevaluatedItems` something.
+    enum Role: Sendable {
+      case evaluatedProperties
+      case unevaluatedProperties
+      case evaluatedItems
+      case unevaluatedItems
+      case other
+    }
+
+    /// The owner of the log keeps the schema alive. Not retaining the keyword means that copying
+    /// and dropping records needs no reference counting.
+    unowned(unsafe) let keyword: any AnnotatingKeyword
+    let value: Value
+    let role: Role
+    let path: Int32
+    /// The previous annotation of the same location, or -1.
+    let previous: Int32
+  }
+
+  struct Failure: Sendable {
+    enum Reason: Sendable {
+      /// Issues that are caused by other failures don't list them.
+      case issue(ValidationIssue)
+      case referenceLoop
+    }
+
+    /// The owner of the log keeps the schema alive.
+    unowned(unsafe) let source: any FailureSource
+    let reason: Reason
+    let path: Int32
+    /// The number of records that describe this failure: the ones that caused it, which come
+    /// directly before it, and itself.
+    let count: Int32
+    /// Where the target of a reference is, for failures caused by applying it.
+    let targetLocation: JSONPointer?
+  }
+
+  var paths: ContiguousArray<PathStep> = []
+  var annotations: ContiguousArray<Annotation> = []
+  var positions: ContiguousArray<Int32> = []
+  /// Where ``positions`` starts in the log it was copied from.
+  var firstPosition = 0
+  var failures: ContiguousArray<Failure> = []
+  /// Whether a reference was followed. Only then can a schema apply to the same location twice.
+  var mayRepeatAnnotations = false
+}
+
+/// A keyword that can leave an annotation.
+protocol AnnotatingKeyword: AnyObject, Sendable {
+  func makeAnnotation(
+    _ value: EvaluationLog.Annotation.Value,
+    at location: AnnotatedLocation
+  ) -> any AnyAnnotation
+}
+
+/// A schema or keyword that can fail.
+protocol FailureSource: AnyObject, Sendable {
+  func makeError(
+    _ failure: EvaluationLog.Failure,
+    at instanceLocation: JSONPointer,
+    causes: [ValidationError]
+  ) -> ValidationError
+}

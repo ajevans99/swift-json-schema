@@ -1,41 +1,88 @@
 import OrderedCollections
 
-package protocol AssertionKeyword: Keyword {
-  func validate(
-    _ input: JSONValue,
-    at location: JSONPointer,
-    using annotations: AnnotationContainer
-  ) throws(ValidationIssue)
+/// A keyword that checks the instance on its own.
+protocol AssertionKeyword: EvaluatedKeyword, FailureSource {
+  /// Returns what is wrong with the instance, if anything.
+  func issue(with instance: JSONValue) -> ValidationIssue?
 }
 
-protocol ValidationKeyword: AssertionKeyword {}
+extension AssertionKeyword {
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    guard let issue = issue(with: instance) else { return .valid }
+    return evaluation.fail(self, issue)
+  }
+}
 
-extension ValidationKeyword {
+protocol ValidationVocabularyKeyword: EvaluatedKeyword, FailureSource {}
+
+extension ValidationVocabularyKeyword {
   package static var vocabulary: String {
     "https://json-schema.org/draft/2020-12/vocab/validation"
   }
-
-  func countBound() throws(ValidationIssue) -> JSONNumberLiteral {
-    guard let bound = value.numberLiteral, bound.isInteger, bound >= JSONNumberLiteral(0) else {
-      throw .numericValidationFailure(reason: "'\(Self.name)' must be a nonnegative integer")
-    }
-    return bound
-  }
 }
 
-extension JSONNumberLiteral {
-  /// Narrows a validated count or length bound to `Int` so a failure can report it.
-  ///
-  /// Bound comparisons use the full-precision literal, so narrowing here only affects how an
-  /// already-determined failure is described. A bound outside `Int`'s range is reported as a
-  /// numeric validation failure rather than clamped to a misleading value.
-  func intBound(for keyword: String) throws(ValidationIssue) -> Int {
-    guard let bound = try? integerValue() else {
-      throw .numericValidationFailure(
-        reason: "'\(keyword)' bound \(self) is outside the representable range"
-      )
+protocol ValidationKeyword: ValidationVocabularyKeyword, AssertionKeyword {}
+
+/// The value of a keyword that limits a number of things, such as `minLength`.
+enum CountBound {
+  case exact(Int)
+  /// A nonnegative integer that no count can reach.
+  case unreachable(JSONNumberLiteral)
+  case invalid
+
+  init(_ value: JSONValue) {
+    guard let bound = value.numberLiteral, bound.isInteger, bound >= JSONNumberLiteral(0) else {
+      self = .invalid
+      return
     }
-    return bound
+    self = (try? bound.integerValue()).map(Self.exact) ?? .unreachable(bound)
+  }
+
+  /// Checks the least allowed count and describes a violation with `issue`.
+  func issue(
+    minimumOf count: @autoclosure () -> Int,
+    for keyword: String,
+    _ issue: (_ count: Int, _ bound: Int) -> ValidationIssue
+  ) -> ValidationIssue? {
+    switch self {
+    case .exact(let bound):
+      let count = count()
+      return count < bound ? issue(count, bound) : nil
+    case .unreachable(let bound):
+      // Reporting a representable bound instead would be misleading.
+      return .numericValidationFailure(
+        reason: "'\(keyword)' bound \(bound) is outside the representable range"
+      )
+    case .invalid:
+      return invalidBound(for: keyword)
+    }
+  }
+
+  /// Checks the greatest allowed count and describes a violation with `issue`.
+  func issue(
+    maximumOf count: @autoclosure () -> Int,
+    for keyword: String,
+    _ issue: (_ count: Int, _ bound: Int) -> ValidationIssue
+  ) -> ValidationIssue? {
+    switch self {
+    case .exact(let bound):
+      let count = count()
+      return count > bound ? issue(count, bound) : nil
+    case .unreachable:
+      return nil
+    case .invalid:
+      return invalidBound(for: keyword)
+    }
+  }
+
+  /// The issue to report for every instance, if the bound is unusable.
+  func invalidBound(for keyword: String) -> ValidationIssue? {
+    guard case .invalid = self else { return nil }
+    return .numericValidationFailure(reason: "'\(keyword)' must be a nonnegative integer")
   }
 }
 
@@ -48,7 +95,7 @@ extension FormatKeyword {
 }
 
 extension Keywords {
-  package struct TypeKeyword: ValidationKeyword {
+  package final class TypeKeyword: ValidationKeyword {
     package static let name = "type"
 
     package let value: JSONValue
@@ -78,23 +125,14 @@ extension Keywords {
         }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      let instanceType = input.primitive
-      let isValid = allowedPrimitives.contains { allowedType in
-        allowedType.matches(instanceType: instanceType)
-          || (allowedType == .integer && input.isMathematicalInteger)
-      }
-      if !isValid {
-        throw ValidationIssue.typeMismatch(expected: allowedPrimitives, actual: instanceType)
-      }
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      let instanceType = instance.primitive
+      let isValid = allowedPrimitives.contains { $0.matches(instanceType: instanceType) }
+      return isValid ? nil : .typeMismatch(expected: allowedPrimitives, actual: instanceType)
     }
   }
 
-  package struct Enum: ValidationKeyword {
+  package final class Enum: ValidationKeyword {
     package static let name = "enum"
 
     package let value: JSONValue
@@ -111,24 +149,18 @@ extension Keywords {
       self.indexedCases = enumCases.count >= 32 ? Set(enumCases) : nil
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
+    func issue(with instance: JSONValue) -> ValidationIssue? {
       let isValid: Bool
       if let indexedCases {
-        isValid = enumCases.first == input || indexedCases.contains(input)
+        isValid = enumCases.first == instance || indexedCases.contains(instance)
       } else {
-        isValid = enumCases.contains(input)
+        isValid = enumCases.contains(instance)
       }
-      if !isValid {
-        throw ValidationIssue.notEnumCase(value: input, allowedValues: enumCases)
-      }
+      return isValid ? nil : .notEnumCase(value: instance, allowedValues: enumCases)
     }
   }
 
-  package struct Constant: ValidationKeyword {
+  package final class Constant: ValidationKeyword {
     package static let name = "const"
 
     package let value: JSONValue
@@ -139,14 +171,8 @@ extension Keywords {
       self.context = context
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      if input != value {
-        throw ValidationIssue.constantMismatch(expected: value, actual: input)
-      }
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      instance == value ? nil : .constantMismatch(expected: value, actual: instance)
     }
   }
 }
@@ -155,7 +181,7 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-multipleof
-  package struct MultipleOf: ValidationKeyword {
+  package final class MultipleOf: ValidationKeyword {
     package static let name = "multipleOf"
 
     package let value: JSONValue
@@ -170,138 +196,119 @@ extension Keywords {
       divisor = value.numberLiteral
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
+    func issue(with instance: JSONValue) -> ValidationIssue? {
       guard let divisor, divisor > JSONNumberLiteral(0) else {
-        throw .numericValidationFailure(reason: "'multipleOf' must be a positive number")
+        return .numericValidationFailure(reason: "'multipleOf' must be a positive number")
       }
-      guard let number = input.numberLiteral else { return }
-      let isMultiple: Bool
+      guard case .numberLiteral(let number) = instance else { return nil }
       do {
-        isMultiple = try number.isMultiple(of: divisor)
+        return try number.isMultiple(of: divisor)
+          ? nil : .notMultipleOf(number: number, multiple: divisor)
       } catch {
-        throw .numericValidationFailure(reason: "Cannot evaluate 'multipleOf': \(error)")
-      }
-      if !isMultiple {
-        throw .notMultipleOf(number: number, multiple: divisor)
+        return .numericValidationFailure(reason: "Cannot evaluate 'multipleOf': \(error)")
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maximum
-  package struct Maximum: ValidationKeyword {
+  package final class Maximum: ValidationKeyword {
     package static let name = "maximum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let maxValue: JSONNumberLiteral?
+    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.maxValue = value.numberLiteral
+      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let maxValue else {
-        throw .numericValidationFailure(reason: "'maximum' must be a number")
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard let bound else {
+        return .numericValidationFailure(reason: "'maximum' must be a number")
       }
-      if let number = input.numberLiteral, number > maxValue {
-        throw ValidationIssue.exceedsMaximum(number: number, maximum: maxValue)
-      }
+      guard case .numberLiteral(let number) = instance,
+        ComparableNumber(number) > bound.comparable
+      else { return nil }
+      return .exceedsMaximum(number: number, maximum: bound.literal)
     }
   }
 
-  package struct ExclusiveMaximum: ValidationKeyword {
+  package final class ExclusiveMaximum: ValidationKeyword {
     package static let name = "exclusiveMaximum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let exclusiveMaxValue: JSONNumberLiteral?
+    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.exclusiveMaxValue = value.numberLiteral
+      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let exclusiveMaxValue else {
-        throw .numericValidationFailure(reason: "'exclusiveMaximum' must be a number")
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard let bound else {
+        return .numericValidationFailure(reason: "'exclusiveMaximum' must be a number")
       }
-      if let number = input.numberLiteral, number >= exclusiveMaxValue {
-        throw ValidationIssue.exceedsExclusiveMaximum(number: number, maximum: exclusiveMaxValue)
-      }
+      guard case .numberLiteral(let number) = instance,
+        ComparableNumber(number) >= bound.comparable
+      else { return nil }
+      return .exceedsExclusiveMaximum(number: number, maximum: bound.literal)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minimum
-  package struct Minimum: ValidationKeyword {
+  package final class Minimum: ValidationKeyword {
     package static let name = "minimum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let minValue: JSONNumberLiteral?
+    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.minValue = value.numberLiteral
+      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let minValue else {
-        throw .numericValidationFailure(reason: "'minimum' must be a number")
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard let bound else {
+        return .numericValidationFailure(reason: "'minimum' must be a number")
       }
-      if let number = input.numberLiteral, number < minValue {
-        throw ValidationIssue.belowMinimum(number: number, minimum: minValue)
-      }
+      guard case .numberLiteral(let number) = instance,
+        ComparableNumber(number) < bound.comparable
+      else { return nil }
+      return .belowMinimum(number: number, minimum: bound.literal)
     }
   }
 
-  package struct ExclusiveMinimum: ValidationKeyword {
+  package final class ExclusiveMinimum: ValidationKeyword {
     package static let name = "exclusiveMinimum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let exclusiveMinValue: JSONNumberLiteral?
+    private let bound: (literal: JSONNumberLiteral, comparable: ComparableNumber)?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.exclusiveMinValue = value.numberLiteral
+      self.bound = value.numberLiteral.map { ($0, ComparableNumber($0)) }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let exclusiveMinValue else {
-        throw .numericValidationFailure(reason: "'exclusiveMinimum' must be a number")
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard let bound else {
+        return .numericValidationFailure(reason: "'exclusiveMinimum' must be a number")
       }
-      if let number = input.numberLiteral, number <= exclusiveMinValue {
-        throw ValidationIssue.belowExclusiveMinimum(number: number, minimum: exclusiveMinValue)
-      }
+      guard case .numberLiteral(let number) = instance,
+        ComparableNumber(number) <= bound.comparable
+      else { return nil }
+      return .belowExclusiveMinimum(number: number, minimum: bound.literal)
     }
   }
 }
@@ -310,61 +317,57 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxlength
-  package struct MaxLength: ValidationKeyword {
+  package final class MaxLength: ValidationKeyword {
     package static let name = "maxLength"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      let maxLength = try countBound()
-      if let string = input.string, JSONNumberLiteral(string.unicodeScalars.count) > maxLength {
-        throw ValidationIssue.exceedsMaxLength(
-          string: string,
-          maxLength: try maxLength.intBound(for: Self.name)
-        )
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .string(let string) = instance else {
+        return bound.invalidBound(for: Self.name)
+      }
+      return bound.issue(maximumOf: string.unicodeScalars.count, for: Self.name) {
+        .exceedsMaxLength(string: string, maxLength: $1)
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minlength
-  package struct MinLength: ValidationKeyword {
+  package final class MinLength: ValidationKeyword {
     package static let name = "minLength"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      let minLength = try countBound()
-      if let string = input.string, JSONNumberLiteral(string.unicodeScalars.count) < minLength {
-        throw ValidationIssue.belowMinLength(
-          string: string,
-          minLength: try minLength.intBound(for: Self.name)
-        )
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .string(let string) = instance else {
+        return bound.invalidBound(for: Self.name)
+      }
+      return bound.issue(minimumOf: string.unicodeScalars.count, for: Self.name) {
+        .belowMinLength(string: string, minLength: $1)
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-pattern
-  package struct Pattern: ValidationKeyword {
+  package final class Pattern: ValidationKeyword {
     package static let name = "pattern"
 
     package let value: JSONValue
@@ -387,25 +390,18 @@ extension Keywords {
       }
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let string = input.string else { return }
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .string(let string) = instance else { return nil }
       // Fail closed: a pattern that can't be compiled can't be satisfied.
       if isUncompilable {
-        throw ValidationIssue.invalidPattern(pattern: value.string ?? "")
+        return .invalidPattern(pattern: value.string ?? "")
       }
-      if let regex = regex {
-        if string.firstMatch(of: regex) == nil {
-          throw ValidationIssue.patternMismatch(string: string, pattern: value.string ?? "")
-        }
-      }
+      guard let regex, string.firstMatch(of: regex) == nil else { return nil }
+      return .patternMismatch(string: string, pattern: value.string ?? "")
     }
   }
 
-  package struct Format: FormatKeyword, AnnotationProducingKeyword {
+  package final class Format: FormatKeyword, AnnotationProducingKeyword, AnnotatingKeyword {
     package static let name = "format"
     package typealias AnnotationValue = JSONValue
 
@@ -417,20 +413,24 @@ extension Keywords {
       self.context = context
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
+    func issue(with instance: JSONValue) -> ValidationIssue? {
       guard
-        let formatName = value.string,
-        let string = input.string,
-        let validator = context.context.formatValidators[formatName]
-      else { return }
+        case .string(let name) = value,
+        case .string(let string) = instance,
+        let validator = context.context.formatValidators[name],
+        !validator.validate(string)
+      else { return nil }
+      return .invalidFormat(name: name, value: string)
+    }
 
-      if !validator.validate(string) {
-        throw ValidationIssue.invalidFormat(name: formatName, value: string)
-      }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      if let issue = issue(with: instance) { return evaluation.fail(self, issue) }
+      evaluation.annotate(self)
+      return .valid
     }
   }
 }
@@ -439,61 +439,57 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxitems
-  package struct MaxItems: ValidationKeyword {
+  package final class MaxItems: ValidationKeyword {
     package static let name = "maxItems"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      let maxItems = try countBound()
-      if let array = input.array, JSONNumberLiteral(array.count) > maxItems {
-        throw ValidationIssue.exceedsMaxItems(
-          count: array.count,
-          maxItems: try maxItems.intBound(for: Self.name)
-        )
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .array(let array) = instance else {
+        return bound.invalidBound(for: Self.name)
+      }
+      return bound.issue(maximumOf: array.count, for: Self.name) {
+        .exceedsMaxItems(count: $0, maxItems: $1)
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minitems
-  package struct MinItems: ValidationKeyword {
+  package final class MinItems: ValidationKeyword {
     package static let name = "minItems"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      let minItems = try countBound()
-      if let array = input.array, JSONNumberLiteral(array.count) < minItems {
-        throw ValidationIssue.belowMinItems(
-          count: array.count,
-          minItems: try minItems.intBound(for: Self.name)
-        )
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .array(let array) = instance else {
+        return bound.invalidBound(for: Self.name)
+      }
+      return bound.issue(minimumOf: array.count, for: Self.name) {
+        .belowMinItems(count: $0, minItems: $1)
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-uniqueitems
-  package struct UniqueItems: ValidationKeyword {
+  package final class UniqueItems: ValidationKeyword {
     package static let name = "uniqueItems"
 
     package let value: JSONValue
@@ -507,115 +503,67 @@ extension Keywords {
       self.uniqueItemsRequired = value.boolean ?? false
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      if uniqueItemsRequired, let array = input.array {
-        let set = Set(array)
-        if set.count != array.count {
-          throw ValidationIssue.itemsNotUnique
-        }
-      }
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard uniqueItemsRequired, case .array(let array) = instance else { return nil }
+      return Set(array).count == array.count ? nil : .itemsNotUnique
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxcontains
-  package struct MaxContains: ValidationKeyword {
+  package final class MaxContains: ValidationVocabularyKeyword {
     package static let name = "maxContains"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let array = input.array else { return }
-
-      guard
-        let containsAnnotation = annotations.annotation(
-          for: Contains.self,
-          at: location,
-          adjacentTo: context
-        )
-      else {
-        return
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      // Without a successful `contains` there is nothing to count.
+      guard case .array = instance, let matchCount = siblings.matchCount else { return .valid }
+      let issue = bound.issue(maximumOf: matchCount, for: Self.name) {
+        .containsExcessiveMatches(count: $0, maxAllowed: $1)
       }
-
-      let maxContains = try countBound()
-      switch containsAnnotation.value {
-      case .everyIndex:
-        if JSONNumberLiteral(array.count) > maxContains {
-          throw ValidationIssue.containsExcessiveMatches(
-            count: array.count,
-            maxAllowed: try maxContains.intBound(for: Self.name)
-          )
-        }
-      case .indicies(let indicies):
-        if JSONNumberLiteral(indicies.count) > maxContains {
-          throw ValidationIssue.containsExcessiveMatches(
-            count: indicies.count,
-            maxAllowed: try maxContains.intBound(for: Self.name)
-          )
-        }
-      }
+      return issue.map { evaluation.fail(self, $0) } ?? .valid
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-mincontains
-  package struct MinContains: ValidationKeyword {
+  package final class MinContains: ValidationVocabularyKeyword {
     package static let name = "minContains"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let array = input.array else { return }
-
-      guard
-        let containsAnnotation = annotations.annotation(
-          for: Contains.self,
-          at: location,
-          adjacentTo: context
-        )
-      else {
-        return
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      // Without a successful `contains` there is nothing to count.
+      guard case .array = instance, let matchCount = siblings.matchCount else { return .valid }
+      let issue = bound.issue(minimumOf: matchCount, for: Self.name) {
+        .containsInsufficientMatches(count: $0, required: $1)
       }
-
-      let minContains = try countBound()
-      switch containsAnnotation.value {
-      case .everyIndex:
-        if JSONNumberLiteral(array.count) < minContains {
-          throw ValidationIssue.containsInsufficientMatches(
-            count: array.count,
-            required: try minContains.intBound(for: Self.name)
-          )
-        }
-      case .indicies(let indicies):
-        if JSONNumberLiteral(indicies.count) < minContains {
-          throw ValidationIssue.containsInsufficientMatches(
-            count: indicies.count,
-            required: try minContains.intBound(for: Self.name)
-          )
-        }
-      }
+      return issue.map { evaluation.fail(self, $0) } ?? .valid
     }
   }
 }
@@ -624,65 +572,53 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maxproperties
-  package struct MaxProperties: ValidationKeyword {
+  package final class MaxProperties: ValidationKeyword {
     package static let name = "maxProperties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let object = input.object else { return }
-
-      let maxProperties = try countBound()
-      if JSONNumberLiteral(object.count) > maxProperties {
-        throw ValidationIssue.exceedsMaxProperties(
-          count: object.count,
-          maxProperties: try maxProperties.intBound(for: Self.name)
-        )
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .object(let object) = instance else { return nil }
+      return bound.issue(maximumOf: object.count, for: Self.name) {
+        .exceedsMaxProperties(count: $0, maxProperties: $1)
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minproperties
-  package struct MinProperties: ValidationKeyword {
+  package final class MinProperties: ValidationKeyword {
     package static let name = "minProperties"
 
     package let value: JSONValue
     package let context: KeywordContext
 
+    private let bound: CountBound
+
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
+      self.bound = CountBound(value)
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let object = input.object else { return }
-
-      let minProperties = try countBound()
-      if JSONNumberLiteral(object.count) < minProperties {
-        throw ValidationIssue.belowMinProperties(
-          count: object.count,
-          minProperties: try minProperties.intBound(for: Self.name)
-        )
+    func issue(with instance: JSONValue) -> ValidationIssue? {
+      guard case .object(let object) = instance else { return nil }
+      return bound.issue(minimumOf: object.count, for: Self.name) {
+        .belowMinProperties(count: $0, minProperties: $1)
       }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-required
-  package struct Required: ValidationKeyword {
+  package final class Required: ValidationVocabularyKeyword {
     package static let name = "required"
 
     package let value: JSONValue
@@ -696,23 +632,23 @@ extension Keywords {
       self.requiredKeys = value.array?.compactMap { $0.string.map(JSONKey.init(_:)) } ?? []
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let object = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let object) = instance else { return .valid }
 
       var issues: [ValidationIssue] = []
       for key in requiredKeys where !object.keys.contains(key) {
         issues.append(.missingRequiredProperty(key: key.rawValue))
       }
-      try throwMissingProperties(issues, at: location)
+      return evaluation.fail(self, missingProperties: issues)
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-dependentrequired
-  package struct DependentRequired: ValidationKeyword {
+  package final class DependentRequired: ValidationVocabularyKeyword {
     package static let name = "dependentRequired"
 
     package let value: JSONValue
@@ -734,12 +670,12 @@ extension Keywords {
       )
     }
 
-    package func validate(
-      _ input: JSONValue,
-      at location: JSONPointer,
-      using annotations: AnnotationContainer
-    ) throws(ValidationIssue) {
-      guard let object = input.object else { return }
+    package func evaluate(
+      _ instance: JSONValue,
+      beside siblings: inout SiblingResults,
+      in evaluation: inout Evaluation
+    ) -> Evaluation.Outcome {
+      guard case .object(let object) = instance else { return .valid }
 
       var issues: [ValidationIssue] = []
       for (key, dependentKeys) in dependencies where object.keys.contains(key) {
@@ -749,34 +685,25 @@ extension Keywords {
           )
         }
       }
-      try throwMissingProperties(issues, at: location)
+      return evaluation.fail(self, missingProperties: issues)
     }
   }
 }
 
-extension Keyword {
-  /// Throws a single issue as it is, and several as one `keywordFailure` that the enclosing
-  /// schema reports as separate errors.
-  fileprivate func throwMissingProperties(
-    _ issues: [ValidationIssue],
-    at location: JSONPointer
-  ) throws(ValidationIssue) {
-    guard let first = issues.first else { return }
-    guard issues.count > 1 else { throw first }
-    let absoluteLocation = context.absoluteKeywordLocation()
+extension Evaluation {
+  /// Records a separate failure for each missing property.
+  fileprivate mutating func fail(
+    _ keyword: any FailureSource,
+    missingProperties issues: [ValidationIssue]
+  ) -> Outcome {
+    guard issues.count > 1 else {
+      return issues.first.map { fail(keyword, $0) } ?? .valid
+    }
     // A schema may list a name twice.
-    let messages = OrderedSet(issues.map(\.description))
-    throw .keywordFailure(
-      keyword: Self.name,
-      errors: messages.map {
-        ValidationError(
-          keyword: Self.name,
-          message: $0,
-          keywordLocation: context.location,
-          absoluteKeywordLocation: absoluteLocation,
-          instanceLocation: location
-        )
-      }
-    )
+    var messages: Set<String> = []
+    for issue in issues where messages.insert(issue.description).inserted {
+      _ = fail(keyword, issue)
+    }
+    return .invalid
   }
 }

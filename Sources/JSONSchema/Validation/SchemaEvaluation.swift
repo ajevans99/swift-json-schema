@@ -7,28 +7,6 @@ package struct SchemaEvaluation: Sendable {
   package let children: [SchemaEvaluation]
   package let reference: String?
 
-  @TaskLocal package static var referenceKeyword: String?
-  @TaskLocal private static var recorder: Recorder?
-
-  /// The reference keyword is only observable by an active recorder.
-  static func withReferenceKeyword<Result>(
-    _ keyword: String,
-    operation: () -> Result
-  ) -> Result {
-    guard recorder != nil else { return operation() }
-    return $referenceKeyword.withValue(keyword, operation: operation)
-  }
-
-  static func withoutRecording<Result>(_ operation: () -> Result) -> Result {
-    $recorder.withValue(nil) {
-      $referenceKeyword.withValue(nil, operation: operation)
-    }
-  }
-
-  private final class Recorder: Sendable {
-    let evaluations = LockIsolated<[SchemaEvaluation]>([])
-  }
-
   package func child(
     schemaTokens: [String],
     instanceTokens: [String] = [],
@@ -46,47 +24,81 @@ package struct SchemaEvaluation: Sendable {
     }
   }
 
-  static func record(
-    _ schema: Schema,
-    instance: JSONValue,
-    validate: () -> ValidationResult
-  ) -> ValidationResult {
-    guard let recorder else { return validate() }
-    let children = Recorder()
-    let reference = referenceKeyword
-    let result = $recorder.withValue(children) {
-      $referenceKeyword.withValue(nil, operation: validate)
-    }
-    let evaluation = SchemaEvaluation(
-      schema: schema.rawSchema,
-      instance: instance,
-      result: result,
-      children: children.evaluations.read { $0 },
-      reference: reference
+  /// Describes a recorded evaluation, whose log refers to the paths and the root of the whole one.
+  /// The context keeps the recorded schemas alive.
+  fileprivate init(
+    _ recorded: Evaluation.RecordedEvaluation,
+    context: Context,
+    paths: ContiguousArray<EvaluationLog.PathStep>,
+    root: InstanceLocations.Location,
+    locations: inout InstanceLocations
+  ) {
+    var log = recorded.log
+    log.paths = paths
+    schema = recorded.schema.rawSchema
+    instance = recorded.instance
+    reference = recorded.reference
+    result = ValidationResult(
+      EvaluationReport(
+        schema: Schema(schema: recorded.schema, context: context),
+        instance: root.instance,
+        rootLocation: root.pointer,
+        instanceLocation: locations[recorded.path].pointer,
+        log: log
+      ),
+      outcome: recorded.outcome
     )
-    recorder.evaluations.withLock { $0.append(evaluation) }
-    return result
+    children = recorded.children.map {
+      SchemaEvaluation($0, context: context, paths: paths, root: root, locations: &locations)
+    }
   }
 
-  static func capture(_ schema: Schema, instance: JSONValue) -> SchemaEvaluation {
-    let recorder = Recorder()
-    let result = $recorder.withValue(recorder) {
-      $referenceKeyword.withValue(nil) {
-        Context.withFreshEvaluation { schema.schema.validate(instance, at: .init()) }
-      }
-    }
-    return SchemaEvaluation(
-      schema: schema.rawSchema,
-      instance: instance,
-      result: result,
-      children: recorder.evaluations.read { $0 },
-      reference: nil
-    )
+  fileprivate init(
+    schema: JSONValue,
+    instance: JSONValue,
+    result: ValidationResult,
+    children: [SchemaEvaluation]
+  ) {
+    self.schema = schema
+    self.instance = instance
+    self.result = result
+    self.children = children
+    self.reference = nil
   }
 }
 
 extension Schema {
   package func evaluate(_ instance: JSONValue) -> SchemaEvaluation {
-    withExtendedLifetime(context) { SchemaEvaluation.capture(self, instance: instance) }
+    var evaluation = Evaluation()
+    evaluation.startRecording()
+    let outcome = withExtendedLifetime(context) { schema.evaluate(instance, in: &evaluation) }
+    let recorded = evaluation.finishRecording()
+
+    let log = evaluation.log
+    let root: InstanceLocations.Location = (JSONPointer(), instance)
+    var locations = InstanceLocations(paths: log.paths, root: root)
+    return SchemaEvaluation(
+      schema: rawSchema,
+      instance: instance,
+      result: ValidationResult(
+        EvaluationReport(
+          schema: self,
+          instance: instance,
+          rootLocation: root.pointer,
+          instanceLocation: root.pointer,
+          log: log
+        ),
+        outcome: outcome
+      ),
+      children: recorded.map {
+        SchemaEvaluation(
+          $0,
+          context: context,
+          paths: log.paths,
+          root: root,
+          locations: &locations
+        )
+      }
+    )
   }
 }

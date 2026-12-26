@@ -2,7 +2,8 @@ import Foundation
 
 /// Reusable schema definitions, reference caches, and validation configuration.
 ///
-/// Dynamic scopes are local to each evaluation, not shared by concurrent callers.
+/// State that belongs to a single evaluation, such as the dynamic scope, is kept in
+/// ``Evaluation`` and never shared by concurrent callers.
 public final class Context: Sendable {
   var dialect: Dialect {
     get { registry.read { $0.dialect } }
@@ -28,9 +29,13 @@ public final class Context: Sendable {
     registry.read { $0.documents }
   }
 
-  /// Per-document map of `$dynamicAnchor` names to their location and base URI.
-  var documentDynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] {
+  /// The `$dynamicAnchor`s of each schema resource.
+  var documentDynamicAnchors: [URL: ResourceAnchors] {
     registry.read { $0.dynamicAnchors }
+  }
+
+  func dynamicAnchors(of resource: URL) -> ResourceAnchors? {
+    registry.read { $0.dynamicAnchors[resource] }
   }
 
   private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
@@ -51,117 +56,7 @@ public final class Context: Sendable {
     registry.read { $0.dynamicAnchorVersion }
   }
 
-  typealias DynamicScope = [String: (document: URL, pointer: JSONPointer, baseURI: URL)]
-
-  /// An immutable frame shares its parent instead of copying the accumulated scope prefix.
-  final class DynamicScopeFrame: Sendable {
-    let context: ObjectIdentifier
-    let scopes: [DynamicScope]
-    let parent: DynamicScopeFrame?
-
-    init(context: ObjectIdentifier, scopes: [DynamicScope], parent: DynamicScopeFrame?) {
-      self.context = context
-      self.scopes = scopes
-      self.parent = parent
-    }
-  }
-
-  @TaskLocal static var evaluationScope: DynamicScopeFrame?
   @TaskLocal private static var vocabularyScopes: [ObjectIdentifier: Set<String>] = [:]
-
-  /// A reference being followed, linked to the references that led to it.
-  final class ReferenceFrame: Sendable {
-    let target: Schema
-    let instanceLocation: JSONPointer
-    let scope: DynamicScopeFrame?
-    let parent: ReferenceFrame?
-
-    init(
-      target: Schema,
-      instanceLocation: JSONPointer,
-      scope: DynamicScopeFrame?,
-      parent: ReferenceFrame?
-    ) {
-      self.target = target
-      self.instanceLocation = instanceLocation
-      self.scope = scope
-      self.parent = parent
-    }
-  }
-
-  @TaskLocal private static var activeReference: ReferenceFrame?
-
-  /// Runs `operation` with `target` recorded as an active reference, or returns `nil`
-  /// if following it would repeat an evaluation that is still in progress.
-  ///
-  /// Targets that can't be part of a loop aren't recorded.
-  static func followingReference<Result>(
-    to target: Schema,
-    at instanceLocation: JSONPointer,
-    operation: () -> Result
-  ) -> Result? {
-    guard (target.schema as? ObjectSchema)?.appliesInPlace == true else { return operation() }
-
-    // Moving into an instance extends its location, so an equal location means the same value,
-    // and the frames for that value are the innermost ones. Stopping at the first other location
-    // keeps deeply recursive instances cheap.
-    var frame = activeReference
-    while let current = frame, current.instanceLocation == instanceLocation {
-      if current.target.location == target.location,
-        current.target.documentURL == target.documentURL,
-        current.target.context.sharesStorage(with: target.context),
-        // An anchor that has since come into scope can lead a `$dynamicRef` elsewhere.
-        target.context.dynamicAnchorNames(in: current.scope)
-          == target.context.dynamicAnchorNames(in: evaluationScope)
-      {
-        return nil
-      }
-      frame = current.parent
-    }
-
-    let entered = ReferenceFrame(
-      target: target,
-      instanceLocation: instanceLocation,
-      scope: evaluationScope,
-      parent: activeReference
-    )
-    return $activeReference.withValue(entered, operation: operation)
-  }
-
-  private func dynamicAnchorNames(in scope: DynamicScopeFrame?) -> Set<String> {
-    Set(dynamicScopes(in: scope).flatMap(\.keys))
-  }
-
-  var dynamicScopes: [DynamicScope] { dynamicScopes(in: Self.evaluationScope) }
-
-  private func dynamicScopes(in scope: DynamicScopeFrame?) -> [DynamicScope] {
-    // Materialize outermost-first order only for reference lookup, not on scope entry.
-    var reversedScopes: [DynamicScope] = []
-    var frame = scope
-    let identifier = ObjectIdentifier(storage)
-    while let current = frame {
-      if current.context == identifier {
-        reversedScopes.append(contentsOf: current.scopes.reversed())
-      }
-      frame = current.parent
-    }
-    return reversedScopes.reversed()
-  }
-
-  static func withFreshEvaluation<Result>(_ operation: () -> Result) -> Result {
-    $evaluationScope.withValue(nil) {
-      $activeReference.withValue(nil, operation: operation)
-    }
-  }
-
-  func withDynamicScopes<Result>(_ scopes: [DynamicScope], operation: () -> Result) -> Result {
-    let frame = DynamicScopeFrame(
-      context: ObjectIdentifier(storage),
-      scopes: scopes,
-      parent: Self.evaluationScope
-    )
-    return Self.$evaluationScope.withValue(frame, operation: operation)
-  }
 
   /// Validators used when the ``Keywords.Format`` keyword is present.
   private var lockedFormatValidators: LockIsolated<[String: any FormatValidator]> {
@@ -176,7 +71,7 @@ public final class Context: Sendable {
   /// If nil, all dialect keywords are available. If set, only keywords from
   /// these vocabularies will be processed.
   var activeVocabularies: Set<String>? {
-    Self.vocabularyScopes[ObjectIdentifier(storage)]
+    Self.vocabularyScopes[storageIdentifier]
   }
 
   func withActiveVocabularies<Result>(
@@ -184,7 +79,7 @@ public final class Context: Sendable {
     operation: () -> Result
   ) -> Result {
     var scopes = Self.vocabularyScopes
-    scopes[ObjectIdentifier(storage)] = vocabularies
+    scopes[storageIdentifier] = vocabularies
     return Self.$vocabularyScopes.withValue(scopes, operation: operation)
   }
 
@@ -200,7 +95,7 @@ public final class Context: Sendable {
     var rootRawSchema: JSONValue?
     var identifiers: [URL: IdentifierLocation] = [:]
     var documents: [URL: SchemaDocument] = [:]
-    var dynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] = [:]
+    var dynamicAnchors: [URL: ResourceAnchors] = [:]
     /// Increments whenever a dynamic anchor is registered, invalidating memoized resource scopes.
     var dynamicAnchorVersion = 0
     var schemas: [String: Schema] = [:]
@@ -228,10 +123,13 @@ public final class Context: Sendable {
 
   private let retainedStorage: Storage?
   private unowned let storage: Storage
+  /// Identifies the storage without having to check that it's still alive.
+  private let storageIdentifier: ObjectIdentifier
   private var registry: LockIsolated<Registry> { storage.registry }
 
   private init(storage: Storage, retaining: Bool) {
     self.storage = storage
+    self.storageIdentifier = ObjectIdentifier(storage)
     self.retainedStorage = retaining ? storage : nil
   }
 
@@ -244,25 +142,37 @@ public final class Context: Sendable {
   }
 
   func sharesStorage(with other: Context) -> Bool {
-    storage === other.storage
+    storageIdentifier == other.storageIdentifier
   }
 
   func referenceTarget(for key: URL) -> Schema? {
     registry.read { $0.referenceTargets[key] }
   }
 
-  func cacheReferenceTarget(_ schema: Schema, for key: URL) {
-    let cached = schema.cached(in: self)
-    registry.withLock { $0.referenceTargets[key] = cached }
+  /// Caches the target of a reference and returns the cached one, which is the first.
+  ///
+  /// Keywords refer to cached targets without retaining them, so they must never be replaced.
+  func cacheReferenceTarget(_ schema: Schema, for key: URL) -> Schema {
+    let candidate = schema.cached(in: self)
+    return registry.withLock {
+      if let existing = $0.referenceTargets[key] { return existing }
+      $0.referenceTargets[key] = candidate
+      return candidate
+    }
   }
 
   func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
     registry.read { $0.dynamicTargets[key] }
   }
 
-  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) {
-    let cached = schema.cached(in: self)
-    registry.withLock { $0.dynamicTargets[key] = cached }
+  /// Caches the target of a dynamic anchor and returns the cached one, which is the first.
+  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) -> Schema {
+    let candidate = schema.cached(in: self)
+    return registry.withLock {
+      if let existing = $0.dynamicTargets[key] { return existing }
+      $0.dynamicTargets[key] = candidate
+      return candidate
+    }
   }
 
   func registerDocument(_ rawSchema: JSONValue, at url: URL) {
@@ -297,10 +207,11 @@ public final class Context: Sendable {
   func registerDynamicAnchor(_ name: String, at location: JSONPointer, baseURI: URL) {
     let document = baseURI.withoutFragment ?? baseURI
     registry.withLock {
-      if $0.dynamicAnchors[document]?[name] == nil {
-        $0.dynamicAnchors[document, default: [:]][name] = (location, baseURI)
-        $0.dynamicAnchorVersion += 1
-      }
+      let anchors = $0.dynamicAnchors[document] ?? ResourceAnchors()
+      guard anchors[name] == nil else { return }
+      let anchor = ResourceAnchors.Anchor(pointer: location, baseURI: baseURI)
+      $0.dynamicAnchors[document] = anchors.adding(anchor, named: name)
+      $0.dynamicAnchorVersion += 1
     }
   }
 
@@ -316,6 +227,7 @@ public final class Context: Sendable {
   ) {
     let storage = Storage(dialect: dialect, remotes: remoteSchema, formats: formatValidators)
     self.storage = storage
+    self.storageIdentifier = ObjectIdentifier(storage)
     self.retainedStorage = storage
   }
 

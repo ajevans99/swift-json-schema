@@ -1,29 +1,42 @@
 /// https://json-schema.org/draft/2020-12/meta/meta-data
-protocol MetadataKeyword: Keyword, AnnotationProducingKeyword where AnnotationValue == JSONValue {}
+protocol MetadataKeyword: AnnotationProducingKeyword, AnnotatingKeyword
+where AnnotationValue == JSONValue {}
 
 extension MetadataKeyword {
   package static var vocabulary: String {
     "https://json-schema.org/draft/2020-12/vocab/meta-data"
   }
 
-  package func recordAnnotation(
-    at instanceLocation: JSONPointer,
-    using annotations: inout AnnotationContainer
-  ) {
-    annotations.insert(keyword: self, at: instanceLocation, value: value)
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    evaluation.annotate(self)
+    return .valid
   }
 }
 
-protocol ContentKeyword: AnnotationProducingKeyword where AnnotationValue == JSONValue {}
+protocol ContentKeyword: AnnotationProducingKeyword, AnnotatingKeyword
+where AnnotationValue == JSONValue {}
 
 extension ContentKeyword {
   package static var vocabulary: String {
     "https://json-schema.org/draft/2020-12/vocab/content"
   }
+
+  package func evaluate(
+    _ instance: JSONValue,
+    beside siblings: inout SiblingResults,
+    in evaluation: inout Evaluation
+  ) -> Evaluation.Outcome {
+    if case .string = instance { evaluation.annotate(self) }
+    return .valid
+  }
 }
 
 extension Keywords {
-  package struct Title: MetadataKeyword {
+  package final class Title: MetadataKeyword {
     package static let name = "title"
 
     package let value: JSONValue
@@ -35,7 +48,7 @@ extension Keywords {
     }
   }
 
-  package struct Description: MetadataKeyword {
+  package final class Description: MetadataKeyword {
     package static let name = "description"
 
     package let value: JSONValue
@@ -47,7 +60,7 @@ extension Keywords {
     }
   }
 
-  package struct Default: MetadataKeyword {
+  package final class Default: MetadataKeyword {
     package static let name = "default"
 
     package let value: JSONValue
@@ -59,7 +72,7 @@ extension Keywords {
     }
   }
 
-  package struct Deprecated: MetadataKeyword {
+  package final class Deprecated: MetadataKeyword {
     package static let name = "deprecated"
 
     package let value: JSONValue
@@ -71,7 +84,7 @@ extension Keywords {
     }
   }
 
-  package struct ReadOnly: MetadataKeyword {
+  package final class ReadOnly: MetadataKeyword {
     package static let name = "readOnly"
 
     package let value: JSONValue
@@ -83,7 +96,7 @@ extension Keywords {
     }
   }
 
-  package struct WriteOnly: MetadataKeyword {
+  package final class WriteOnly: MetadataKeyword {
     package static let name = "writeOnly"
 
     package let value: JSONValue
@@ -95,7 +108,7 @@ extension Keywords {
     }
   }
 
-  package struct Examples: MetadataKeyword {
+  package final class Examples: MetadataKeyword {
     package static let name = "examples"
 
     package let value: JSONValue
@@ -109,7 +122,7 @@ extension Keywords {
 }
 
 extension Keywords {
-  package struct ContentEncoding: ContentKeyword {
+  package final class ContentEncoding: ContentKeyword {
     package static let name = "contentEncoding"
 
     package let value: JSONValue
@@ -121,7 +134,7 @@ extension Keywords {
     }
   }
 
-  package struct ContentMediaType: ContentKeyword {
+  package final class ContentMediaType: ContentKeyword {
     package static let name = "contentMediaType"
 
     package let value: JSONValue
@@ -133,7 +146,7 @@ extension Keywords {
     }
   }
 
-  package struct ContentSchema: ContentKeyword {
+  package final class ContentSchema: ContentKeyword {
     package static let name = "contentSchema"
 
     package let value: JSONValue

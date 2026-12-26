@@ -479,7 +479,6 @@ struct JSONProjectionTests {
     #expect(context.rootRawSchema == nil)
     #expect(context.schemaCache.isEmpty)
     #expect(context.documentCache.isEmpty)
-    #expect(context.dynamicScopes.isEmpty)
   }
 
   @Test func reusedCallerContextIsNotMutatedOrUsedAsADefinitionCache() throws {
@@ -507,7 +506,6 @@ struct JSONProjectionTests {
     #expect(Set(context.documentCache.keys) == documents)
     #expect(Set(context.schemaCache.keys) == cache)
     #expect(Set(context.identifierRegistry.keys) == identifiers)
-    #expect(context.dynamicScopes.isEmpty)
     #expect(context.activeVocabularies == nil)
   }
 
