@@ -74,6 +74,8 @@ struct EvaluationLog: Sendable {
 
 /// A keyword that can leave an annotation.
 protocol AnnotatingKeyword: AnyObject, Sendable {
+  var context: KeywordContext { get }
+
   func makeAnnotation(
     _ value: EvaluationLog.Annotation.Value,
     at location: AnnotatedLocation
@@ -86,9 +88,30 @@ protocol FailureSource: AnyObject, Sendable {
   /// caused it.
   func issue(with instance: JSONValue, detail: Int) -> ValidationIssue
 
+  /// Makes an error from a failure of a schema that evaluations got to through a reference, if
+  /// there is one. The errors that caused it can be made with the last reference to them.
   func makeError(
     _ failure: EvaluationLog.Failure,
     at location: InstanceLocations.Location,
-    causes: [ValidationError]
+    through reference: FollowedReference?,
+    causes: (FollowedReference?) -> [ValidationError]
   ) -> ValidationError
+}
+
+/// How evaluations got to a schema. Errors in it say that they are inside of the reference.
+struct FollowedReference {
+  /// Where the reference is, seen from the root of the first document.
+  let location: JSONPointer
+  /// Where the schema that it leads to is in its own document.
+  let target: JSONPointer
+
+  func location(of pointer: JSONPointer) -> JSONPointer {
+    location.appending(pointer: pointer.relative(toBase: target))
+  }
+}
+
+extension FollowedReference? {
+  func location(of pointer: JSONPointer) -> JSONPointer {
+    self?.location(of: pointer) ?? pointer
+  }
 }

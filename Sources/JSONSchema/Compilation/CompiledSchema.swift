@@ -468,13 +468,14 @@ extension CompiledSchema: FailureSource {
   func makeError(
     _ failure: EvaluationLog.Failure,
     at instanceLocation: InstanceLocations.Location,
-    causes: [ValidationError]
+    through reference: FollowedReference?,
+    causes: (FollowedReference?) -> [ValidationError]
   ) -> ValidationError {
     let location = resolvedLocation
     return ValidationError(
       keyword: "boolean",
       message: "",
-      keywordLocation: location.pointer,
+      keywordLocation: reference.location(of: location.pointer),
       absoluteKeywordLocation: location.url,
       instanceLocation: instanceLocation.pointer
     )

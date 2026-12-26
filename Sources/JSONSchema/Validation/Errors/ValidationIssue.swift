@@ -139,7 +139,9 @@ extension ValidationIssue: CustomStringConvertible {
     switch self {
     // General
     case .typeMismatch(let expected, let actual):
-      return "Expected type '\(expected)' but found '\(actual)'"
+      // This is what interpolating the array leads to, which takes many times as long.
+      let types = expected.map { "OrderedJSON.JSONType.\($0.rawValue)" }.joined(separator: ", ")
+      return "Expected type '[\(types)]' but found '\(actual.rawValue)'"
     case .notEnumCase(let value, let allowedValues):
       return
         "'\(value)' is not one of the allowed values: \(allowedValues.map(\.description).joined(separator: ", "))"

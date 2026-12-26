@@ -38,7 +38,9 @@ private struct ValidationOutputUnit {
   let annotations: [AnyAnnotationWrapper]?
 
   static func makeBasic(from result: ValidationResult) -> ValidationOutputUnit {
-    let flattenedErrors = flatten(errors: result.errors)
+    var leaves: [ValidationOutputUnit] = []
+    appendLeaves(of: result.errors ?? [], to: &leaves)
+    let flattenedErrors = leaves.isEmpty ? nil : leaves
 
     return ValidationOutputUnit(
       valid: result.isValid,
@@ -75,21 +77,18 @@ private struct ValidationOutputUnit {
     )
   }
 
-  static func flatten(errors: [ValidationError]?) -> [ValidationOutputUnit]? {
-    guard let errors, !errors.isEmpty else { return nil }
-
-    var flattened: [ValidationOutputUnit] = []
+  /// Appends the errors that no others caused.
+  private static func appendLeaves(
+    of errors: [ValidationError],
+    to units: inout [ValidationOutputUnit]
+  ) {
     for error in errors {
       if let nested = error.errors, !nested.isEmpty {
-        if let nestedFlattened = flatten(errors: nested) {
-          flattened.append(contentsOf: nestedFlattened)
-        }
+        appendLeaves(of: nested, to: &units)
       } else {
-        flattened.append(leaf(from: error))
+        units.append(leaf(from: error))
       }
     }
-
-    return flattened.isEmpty ? nil : flattened
   }
 
   static func makeTree(from error: ValidationError) -> ValidationOutputUnit {
@@ -162,7 +161,7 @@ private struct ValidationOutputUnit {
   }
 
   static func jsonValue(from unit: ValidationOutputUnit) throws -> JSONValue {
-    var object = JSONValue.Object()
+    var object = JSONValue.Object(minimumCapacity: 6)
     object["valid"] = .boolean(unit.valid)
     object["keywordLocation"] = .string(unit.keywordLocation)
     if let absoluteKeywordLocation = unit.absoluteKeywordLocation {

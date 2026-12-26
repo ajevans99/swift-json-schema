@@ -7,8 +7,10 @@ import Testing
 struct AnnotationContainerTests {
   @Test func absoluteSourceIdentityTakesPrecedenceOverRelativePointers() throws {
     let absolute = try #require(URL(string: "https://example.com/embedded#/allOf/0/default"))
+    let locations: [JSONPointer] = ["/$defs/embedded/allOf/0/default", "/allOf/0/default"]
+    let keywords = locations.map { _ in Keywords.Default(value: [1]) }
     var annotations = AnnotationContainer()
-    for location: JSONPointer in ["/$defs/embedded/allOf/0/default", "/allOf/0/default"] {
+    for (location, keyword) in zip(locations, keywords) {
       annotations.insert(
         Annotation<Keywords.Default>(
           keyword: "default",
@@ -17,7 +19,7 @@ struct AnnotationContainerTests {
           absoluteSchemaLocation: absolute,
           value: [1]
         ),
-        from: Keywords.Default(value: [1]),
+        from: keyword,
         about: 0
       )
     }
@@ -167,6 +169,7 @@ struct AnnotationContainerTests {
     let first = Keywords.Properties(value: [:])
     let second = Keywords.Properties(value: [:])
     let third = Keywords.Properties(value: [:])
+    let firstAgain = Keywords.Properties(value: [:])
     var container = AnnotationContainer()
     container.insert(
       properties(
@@ -186,7 +189,7 @@ struct AnnotationContainerTests {
     // The same keyword, compiled another time, and different ones that must stay separate.
     container.insert(
       properties(["a", "b"], at: root, from: "/$ref/properties", absoluteSchemaLocation: absolute),
-      from: Keywords.Properties(value: [:]),
+      from: firstAgain,
       about: 0
     )
     container.insert(

@@ -4,44 +4,50 @@ import Foundation
 ///
 /// A schema that several references lead to can annotate the same location more than once. Its
 /// annotations are reported once, in place of the first one.
+///
+/// Keywords are told apart by their objects, which have to outlive the container.
 struct AnnotationContainer {
-  /// Identifies annotations by the keyword that made them and what they are about.
-  private struct Source: Hashable {
-    let keyword: Int
-    let instanceLocation: Int
-  }
-
   /// Where a keyword is. Different pointers can lead to the same one, so its absolute location
   /// comes first.
   private enum KeywordLocation: Hashable {
     case absolute(String)
     case relative(JSONPointer)
+
+    init(_ annotation: any AnyAnnotation) {
+      if let url = annotation.absoluteSchemaLocation {
+        self = .absolute(url.absoluteString)
+      } else {
+        self = .relative(annotation.schemaLocation)
+      }
+    }
   }
 
   private(set) var annotations: [any AnyAnnotation] = []
   private let mayRepeat: Bool
-  /// Where the annotation of each source is.
-  private var positions: [Source: Int] = [:]
-  /// A number for each keyword. A schema that was compiled more than once has several objects for
-  /// the same one, but comparing locations takes a lot longer.
-  private var numbers: [ObjectIdentifier: Int] = [:]
-  private var numbersByLocation: [KeywordLocation: Int] = [:]
+  /// Where annotations are, by the numbers of their keyword and of what they are about.
+  private var positions: [UInt64: Int] = [:]
+  private var keywordNumbers = IdentityTable<Int>()
+  private var keywordCount = 0
+  private var resources = IdentityTable<Bool>()
+  private var resourceURLs: Set<URL> = []
+  /// The numbers of keywords by their location, if there are several objects for the same one.
+  private var numbersByLocation: [KeywordLocation: Int]?
 
-  init(mayRepeat: Bool = true) {
+  init(mayRepeat: Bool = true, capacity: Int = 0) {
     self.mayRepeat = mayRepeat
+    annotations.reserveCapacity(capacity)
+    if mayRepeat { positions.reserveCapacity(capacity) }
   }
 
   /// Adds an annotation that a keyword made about the part of the instance with some number.
   mutating func insert(
     _ annotation: any AnyAnnotation,
-    from keyword: AnyObject,
-    about instanceLocation: Int
+    from keyword: any AnnotatingKeyword,
+    about instanceLocation: Int32
   ) {
     if mayRepeat {
-      let source = Source(
-        keyword: number(of: keyword, annotation: annotation),
-        instanceLocation: instanceLocation
-      )
+      let number = number(of: keyword, annotation: annotation)
+      let source = UInt64(number) << 32 | UInt64(UInt32(bitPattern: instanceLocation))
       if let position = positions[source] {
         let existing = annotations[position]
         if existing.jsonValue != annotation.jsonValue,
@@ -56,17 +62,38 @@ struct AnnotationContainer {
     annotations.append(annotation)
   }
 
-  private mutating func number(of keyword: AnyObject, annotation: any AnyAnnotation) -> Int {
-    if let known = numbers[ObjectIdentifier(keyword)] { return known }
-    let location: KeywordLocation =
-      if let url = annotation.absoluteSchemaLocation {
-        .absolute(url.absoluteString)
-      } else {
-        .relative(annotation.schemaLocation)
-      }
-    let number = numbersByLocation[location] ?? numbersByLocation.count
-    numbersByLocation[location] = number
-    numbers[ObjectIdentifier(keyword)] = number
+  private mutating func number(
+    of keyword: any AnnotatingKeyword,
+    annotation: any AnyAnnotation
+  ) -> Int {
+    if let known = keywordNumbers[ObjectIdentifier(keyword)] { return known }
+
+    // A schema that was compiled more than once has several objects for the same keyword. They
+    // belong to different resources with the same URL. Otherwise there is no need to compare
+    // locations, which takes a lot longer.
+    let resource = keyword.context.resource
+    if resources[ObjectIdentifier(resource)] == nil {
+      resources.set(true, for: ObjectIdentifier(resource))
+      if !resourceURLs.insert(resource.url).inserted { compareLocations() }
+    }
+    if annotation.absoluteSchemaLocation == nil { compareLocations() }
+
+    var number = keywordCount
+    if numbersByLocation != nil {
+      let location = KeywordLocation(annotation)
+      number = numbersByLocation?[location] ?? number
+      numbersByLocation?[location] = number
+    }
+    if number == keywordCount { keywordCount += 1 }
+    keywordNumbers.set(number, for: ObjectIdentifier(keyword))
     return number
+  }
+
+  private mutating func compareLocations() {
+    guard numbersByLocation == nil else { return }
+    numbersByLocation = Dictionary(
+      positions.map { (KeywordLocation(annotations[$0.value]), Int($0.key >> 32)) },
+      uniquingKeysWith: { first, _ in first }
+    )
   }
 }

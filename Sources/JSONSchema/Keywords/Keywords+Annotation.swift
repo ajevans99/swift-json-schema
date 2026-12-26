@@ -54,7 +54,7 @@ final class UnknownKeyword: AnnotatingKeyword {
     _ value: EvaluationLog.Annotation.Value,
     at location: AnnotatedLocation
   ) -> any AnyAnnotation {
-    let source = context.annotationLocation(of: name)
+    let source = context.annotationLocation(of: self, named: name)
     return UnknownAnnotation(
       keyword: name,
       instanceLocation: location.pointer,

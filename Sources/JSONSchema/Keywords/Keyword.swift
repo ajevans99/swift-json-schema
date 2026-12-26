@@ -89,7 +89,8 @@ extension FailureSource where Self: Keyword {
   func makeError(
     _ failure: EvaluationLog.Failure,
     at instanceLocation: InstanceLocations.Location,
-    causes: [ValidationError]
+    through reference: FollowedReference?,
+    causes: (FollowedReference?) -> [ValidationError]
   ) -> ValidationError {
     let issue: ValidationIssue
     switch failure.reason {
@@ -98,29 +99,27 @@ extension FailureSource where Self: Keyword {
     case .issue(let recorded): issue = recorded
     case .incomplete: issue = .evaluationFailed(errors: [])
     case .referenceLoop:
-      let location = context.annotationLocation(of: Self.name)
+      let location = context.annotationLocation(of: self, named: Self.name)
       return ValidationError(
         keyword: Self.name,
         message:
           "Cannot evaluate '\(Self.name)': '\(value.string ?? "")' is an infinite reference loop",
-        keywordLocation: location.pointer,
+        keywordLocation: reference.location(of: location.pointer),
         absoluteKeywordLocation: location.url,
         instanceLocation: instanceLocation.pointer
       )
     }
 
-    let location = context.errorLocation(of: Self.name)
-    var causes = causes
-    if let target = failure.target {
-      let base = target.takeUnretainedValue().location
-      causes = causes.map {
-        $0.prefixedKeywordLocation(with: location.pointer, removingBase: base)
-      }
-    }
-    return issue.adding(causes: causes)
+    let location = context.errorLocation(of: self, named: Self.name)
+    let pointer = reference.location(of: location.pointer)
+    let lastReference =
+      failure.target.map {
+        FollowedReference(location: pointer, target: $0.takeUnretainedValue().location)
+      } ?? reference
+    return issue.adding(causes: causes(lastReference))
       .makeValidationError(
         keyword: Self.name,
-        keywordLocation: location.pointer,
+        keywordLocation: pointer,
         absoluteKeywordLocation: location.url,
         instanceLocation: instanceLocation.pointer
       )

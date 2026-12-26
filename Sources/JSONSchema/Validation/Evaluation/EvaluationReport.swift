@@ -71,13 +71,16 @@ struct EvaluationReport: Sendable {
   var errors: [ValidationError]? {
     guard let log, !log.failures.isEmpty else { return nil }
     var locations = InstanceLocations(paths: log.paths, root: (rootLocation, instance))
-    return errors(in: 0 ..< log.failures.count, of: log, at: &locations)
+    return errors(in: 0 ..< log.failures.count, of: log, through: nil, at: &locations)
   }
 
   var annotations: [any AnyAnnotation]? {
     guard let log, !log.annotations.isEmpty else { return nil }
     var locations = InstanceLocations(paths: log.paths, root: (rootLocation, instance))
-    var container = AnnotationContainer(mayRepeat: log.mayRepeatAnnotations)
+    var container = AnnotationContainer(
+      mayRepeat: log.mayRepeatAnnotations,
+      capacity: log.annotations.count
+    )
     for record in log.annotations {
       let (pointer, instance) = locations[record.path]
       container.insert(
@@ -86,7 +89,7 @@ struct EvaluationReport: Sendable {
           at: AnnotatedLocation(pointer: pointer, instance: instance, log: log)
         ),
         from: record.keyword,
-        about: Int(locations.firstPath(sameAs: record.path))
+        about: locations.firstPath(sameAs: record.path)
       )
     }
     return container.annotations
@@ -95,6 +98,7 @@ struct EvaluationReport: Sendable {
   private func errors(
     in range: Range<Int>,
     of log: EvaluationLog,
+    through reference: FollowedReference?,
     at locations: inout InstanceLocations
   ) -> [ValidationError] {
     // Each failure comes right after its causes, so failures are found from last to first.
@@ -107,11 +111,11 @@ struct EvaluationReport: Sendable {
     return failures.reversed()
       .map { index in
         let failure = log.failures[index]
-        return failure.source.makeError(
-          failure,
-          at: locations[failure.path],
-          causes: errors(in: index + 1 - Int(failure.count) ..< index, of: log, at: &locations)
-        )
+        let location = locations[failure.path]
+        let causes = index + 1 - Int(failure.count) ..< index
+        return failure.source.makeError(failure, at: location, through: reference) {
+          errors(in: causes, of: log, through: $0, at: &locations)
+        }
       }
   }
 }
@@ -123,8 +127,10 @@ struct InstanceLocations {
   private let paths: ContiguousArray<EvaluationLog.PathStep>
   private let root: Location
   private var found: [Location?]
+  /// The first path to the location of each path, once it has been looked up.
+  private var firstPaths: [Int32?] = []
   /// The first path to each location, by its last step from the first path to the one before.
-  private var firstPaths: [EvaluationLog.PathStep: Int32] = [:]
+  private var firstPathsByStep: [EvaluationLog.PathStep: Int32] = [:]
 
   init(paths: ContiguousArray<EvaluationLog.PathStep>, root: Location) {
     self.paths = paths
@@ -135,14 +141,18 @@ struct InstanceLocations {
   /// Identifies a location, which the log can have several paths to.
   mutating func firstPath(sameAs path: Int32) -> Int32 {
     guard path != EvaluationLog.root else { return path }
+    if firstPaths.isEmpty { firstPaths = Array(repeating: nil, count: paths.count) }
+    if let known = firstPaths[Int(path)] { return known }
+
     let step = paths[Int(path)]
     let lastStep = EvaluationLog.PathStep(
       parent: firstPath(sameAs: step.parent),
       position: step.position
     )
-    if let known = firstPaths[lastStep] { return known }
-    firstPaths[lastStep] = path
-    return path
+    let first = firstPathsByStep[lastStep] ?? path
+    firstPathsByStep[lastStep] = first
+    firstPaths[Int(path)] = first
+    return first
   }
 
   subscript(path: Int32) -> Location {

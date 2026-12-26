@@ -180,11 +180,14 @@ extension JSONPointer {
     fragment(fromEncodedTokens: tokens.map(JSONPointer.escapeToken))
   }
 
+  /// Whether a character of a token has to be escaped.
+  @inline(__always)
+  fileprivate static func isSpecial(_ character: UInt8) -> Bool {
+    character == UInt8(ascii: "~") || character == UInt8(ascii: "/")
+  }
+
   /// Escapes a single JSON Pointer token according to RFC 6901.
   public static func escapeToken(_ token: String) -> String {
-    let isSpecial = { (character: UInt8) in
-      character == UInt8(ascii: "~") || character == UInt8(ascii: "/")
-    }
     guard token.utf8.contains(where: isSpecial) else { return token }
     guard token.utf8.allSatisfy({ $0 < 0x80 }) else {
       // The special characters can be part of a longer `Character` here, which isn't escaped.
@@ -215,17 +218,37 @@ extension JSONPointer {
 extension JSONPointer: CustomStringConvertible, CustomDebugStringConvertible {
   /// A JSON Pointer string as defined by RFC 6901 (no leading `#`).
   public var jsonPointerString: String {
-    var result = ""
-    result.reserveCapacity(
-      path.reduce(0) { size, component in
-        if case .key(let key) = component { size + 1 + key.rawValue.utf8.count } else { size + 4 }
-      }
-    )
+    guard !path.isEmpty else { return "" }
+    var size = path.count
+    var escapeCount = 0
     for component in path {
-      result += "/"
-      result += component.encodedFragment
+      guard case .key(let key) = component else {
+        size += component.token.utf8.count
+        continue
+      }
+      var name = key.rawValue
+      name.withUTF8 { characters in
+        size += characters.count
+        for character in characters where JSONPointer.isSpecial(character) { escapeCount += 1 }
+      }
     }
-    return result
+
+    // Appending to a string takes several times as long as writing its characters.
+    return String(unsafeUninitializedCapacity: size + escapeCount) {
+      var end = $0.baseAddress.unsafelyUnwrapped
+      let start = end
+      for component in path {
+        end.initialize(to: UInt8(ascii: "/"))
+        end += 1
+        var token = escapeCount > 0 ? component.encodedFragment : component.token
+        token.withUTF8 { characters in
+          guard let first = characters.baseAddress else { return }
+          end.initialize(from: first, count: characters.count)
+          end += characters.count
+        }
+      }
+      return end - start
+    }
   }
 
   public var description: String {

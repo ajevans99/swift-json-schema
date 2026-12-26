@@ -20,15 +20,22 @@ package final class KeywordContext: Sendable {
 
   /// A keyword as errors or annotations describe it. Both have the pointer from the root of the
   /// document, but the URLs differ if the schema belongs to a resource inside it.
-  struct Location: Sendable {
+  ///
+  /// An object, because copying a URL takes many times as long as retaining one.
+  final class Location: Sendable {
     let pointer: JSONPointer
     let url: URL?
+
+    init(pointer: JSONPointer, url: URL?) {
+      self.pointer = pointer
+      self.url = url
+    }
   }
 
   // Building URLs would dominate validation if it was repeated for every instance. Both are only
   // accessed through `resource.synchronized`.
-  nonisolated(unsafe) private var errorLocations: [String: Location] = [:]
-  nonisolated(unsafe) private var annotationLocations: [String: Location] = [:]
+  nonisolated(unsafe) private var errorLocations = IdentityTable<Location>()
+  nonisolated(unsafe) private var annotationLocations = IdentityTable<Location>()
 
   var uri: URL { resource.uri }
 
@@ -54,25 +61,27 @@ package final class KeywordContext: Sendable {
     position.pointer.appending(.key(keyword))
   }
 
-  /// Where errors say that a keyword is.
-  func errorLocation(of keyword: String) -> Location {
-    if let known = resource.synchronized({ errorLocations[keyword] }) { return known }
+  /// Where errors say that a keyword of the schema object is.
+  func errorLocation(of keyword: AnyObject, named name: String) -> Location {
+    let identifier = ObjectIdentifier(keyword)
+    if let known = resource.synchronized({ errorLocations[identifier] }) { return known }
 
-    let pointer = pointer(to: keyword)
+    let pointer = pointer(to: name)
     let location = Location(pointer: pointer, url: resource.location(of: pointer))
-    resource.synchronized { errorLocations[keyword] = location }
+    resource.synchronized { errorLocations.set(location, for: identifier) }
     return location
   }
 
-  /// Where annotations say that a keyword is.
-  func annotationLocation(of keyword: String) -> Location {
-    if let known = resource.synchronized({ annotationLocations[keyword] }) { return known }
+  /// Where annotations say that a keyword of the schema object is.
+  func annotationLocation(of keyword: AnyObject, named name: String) -> Location {
+    let identifier = ObjectIdentifier(keyword)
+    if let known = resource.synchronized({ annotationLocations[identifier] }) { return known }
 
-    let pointer = pointer(to: keyword)
+    let pointer = pointer(to: name)
     let root = context.identifierRegistry[resource.url]?.pointer ?? .init()
     let url = resource.location(of: pointer.relative(toBase: root))
     let location = Location(pointer: pointer, url: url)
-    resource.synchronized { annotationLocations[keyword] = location }
+    resource.synchronized { annotationLocations.set(location, for: identifier) }
     return location
   }
 
