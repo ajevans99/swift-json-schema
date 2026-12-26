@@ -50,6 +50,7 @@ public enum JSONComposition: Sendable {
       ComponentParser.parse(value, with: self)
     }
 
+    @_documentation(visibility: internal)
     public func output(
       of value: JSONValue,
       with parser: inout ComponentParser
@@ -102,6 +103,7 @@ public enum JSONComposition: Sendable {
       ComponentParser.parse(value, with: self)
     }
 
+    @_documentation(visibility: internal)
     public func output(
       of value: JSONValue,
       with parser: inout ComponentParser
@@ -159,6 +161,7 @@ public enum JSONComposition: Sendable {
       ComponentParser.parse(value, with: self)
     }
 
+    @_documentation(visibility: internal)
     public func output(
       of value: JSONValue,
       with parser: inout ComponentParser
@@ -217,6 +220,7 @@ public enum JSONComposition: Sendable {
       ComponentParser.parse(value, with: self)
     }
 
+    @_documentation(visibility: internal)
     public func output(
       of value: JSONValue,
       with parser: inout ComponentParser

@@ -31,6 +31,7 @@ extension JSONComponents {
       ComponentParser.parse(value, with: self)
     }
 
+    @_documentation(visibility: internal)
     public func output(
       of value: JSONValue,
       with parser: inout ComponentParser

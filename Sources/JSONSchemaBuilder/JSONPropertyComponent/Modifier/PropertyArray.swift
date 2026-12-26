@@ -20,6 +20,7 @@ extension JSONPropertyComponents {
       ComponentParser.parse(dictionary, with: self)
     }
 
+    @_documentation(visibility: internal)
     public func output(
       from input: inout PropertyInput,
       with parser: inout ComponentParser

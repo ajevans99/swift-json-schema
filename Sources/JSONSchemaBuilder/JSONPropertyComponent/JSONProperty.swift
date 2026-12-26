@@ -40,6 +40,7 @@ public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent 
     ComponentParser.parse(input, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     from input: inout PropertyInput,
     with parser: inout ComponentParser

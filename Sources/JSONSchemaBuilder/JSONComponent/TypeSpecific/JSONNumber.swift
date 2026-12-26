@@ -15,6 +15,7 @@ public struct JSONInteger: JSONNumberType {
     ComponentParser.parse(value, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser
@@ -44,6 +45,7 @@ public struct JSONNumber: JSONNumberType {
     ComponentParser.parse(value, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser
@@ -75,6 +77,7 @@ public struct JSONFloat: JSONNumberType {
     ComponentParser.parse(value, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser
@@ -106,6 +109,7 @@ public struct JSONCGFloat: JSONNumberType {
     ComponentParser.parse(value, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser
@@ -141,6 +145,7 @@ public struct JSONDecimal: JSONNumberType {
     ComponentParser.parse(value, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser

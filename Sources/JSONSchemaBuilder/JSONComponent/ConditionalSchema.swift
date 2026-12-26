@@ -32,6 +32,7 @@ public struct ConditionalSchema: JSONSchemaComponent {
     .valid(value)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser

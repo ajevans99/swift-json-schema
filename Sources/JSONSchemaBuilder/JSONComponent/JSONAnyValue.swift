@@ -15,6 +15,7 @@ public struct JSONAnyValue: JSONSchemaComponent {
 
   public func parse(_ value: JSONValue) -> Parsed<JSONValue, ParseIssue> { .valid(value) }
 
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser

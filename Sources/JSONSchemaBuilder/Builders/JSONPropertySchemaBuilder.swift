@@ -60,6 +60,7 @@ public struct EmptyPropertyCollection: PropertyCollection {
     .valid(())
   }
 
+  @_documentation(visibility: internal)
   public func output(
     from input: inout PropertyInput,
     with parser: inout ComponentParser
@@ -125,6 +126,7 @@ public struct PropertyTuple<each Property: JSONPropertyComponent>: PropertyColle
     ComponentParser.parse(dictionary, with: self)
   }
 
+  @_documentation(visibility: internal)
   public func output(
     from input: inout PropertyInput,
     with parser: inout ComponentParser

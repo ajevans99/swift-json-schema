@@ -73,6 +73,7 @@ public struct PropertyInput {
 // MARK: - Components outside of the library
 
 extension JSONSchemaComponent {
+  @_documentation(visibility: internal)
   public func output(
     of value: JSONValue,
     with parser: inout ComponentParser
@@ -82,6 +83,7 @@ extension JSONSchemaComponent {
 }
 
 extension JSONPropertyComponent {
+  @_documentation(visibility: internal)
   public func output(
     from input: inout PropertyInput,
     with parser: inout ComponentParser
@@ -94,6 +96,7 @@ extension JSONPropertyComponent {
 }
 
 extension PropertyCollection {
+  @_documentation(visibility: internal)
   public func output(
     from input: inout PropertyInput,
     with parser: inout ComponentParser
