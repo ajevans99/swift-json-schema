@@ -28,34 +28,31 @@ final class ResourceAnchors: Sendable {
   }
 }
 
-/// The resources that an evaluation has entered and that declare dynamic anchors, outermost first.
+/// The resources that an evaluation has entered, outermost first.
 ///
 /// A resource is in scope from the first of its schemas that the evaluation enters. Entering it
 /// again further in makes no difference, because the outermost anchor wins.
 ///
 /// Schemas and everything they refer to outlive evaluations, so none of it is retained. Threads
 /// that share a schema would otherwise spend most of their time competing for reference counts.
+/// For the same reason, the anchors of the resources are only looked up when one is needed.
 struct DynamicScope {
   private struct Resource {
-    let context: Unmanaged<Context>
+    let resource: Unmanaged<SchemaResource>
     /// The resource that the document is found by.
     let base: Unmanaged<SchemaResource>
-    /// Its index in ``knownResources``.
-    let index: Int
-    /// Tells the resource from others that took the same place in the list before or after it.
+    let context: Unmanaged<Context>
+    /// Tells the resource from others that took the same place in the scope before or after it.
     let number: Int
 
-    func isIn(_ other: Context) -> Bool {
-      context._withUnsafeGuaranteedRef { $0.sharesStorage(with: other) }
-    }
-  }
+    var identifier: ObjectIdentifier { ObjectIdentifier(resource) }
 
-  /// A resource that the evaluation has entered before.
-  private struct KnownResource {
-    let resource: ObjectIdentifier
-    let version: Int
-    let hasAnchors: Bool
-    var isInScope = false
+    func isIn(_ other: Unmanaged<Context>) -> Bool {
+      context.toOpaque() == other.toOpaque()
+        || context._withUnsafeGuaranteedRef { context in
+          other._withUnsafeGuaranteedRef { context.sharesStorage(with: $0) }
+        }
+    }
   }
 
   /// Where an evaluation is, to return to after evaluating a subschema.
@@ -63,34 +60,48 @@ struct DynamicScope {
     fileprivate let count: Int
     fileprivate let context: Unmanaged<Context>?
     fileprivate let resource: ObjectIdentifier?
-    fileprivate let resourceVersion: Int
   }
 
-  /// Something in the scope that a decision was based on.
+  /// What a decision about a `$dynamicRef` was based on.
   struct Dependency: Sendable {
+    fileprivate enum Basis: Sendable {
+      /// Which anchors exist, whether or not they are in scope.
+      case anchors
+      /// The outermost resource of the context.
+      case outermost(ObjectIdentifier)
+      /// All resources up to one.
+      case enclosing(index: Int, number: Int)
+      /// The whole scope, so the decision has to be made again every time.
+      case everything
+    }
+
     fileprivate let anchorVersion: Int
-    /// The resource with the outermost anchor of some name.
-    fileprivate let resource: (index: Int, number: Int)?
+    fileprivate let basis: Basis
+
+    /// Whether it means anything to other evaluations.
+    var isTransferable: Bool {
+      switch basis {
+      case .anchors, .outermost: true
+      case .enclosing, .everything: false
+      }
+    }
+
+    func isAsRecent(as other: Dependency) -> Bool { anchorVersion >= other.anchorVersion }
   }
 
-  private var resources: ContiguousArray<Resource> = []
+  /// The outermost resource, which is the only one of most schemas.
+  private var outermost: Resource?
+  private var others: ContiguousArray<Resource> = []
+  private(set) var count = 0
   /// How many resources have been entered altogether.
-  private var resourceCount = 0
-  private var knownResources: ContiguousArray<KnownResource> = []
-  /// The anchors of the known resources, apart from them so that reading the rest is trivial.
-  private var knownAnchors: ContiguousArray<ResourceAnchors?> = []
+  private var enteredCount = 0
 
   /// The context that ``anchorVersion`` belongs to.
   private var context: Unmanaged<Context>?
   /// Changes when anchors are added to the context, which compiling a schema can do.
   private(set) var anchorVersion = 0
-
-  /// The resource of the schema that is being evaluated, and the version of its anchors that is
-  /// in scope.
+  /// The resource of the schema that is being evaluated.
   private var resource: ObjectIdentifier?
-  private var resourceVersion = 0
-
-  var count: Int { resources.count }
 
   init() {}
 
@@ -107,7 +118,6 @@ struct DynamicScope {
   }
 
   /// Takes note of the anchors that were in the context at a known version.
-  @inline(__always)
   mutating func update(to version: Int, in context: Context) {
     if version > anchorVersion || !isCurrent(context) { refresh(context) }
   }
@@ -122,83 +132,67 @@ struct DynamicScope {
   /// Enters a schema until ``leave(to:)`` is called with the result.
   @inline(__always)
   mutating func enter(_ schema: CompiledSchema) -> Mark {
-    let mark = Mark(
-      count: resources.count,
-      context: context,
-      resource: resource,
-      resourceVersion: resourceVersion
-    )
+    let mark = Mark(count: count, context: context, resource: resource)
     // Most schemas are in the same resource as the ones around them.
-    if ObjectIdentifier(schema.resource) != resource || resourceVersion != anchorVersion {
-      move(to: schema)
-    }
+    if ObjectIdentifier(schema.resource) != resource { move(to: schema) }
     return mark
   }
 
   @inline(__always)
   mutating func leave(to mark: Mark) {
-    if resources.count > mark.count { removeResources(downTo: mark.count) }
+    if count > mark.count { removeResources(downTo: mark.count) }
     if let context = mark.context, context.toOpaque() != self.context?.toOpaque() {
       refresh(context.takeUnretainedValue())
     }
     resource = mark.resource
-    resourceVersion = mark.resourceVersion
   }
 
   private mutating func move(to schema: CompiledSchema) {
     if !isCurrent(schema.context) { refresh(schema.context) }
-    resource = ObjectIdentifier(schema.resource)
-    resourceVersion = anchorVersion
+    let identifier = ObjectIdentifier(schema.resource)
+    resource = identifier
 
-    // Few schemas use dynamic anchors at all.
-    guard anchorVersion > 0 else { return }
-    let index = knownIndex(of: schema)
-    guard knownResources[index].hasAnchors, !knownResources[index].isInScope else { return }
-    knownResources[index].isInScope = true
-    resources.append(
-      Resource(
-        context: Unmanaged.passUnretained(schema.context),
-        base: Unmanaged.passUnretained(schema.base),
-        index: index,
-        number: resourceCount
-      )
-    )
-    resourceCount += 1
-  }
-
-  /// The index of a schema's resource among the known ones. Looking its anchors up involves a
-  /// lock that all evaluations share.
-  private mutating func knownIndex(of schema: CompiledSchema) -> Int {
-    for index in knownResources.indices
-    where knownResources[index].resource == resource
-      && knownResources[index].version == anchorVersion
-    {
-      return index
+    if let outermost {
+      // Few schemas use dynamic anchors at all.
+      guard anchorVersion > 0, outermost.identifier != identifier,
+        !others.contains(where: { $0.identifier == identifier })
+      else { return }
     }
-    let anchors = schema.resource.anchors(in: schema.context, version: anchorVersion)
-    knownAnchors.append(anchors)
-    knownResources.append(
-      KnownResource(
-        resource: ObjectIdentifier(schema.resource),
-        version: anchorVersion,
-        hasAnchors: anchors != nil
-      )
+    let entered = Resource(
+      resource: Unmanaged.passUnretained(schema.resource),
+      base: Unmanaged.passUnretained(schema.base),
+      context: Unmanaged.passUnretained(schema.context),
+      number: enteredCount
     )
-    return knownResources.count - 1
+    if outermost == nil {
+      outermost = entered
+    } else {
+      if others.isEmpty { others.reserveCapacity(8) }
+      others.append(entered)
+    }
+    count += 1
+    enteredCount += 1
   }
 
   private mutating func removeResources(downTo count: Int) {
-    while resources.count > count {
-      knownResources[resources.removeLast().index].isInScope = false
-    }
+    if count == 0 { outermost = nil }
+    others.removeLast(others.count - max(count - 1, 0))
+    self.count = count
   }
 
-  /// A dependency on which anchors exist, whether or not they are in scope.
-  var dependencyOnAnchors: Dependency { Dependency(anchorVersion: anchorVersion, resource: nil) }
+  private func resource(at index: Int) -> Resource? {
+    guard index < count else { return nil }
+    return index == 0 ? outermost : others[index - 1]
+  }
 
-  /// A dependency on everything in the scope, so a decision has to be made again every time.
+  // MARK: - Decisions
+
+  /// A dependency on which anchors exist, whether or not they are in scope.
+  var dependencyOnAnchors: Dependency { Dependency(anchorVersion: anchorVersion, basis: .anchors) }
+
+  /// A dependency on everything in the scope.
   var dependencyOnEverything: Dependency {
-    Dependency(anchorVersion: anchorVersion, resource: (resources.count, -1))
+    Dependency(anchorVersion: anchorVersion, basis: .everything)
   }
 
   /// Whether a decision that was based on the scope would still be the same.
@@ -208,8 +202,25 @@ struct DynamicScope {
   @inline(__always)
   func isUnchanged(_ dependency: Dependency) -> Bool {
     guard dependency.anchorVersion == anchorVersion else { return false }
-    guard let (index, number) = dependency.resource else { return true }
-    return index < resources.count && resources[index].number == number
+    switch dependency.basis {
+    case .anchors: return true
+    case .outermost(let resource): return isOutermost(resource)
+    case .enclosing(let index, let number): return resource(at: index)?.number == number
+    case .everything: return false
+    }
+  }
+
+  /// Whether a resource of the current context comes before all others of the context.
+  @inline(__always)
+  func isOutermost(_ resource: ObjectIdentifier) -> Bool {
+    outermost?.identifier == resource || isOutermostOfContext(resource)
+  }
+
+  /// Only metaschemas have another context than the schemas that refer to them.
+  @inline(never)
+  private func isOutermostOfContext(_ resource: ObjectIdentifier) -> Bool {
+    guard let context, let outermost, !outermost.isIn(context) else { return false }
+    return others.first { $0.isIn(context) }?.identifier == resource
   }
 
   /// The outermost anchor with a name, and the resource that leads to the document it is in.
@@ -217,14 +228,20 @@ struct DynamicScope {
     named name: String,
     in context: Context
   ) -> (base: SchemaResource, anchor: ResourceAnchor, dependency: Dependency)? {
-    for (index, resource) in resources.enumerated() where resource.isIn(context) {
-      if let anchor = knownAnchors[resource.index]?[name] {
+    var isOutermost = true
+    for index in 0 ..< count {
+      guard let resource = resource(at: index), resource.isIn(.passUnretained(context)) else {
+        continue
+      }
+      if let anchor = anchors(of: resource)?[name] {
         let dependency = Dependency(
           anchorVersion: anchorVersion,
-          resource: (index, resource.number)
+          basis: isOutermost
+            ? .outermost(resource.identifier) : .enclosing(index: index, number: resource.number)
         )
         return (resource.base.takeUnretainedValue(), anchor, dependency)
       }
+      isOutermost = false
     }
     return nil
   }
@@ -232,12 +249,31 @@ struct DynamicScope {
   /// Whether the resources entered since there were `count` declare anchors with names that
   /// weren't in scope before.
   func hasNewAnchors(in context: Context, since count: Int) -> Bool {
-    guard resources.count > count else { return false }
-    func names(_ resource: Resource) -> [String] {
-      guard resource.isIn(context), let anchors = knownAnchors[resource.index] else { return [] }
-      return Array(anchors.names)
+    guard self.count > count else { return false }
+    func names(_ indices: Range<Int>) -> [String] {
+      indices.flatMap { index -> [String] in
+        guard let resource = resource(at: index), resource.isIn(.passUnretained(context)) else {
+          return []
+        }
+        return anchors(of: resource).map { Array($0.names) } ?? []
+      }
     }
-    let known = Set(resources[..<count].flatMap(names))
-    return resources[count...].flatMap(names).contains { !known.contains($0) }
+    let known = Set(names(0 ..< count))
+    return names(count ..< self.count).contains { !known.contains($0) }
+  }
+
+  private func anchors(of resource: Resource) -> ResourceAnchors? {
+    let context = resource.context.takeUnretainedValue()
+    return resource.resource.takeUnretainedValue()
+      .anchors(
+        in: context,
+        version: isCurrent(context) ? anchorVersion : context.dynamicAnchorVersion
+      )
+  }
+}
+
+extension ObjectIdentifier {
+  fileprivate init(_ object: Unmanaged<SchemaResource>) {
+    self = object._withUnsafeGuaranteedRef { ObjectIdentifier($0) }
   }
 }

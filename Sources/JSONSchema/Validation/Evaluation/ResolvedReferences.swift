@@ -16,7 +16,9 @@ struct ResolvedReferences: Sendable {
 
   /// A hash table with linear probing, whose size is a power of two.
   private var entries: ContiguousArray<Entry?> = []
-  private(set) var count = 0
+  private var count = 0
+  /// How many times a target was added or replaced.
+  private(set) var changeCount = 0
 
   subscript(reference: ObjectIdentifier) -> Target? {
     @inline(__always)
@@ -31,6 +33,7 @@ struct ResolvedReferences: Sendable {
     }
     set {
       guard let newValue else { return }
+      changeCount += 1
       if count * 4 >= entries.count * 3 { grow() }
       insert(Entry(reference: reference, target: newValue))
     }

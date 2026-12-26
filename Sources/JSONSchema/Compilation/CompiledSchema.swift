@@ -220,13 +220,20 @@ final class CompiledSchema: Sendable {
   }
 
   /// Whether both were compiled from the same place, which can happen more than once.
+  @inline(__always)
   func isSameSchema(as other: CompiledSchema) -> Bool {
-    if self === other { return true }
     // Resources belong to a single compilation, which compiles every schema once.
-    if base === other.base { return false }
-    return position.isSame(as: other.position) && base.url == other.base.url
+    self === other || base !== other.base && isCompiled(fromSamePlaceAs: other)
+  }
+
+  @inline(never)
+  private func isCompiled(fromSamePlaceAs other: CompiledSchema) -> Bool {
+    position.isSame(as: other.position) && base.url == other.base.url
       && context.sharesStorage(with: other.context)
   }
+
+  /// Whether compiling the schema separately, with some base URI, would yield the same.
+  func isEquivalent(toCompilationWith baseURI: URL) -> Bool { base.uri == baseURI }
 
   /// The schema that a pointer leads to from this one, if compiling it separately would yield
   /// the same.
@@ -278,26 +285,44 @@ final class CompiledSchema: Sendable {
         let value = instance.object?[name]
       else { return .none }
       return .schema(keyword.subschema, instance: value)
-    case is Keywords.AllOf, is Keywords.AnyOf, is Keywords.OneOf, is Keywords.Not:
-      guard part == nil, let keyword = keyword as? any SubschemaContainer,
-        let schema = keyword.subschema(at: member)
-      else { return .unknown }
-      return .schema(schema, instance: instance)
     default:
-      return .unknown
+      // Casting to a protocol takes much longer than casting to a class.
+      let schema =
+        switch keyword {
+        case let allOf as Keywords.AllOf: allOf.subschema(at: member)
+        case let anyOf as Keywords.AnyOf: anyOf.subschema(at: member)
+        case let oneOf as Keywords.OneOf: oneOf.subschema(at: member)
+        case let not as Keywords.Not: not.subschema(at: member)
+        default: CompiledSchema?.none
+        }
+      guard part == nil, let schema else { return .unknown }
+      return .schema(schema, instance: instance)
     }
   }
 
   private func has(_ type: any Keyword.Type) -> Bool { keyword(named: type.name) != nil }
 
   /// The schema that a reference of the schema leads to, if that is known without an evaluation.
-  func connectedTarget(of name: String) -> CompiledSchema? {
-    (keyword(named: name) as? Keywords.Reference)?.target
+  ///
+  /// Dynamic references are only certain to lead there if evaluations start in the same resource.
+  func connectedTarget(of name: String, from start: SchemaResource) -> CompiledSchema? {
+    let target =
+      switch keyword(named: name) {
+      case let reference as Keywords.Reference: reference.connectedTarget
+      case let reference as Keywords.DynamicReference where resource === start:
+        reference.connectedTarget
+      default: Unmanaged<CompiledSchema>?.none
+      }
+    return target?.takeUnretainedValue()
   }
 
   /// Finds the schema that a reference of the schema leads to.
   func target(of name: String, in evaluation: inout Evaluation) -> CompiledSchema? {
-    (keyword(named: name) as? any ReferenceKeyword)?.target(in: &evaluation)?.takeUnretainedValue()
+    switch keyword(named: name) {
+    case let reference as Keywords.Reference: reference.target(in: &evaluation)
+    case let reference as Keywords.DynamicReference: reference.target(in: &evaluation)
+    default: nil
+    }
   }
 
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {

@@ -244,15 +244,15 @@ public struct Schema: ValidatableSchema {
         anchorVersion: knownVersion
       )
       for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
-      let knownCount = evaluation.resolvedReferences.count
+      let knownChangeCount = evaluation.resolvedReferences.changeCount
       let result = body(&evaluation)
 
       let version = evaluation.dynamicScope.anchorVersion
-      if evaluation.resolvedReferences.count > knownCount || version > knownVersion {
+      if evaluation.resolvedReferences.changeCount > knownChangeCount || version > knownVersion {
         let references = evaluation.resolvedReferences
         sharedKnowledge.withLock {
           $0.anchorVersion = max($0.anchorVersion, version)
-          if $0.references.count < references.count { $0.references = references }
+          if $0.references.changeCount < references.changeCount { $0.references = references }
         }
       }
       return result

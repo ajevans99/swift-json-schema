@@ -2,11 +2,16 @@ import Foundation
 
 /// A keyword that applies a schema from somewhere else.
 protocol ReferenceKeyword: CoreKeyword, FailureSource {
+  /// Whether the target depends on the dynamic scope.
   static var isDynamic: Bool { get }
-  /// The target, if it is the same for all evaluations and already known.
-  var connectedTarget: Unmanaged<CompiledSchema>? { get }
   var referenceURI: String { get }
   var resolver: ReferenceResolver { get }
+  /// The target that the reference has been connected with. If it is dynamic, that is only right
+  /// if an evaluation started in the resource that the reference is part of.
+  var connectedTarget: Unmanaged<CompiledSchema>? { get }
+
+  /// Connects the reference with its target in the document that both are part of.
+  func connect(to root: CompiledSchema) -> Bool
 }
 
 extension ReferenceKeyword {
@@ -14,8 +19,12 @@ extension ReferenceKeyword {
   package var role: KeywordRole { .other(.references) }
 
   /// Finds the target, or fails if there is none.
+  func target(in evaluation: inout Evaluation) -> CompiledSchema? {
+    findTarget(in: &evaluation)?.takeUnretainedValue()
+  }
+
   @inline(__always)
-  func target(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
+  private func findTarget(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
     knownTarget(in: evaluation) ?? resolve(in: &evaluation)
   }
 
@@ -24,7 +33,7 @@ extension ReferenceKeyword {
     beside siblings: inout SiblingResults,
     in evaluation: inout Evaluation
   ) -> Evaluation.Outcome {
-    guard let target = target(in: &evaluation) else { return .invalid }
+    guard let target = findTarget(in: &evaluation) else { return .invalid }
 
     let failures = evaluation.failureCount
     let outcome = target._withUnsafeGuaranteedRef {
@@ -49,14 +58,13 @@ extension ReferenceKeyword {
   /// The target, if it was connected or if evaluations have followed the reference before.
   @inline(__always)
   private func knownTarget(in evaluation: borrowing Evaluation) -> Unmanaged<CompiledSchema>? {
-    if let connectedTarget { return connectedTarget }
-    guard Self.isDynamic else {
-      return evaluation.resolvedReferences[ObjectIdentifier(self)]?.schema
+    if let connectedTarget,
+      !Self.isDynamic
+        || evaluation.dynamicScope.isOutermost(ObjectIdentifier(context.resource))
+    {
+      return connectedTarget
     }
-    guard let known = evaluation.resolvedDynamicReferences[ObjectIdentifier(self)],
-      known.scope.map(evaluation.dynamicScope.isUnchanged) ?? true
-    else { return nil }
-    return known.schema
+    return evaluation.target(of: ObjectIdentifier(self), isDynamic: Self.isDynamic)
   }
 
   // Inlining this would reserve memory for it even if the target is known.
@@ -64,11 +72,7 @@ extension ReferenceKeyword {
   private func resolve(in evaluation: inout Evaluation) -> Unmanaged<CompiledSchema>? {
     do {
       let target = try resolver.target(isDynamic: Self.isDynamic, in: &evaluation)
-      if Self.isDynamic {
-        evaluation.resolvedDynamicReferences[ObjectIdentifier(self)] = target
-      } else {
-        evaluation.resolvedReferences[ObjectIdentifier(self)] = target
-      }
+      evaluation.setTarget(target, of: ObjectIdentifier(self))
       return target.schema
     } catch let error as ReferenceResolverError {
       _ = evaluation.fail(self, .invalidReference(error.description))
@@ -107,9 +111,6 @@ extension Keywords {
       context.linker?.add(self)
     }
 
-    var target: CompiledSchema? { connectedTarget?.takeUnretainedValue() }
-
-    /// Finds the target in the document that the reference is part of, which keeps it alive.
     func connect(to root: CompiledSchema) -> Bool {
       guard referenceURI.isPlainPointerFragment, context.resource === root.resource,
         let target = root.subschema(at: JSONPointer(from: referenceURI).path[...])
@@ -127,6 +128,8 @@ extension Keywords {
     package let context: KeywordContext
     let referenceURI: String
     let resolver: ReferenceResolver
+    /// Only changes before any other thread can see the schema.
+    nonisolated(unsafe) private(set) var connectedTarget: Unmanaged<CompiledSchema>?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -139,11 +142,23 @@ extension Keywords {
       )
     }
 
-    var connectedTarget: Unmanaged<CompiledSchema>? { nil }
-
     package func register() {
       context.context.registerReference()
-      context.linker?.addDynamicReference()
+      context.linker?.add(self)
+    }
+
+    /// An anchor of the resource that an evaluation starts in can't be overridden by any other,
+    /// so the target is known if the reference is to one of its own resource.
+    func connect(to root: CompiledSchema) -> Bool {
+      guard referenceURI.isPlainNameFragment, context.resource === root.resource,
+        let anchor = context.context.dynamicAnchors(of: root.resource.url)?[
+          String(referenceURI.dropFirst())
+        ],
+        let target = root.subschema(at: anchor.pointer.path[...]),
+        target.isEquivalent(toCompilationWith: anchor.baseURI)
+      else { return false }
+      connectedTarget = Unmanaged.passUnretained(target)
+      return true
     }
   }
 }
@@ -530,5 +545,14 @@ extension String {
       guard character.isUnescapedInFragment else { return false }
     }
     return true
+  }
+
+  /// Whether a reference is a `#` and an anchor whose name means the same in a URL and on its own.
+  fileprivate var isPlainNameFragment: Bool {
+    let name = utf8.dropFirst()
+    return first == "#" && !name.isEmpty
+      && name.allSatisfy {
+        $0.isASCIILetter || $0.isASCIIDigit || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-")
+      }
   }
 }

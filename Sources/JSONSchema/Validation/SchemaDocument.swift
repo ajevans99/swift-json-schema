@@ -22,7 +22,7 @@ final class SchemaDocument: Sendable {
   /// base URI would yield the same.
   func compiledSchema(at pointer: JSONPointer, baseURI: URL) -> CompiledSchema? {
     guard let schema = compiledSchema.read({ $0 })?.subschema(at: pointer.path[...]),
-      schema.base.uri == baseURI
+      schema.isEquivalent(toCompilationWith: baseURI)
     else { return nil }
     return schema
   }

@@ -30,8 +30,19 @@ package struct SchemaEvaluation: Sendable {
 
   package var result: ValidationResult {
     switch source {
-    case .application(let application): application.result
+    case .application(let application): application.result(with: application.outcome)
     case .recording(let recording): recording.result
+    }
+  }
+
+  /// The result if it isn't valid, which takes less time than getting the result first.
+  package var failure: ValidationResult? {
+    switch source {
+    case .application(let application):
+      let outcome = application.outcome
+      return outcome == .valid ? nil : application.result(with: outcome)
+    case .recording(let recording):
+      return recording.result.isValid ? nil : recording.result
     }
   }
 
@@ -188,10 +199,21 @@ private final class SchemaApplication: Sendable {
   }
 
   private var instanceLocation: JSONPointer {
-    JSONPointer(path: sequence(first: self, next: \.parent).compactMap(\.part).reversed())
+    var path: [JSONPointer.Component] = []
+    var application = self
+    while let parent = application.parent {
+      if let part = application.part { path.append(part) }
+      application = parent
+    }
+    path.reverse()
+    return JSONPointer(path: path)
   }
 
-  var result: ValidationResult {
+  var outcome: Evaluation.Outcome {
+    knownOutcome ?? root.decide(instance, with: schema, inside: enclosingSchemas)
+  }
+
+  func result(with outcome: Evaluation.Outcome) -> ValidationResult {
     let location = instanceLocation
     return ValidationResult(
       EvaluationReport(
@@ -203,13 +225,13 @@ private final class SchemaApplication: Sendable {
         instanceLocation: location,
         log: nil
       ),
-      outcome: knownOutcome ?? root.decide(instance, with: schema, inside: enclosingSchemas),
+      outcome: outcome,
       isComplete: true
     )
   }
 
   func target(of keyword: String) -> CompiledSchema? {
-    schema.connectedTarget(of: keyword)
+    schema.connectedTarget(of: keyword, from: root.schema.resource)
       ?? root.target(of: keyword, in: schema, inside: enclosingSchemas)
   }
 

@@ -59,8 +59,8 @@ package struct Evaluation: ~Copyable {
   var dynamicScope = DynamicScope()
   /// Where references lead, including the ones that earlier evaluations have followed.
   var resolvedReferences = ResolvedReferences()
-  /// Where references lead that depend on the dynamic scope.
-  var resolvedDynamicReferences = ResolvedReferences()
+  /// Where references lead that depend on the way of this evaluation through the schema.
+  private var referencesResolvedInScope = ResolvedReferences()
   /// The references that led here, outermost first.
   private var activeReferences: ContiguousArray<ActiveReference> = []
 
@@ -401,6 +401,35 @@ package struct Evaluation: ~Copyable {
 
   // MARK: - References
 
+  /// Where a reference is known to lead.
+  @inline(__always)
+  func target(of reference: ObjectIdentifier, isDynamic: Bool) -> Unmanaged<CompiledSchema>? {
+    if let known = resolvedReferences[reference],
+      known.scope.map(dynamicScope.isUnchanged) ?? true
+    {
+      return known.schema
+    }
+    guard isDynamic, let known = referencesResolvedInScope[reference],
+      known.scope.map(dynamicScope.isUnchanged) ?? true
+    else { return nil }
+    return known.schema
+  }
+
+  /// Remembers where a reference leads, also for later evaluations if they can make use of it.
+  mutating func setTarget(_ target: ResolvedReferences.Target, of reference: ObjectIdentifier) {
+    guard let scope = target.scope else {
+      resolvedReferences[reference] = target
+      return
+    }
+    // Evaluations that enter a context in different places would replace each other's target.
+    let isKnownElsewhere = resolvedReferences[reference]?.scope?.isAsRecent(as: scope) ?? false
+    if scope.isTransferable, !isKnownElsewhere {
+      resolvedReferences[reference] = target
+    } else {
+      referencesResolvedInScope[reference] = target
+    }
+  }
+
   /// A reference that is being followed.
   private struct ActiveReference {
     let target: Unmanaged<CompiledSchema>
@@ -434,6 +463,7 @@ package struct Evaluation: ~Copyable {
       }
     }
 
+    if activeReferences.isEmpty { activeReferences.reserveCapacity(8) }
     activeReferences.append(
       ActiveReference(
         target: Unmanaged.passUnretained(target),

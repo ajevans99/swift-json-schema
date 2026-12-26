@@ -99,4 +99,93 @@ struct DynamicReferenceCachingTests {
     let first = try #require(resolved.first)
     #expect(resolved.allSatisfy { $0 === first })
   }
+
+  /// The reference leads to an anchor in its own document only if evaluations start there.
+  @Test func anchorsOfOtherDocumentsOverrideTheOnesOfTheReferencedDocument() throws {
+    let context = Context(dialect: .draft2020_12)
+    let tree = try Schema(
+      rawSchema: [
+        "$dynamicAnchor": "node",
+        "type": "object",
+        "properties": ["children": ["type": "array", "items": ["$dynamicRef": "#node"]]],
+      ],
+      context: context,
+      baseURI: #require(URL(string: "https://example.com/tree"))
+    )
+    let strictTree = try Schema(
+      rawSchema: ["$dynamicAnchor": "node", "$ref": "tree", "unevaluatedProperties": false],
+      context: context,
+      baseURI: #require(URL(string: "https://example.com/strict-tree"))
+    )
+    let extended: JSONValue = ["children": [["children": [], "extra": 1]]]
+    for _ in 0 ..< 2 {
+      #expect(tree.validate(extended).isValid)
+      #expect(!tree.validate(["children": [["children": 1]]]).isValid)
+      #expect(!strictTree.validate(extended).isValid)
+      #expect(strictTree.validate(["children": [["children": []]]]).isValid)
+    }
+  }
+
+  /// Where a reference leads can only be shared by evaluations that enter the same resources.
+  @Test func evaluationsThatTakeDifferentWaysDoNotShareTargets() throws {
+    let schema = try Schema(
+      instance: """
+        {
+          "$id": "https://example.com/main",
+          "properties": { "numbers": { "$ref": "numbers" }, "strings": { "$ref": "strings" } },
+          "$defs": {
+            "list": {
+              "$id": "list",
+              "items": { "$dynamicRef": "#item" },
+              "$defs": { "item": { "$dynamicAnchor": "item" } }
+            },
+            "numbers": {
+              "$id": "numbers",
+              "$ref": "list",
+              "$defs": { "item": { "$dynamicAnchor": "item", "type": "number" } }
+            },
+            "strings": {
+              "$id": "strings",
+              "$ref": "list",
+              "$defs": { "item": { "$dynamicAnchor": "item", "type": "string" } }
+            }
+          }
+        }
+        """
+    )
+    for _ in 0 ..< 2 {
+      #expect(schema.validate(["numbers": [1]]).isValid)
+      #expect(schema.validate(["strings": ["a"]]).isValid)
+      #expect(!schema.validate(["numbers": ["a"]]).isValid)
+      #expect(!schema.validate(["strings": [1]]).isValid)
+      #expect(schema.validate(["numbers": [1], "strings": ["a"]]).isValid)
+      #expect(!schema.validate(["strings": ["a"], "numbers": ["a"]]).isValid)
+    }
+  }
+
+  @Test func loopsOfDynamicReferencesAreNotFailures() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$dynamicAnchor": "node",
+        "anyOf": [["type": "string"], ["not": ["$dynamicRef": "#node"]]],
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    #expect(!schema.validate(1).isEvaluationComplete)
+  }
+
+  @Test func schemasInsideOthersAreCheckedLikeMetaschemasDo() throws {
+    let tool = try Schema(
+      rawSchema: [
+        "properties": [
+          "input": ["$ref": .string(Dialect.draft2020_12.rawValue)]
+        ]
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    for _ in 0 ..< 2 {
+      #expect(tool.validate(["input": ["properties": ["a": ["type": "string"]]]]).isValid)
+      #expect(!tool.validate(["input": ["properties": ["a": ["type": "text"]]]]).isValid)
+    }
+  }
 }

@@ -10,21 +10,16 @@ final class ReferenceLinker: Sendable {
 
   // No other thread can see the document before its references are connected. After that, none of
   // this changes anymore.
-  nonisolated(unsafe) private var references: [Keywords.Reference] = []
+  nonisolated(unsafe) private var references: [any ReferenceKeyword] = []
   nonisolated(unsafe) private var isFinished = false
   /// Whether all references that an evaluation can get to have been connected.
   nonisolated(unsafe) private(set) var isComplete = true
   /// The risks that references turned out not to have.
   nonisolated(unsafe) private(set) var excludedRisks: EvaluationRisks = []
 
-  func add(_ reference: Keywords.Reference) {
+  func add(_ reference: any ReferenceKeyword) {
     guard !isFinished else { return }
     references.append(reference)
-  }
-
-  func addDynamicReference() {
-    guard !isFinished else { return }
-    isComplete = false
   }
 
   /// Connects references inside a compiled document, including the ones in definitions that are
@@ -57,7 +52,9 @@ final class ReferenceLinker: Sendable {
   }
 
   private var hasRiskyTarget: Bool {
-    references.contains { $0.target?.risks.contains(.keywords) ?? true }
+    references.contains {
+      $0.connectedTarget?._withUnsafeGuaranteedRef { $0.risks.contains(.keywords) } ?? true
+    }
   }
 
   /// Whether a reference leads back to itself without moving into the instance.
@@ -83,7 +80,9 @@ final class ReferenceLinker: Sendable {
       isVisited[index] = true
       isOnPath[index] = true
       defer { isOnPath[index] = false }
-      guard let context = references[index].target?.keywords.first?.context else { return false }
+      guard let target = references[index].connectedTarget?.takeUnretainedValue(),
+        let context = target.keywords.first?.context
+      else { return false }
       return followedReferences[ObjectIdentifier(context), default: []].contains(where: leadsToLoop)
     }
     return references.indices.contains(where: leadsToLoop)

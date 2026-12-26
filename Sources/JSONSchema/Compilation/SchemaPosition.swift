@@ -9,7 +9,22 @@ enum SchemaPosition: Sendable {
 
   var pointer: JSONPointer {
     if case .root(let pointer) = self { return pointer }
-    return JSONPointer(path: InnermostFirst(self).reversed())
+    var path: [JSONPointer.Component] = []
+    appendComponents(to: &path, before: 0)
+    return JSONPointer(path: path)
+  }
+
+  /// Appends the components of the pointer to an empty path that more will follow in.
+  private func appendComponents(to path: inout [JSONPointer.Component], before count: Int) {
+    switch self {
+    case .root(let pointer):
+      path.reserveCapacity(pointer.path.count + count)
+      path.append(contentsOf: pointer.path)
+    case .inside(let context, let keyword, let member):
+      context.position.appendComponents(to: &path, before: count + (member == nil ? 1 : 2))
+      path.append(.key(keyword))
+      if let member { path.append(member) }
+    }
   }
 
   func isSame(as other: SchemaPosition) -> Bool {
