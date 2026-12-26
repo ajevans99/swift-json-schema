@@ -27,17 +27,19 @@ struct TypeSet: OptionSet, Sendable {
 }
 
 extension TypeSet {
-  init(_ types: [JSONType]) {
-    self = types.reduce(into: []) { result, type in
-      switch type {
-      case .string: result.insert(.string)
-      case .number: result.insert(.number)
-      case .integer: result.insert(.integer)
-      case .object: result.insert(.object)
-      case .array: result.insert(.array)
-      case .boolean: result.insert(.boolean)
-      case .null: result.insert(.null)
+  /// The type with a name, or none if there is no such type.
+  init(named name: String) {
+    // The first character and the length tell the names apart, so only one has to be compared.
+    let (type, expected): (TypeSet, String) =
+      switch name.utf8.first {
+      case UInt8(ascii: "s"): (.string, "string")
+      case UInt8(ascii: "i"): (.integer, "integer")
+      case UInt8(ascii: "o"): (.object, "object")
+      case UInt8(ascii: "a"): (.array, "array")
+      case UInt8(ascii: "b"): (.boolean, "boolean")
+      case UInt8(ascii: "n"): name.utf8.count == 4 ? (.null, "null") : (.number, "number")
+      default: ([], name)
       }
-    }
+    self = name == expected ? type : []
   }
 }

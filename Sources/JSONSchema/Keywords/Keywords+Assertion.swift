@@ -51,26 +51,29 @@ extension Keywords {
     package let context: KeywordContext
 
     let types: TypeSet
-    private let allowedTypes: [JSONType]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-
-      let names =
+      self.types =
         switch value {
-        case .array(let names): names.compactMap(\.string)
-        case .string(let name): [name]
-        default: [String]()
+        case .string(let name): TypeSet(named: name)
+        case .array(let names):
+          names.reduce(into: []) { types, name in
+            if case .string(let name) = name { types.formUnion(TypeSet(named: name)) }
+          }
+        default: []
         }
-      self.allowedTypes = names.compactMap(JSONType.init(rawValue:))
-      self.types = TypeSet(allowedTypes)
     }
 
     package func accepts(_ instance: JSONValue) -> Bool { types.contains(typeOf: instance) }
 
     func issue(with instance: JSONValue) -> ValidationIssue {
-      .typeMismatch(expected: allowedTypes, actual: instance.primitive)
+      let names = value.array ?? [value]
+      return .typeMismatch(
+        expected: names.compactMap { $0.string.flatMap(JSONType.init(rawValue:)) },
+        actual: instance.primitive
+      )
     }
   }
 
@@ -787,10 +790,11 @@ extension Keywords {
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      let keys = value.array?.compactMap { $0.string.map(JSONKey.init(_:)) } ?? []
+      let names = value.array ?? []
+      var keys: [JSONKey] = []
+      keys.reserveCapacity(names.count)
+      for case .string(let name) in names { keys.append(JSONKey(name)) }
       self.requiredKeys = keys
-      self.hasEquivalentKeys =
-        keys.count > 1 && Set(keys.lazy.map(\.rawValue)).count < keys.count
 
       var declaredKeys: UInt64 = 0
       self.otherKeys = keys.filter {
@@ -801,6 +805,13 @@ extension Keywords {
         return false
       }
       self.declaredKeys = declaredKeys
+
+      // Names in different positions are different, and ASCII ones don't have other spellings.
+      let areDifferent =
+        declaredKeys.nonzeroBitCount == keys.count
+        && keys.allSatisfy { $0.rawValue.utf8.allSatisfy { $0 < 0x80 } }
+      self.hasEquivalentKeys =
+        !areDifferent && Set(keys.lazy.map(\.rawValue)).count < keys.count
     }
 
     package func accepts(_ instance: JSONValue) -> Bool {

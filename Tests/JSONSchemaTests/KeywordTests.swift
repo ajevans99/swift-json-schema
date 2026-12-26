@@ -33,6 +33,49 @@ struct KeywordTests {
       }
     }
 
+    @Test func namesOfTypes() {
+      let types: [(name: String, type: TypeSet)] = [
+        ("string", .string), ("integer", .integer), ("number", .number), ("object", .object),
+        ("array", .array), ("boolean", .boolean), ("null", .null),
+      ]
+      for (name, type) in types {
+        #expect(TypeSet(named: name) == type)
+        #expect(TypeSet(named: name + "s").isEmpty)
+        #expect(TypeSet(named: String(name.dropLast())).isEmpty)
+        #expect(TypeSet(named: name.uppercased()).isEmpty)
+      }
+      #expect(TypeSet(named: "").isEmpty)
+      let keyword = Keywords.TypeKeyword(value: ["null", "any", 1, "string"])
+      #expect(throws: ValidationIssue.typeMismatch(expected: [.null, .string], actual: .array)) {
+        try keyword.validate([])
+      }
+    }
+
+    /// Names that look the same are only reported once, even though they are different.
+    @Test(arguments: [
+      (["a", "b"], ["a", "b"]),
+      (["a", "a"], ["a"]),
+      (["\u{E4}", "a\u{308}"], ["\u{E4}"]),
+    ])
+    func missingNames(required: [String], reported: [String]) throws {
+      for properties in [[:], Dictionary(required.map { ($0, true) }) { first, _ in first }] {
+        let schema = try Schema(
+          rawSchema: [
+            "properties": .object(
+              JSONValue.Object(stringKeyedPairs: properties.map { ($0.key, .boolean($0.value)) })
+            ),
+            "required": .array(required.map { .string($0) }),
+          ],
+          context: Context(dialect: .draft2020_12)
+        )
+        let errors = try #require(schema.validate([:]).errors)
+        #expect(
+          errors.map(\.message)
+            == reported.map { "Required property '\($0)' is missing" }
+        )
+      }
+    }
+
     @Test(arguments: [
       (JSONValue.string("hello"), true),
       (JSONValue.boolean(true), false),

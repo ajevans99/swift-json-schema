@@ -132,8 +132,9 @@ extension JSONValue {
     switch self {
     case .object(let members):
       members.keys.contains {
-        $0 == JSONKey(Keywords.Identifier.name) || $0 == JSONKey(Keywords.Anchor.name)
-          || $0 == JSONKey(Keywords.DynamicAnchor.name)
+        $0.rawValue.utf8.first == UInt8(ascii: "$")
+          && ($0 == JSONKey(Keywords.Identifier.name) || $0 == JSONKey(Keywords.Anchor.name)
+            || $0 == JSONKey(Keywords.DynamicAnchor.name))
       } || members.values.contains(where: \.declaresIdentifiers)
     case .array(let elements):
       elements.contains(where: \.declaresIdentifiers)

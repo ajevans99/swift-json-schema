@@ -113,11 +113,18 @@ final class CompiledSchema: Sendable {
     // Find out which keywords there are, so that they can be compiled in the order of the table.
     let table = context.dialect.keywordTable
     var known = KeywordOrders()
-    for name in schemaValue.keys {
-      if let order = table.order(of: name) { known.insert(order) }
+    // Where they are, so that nobody has to look for them again. Few schemas have more keywords.
+    var positions = SIMD64<UInt8>()
+    let hasPositions = schemaValue.count <= Int(UInt8.max)
+    for (position, name) in schemaValue.keys.enumerated() {
+      guard let order = table.order(of: name) else { continue }
+      known.insert(order)
+      positions[order] = UInt8(truncatingIfNeeded: position)
     }
     func value(_ order: Int) -> JSONValue? {
-      known.contains(order) ? schemaValue[table.names[order]] : nil
+      guard known.contains(order) else { return nil }
+      return hasPositions
+        ? schemaValue.values[Int(positions[order])] : schemaValue[table.names[order]]
     }
 
     var inactive = inherited
@@ -160,7 +167,7 @@ final class CompiledSchema: Sendable {
     var appliesInPlace = false
     for order in known {
       let type = table.types[order]
-      let keyword = type.init(value: schemaValue[table.names[order]]!, context: keywordContext)
+      let keyword = type.init(value: value(order)!, context: keywordContext)
       keyword.register()
       keywords.append(keyword)
       if type.appliesInPlace { appliesInPlace = true }

@@ -285,8 +285,8 @@ extension Keywords {
       self.value = value
       self.context = context
       let members = context.compileMembers(value, of: Self.name)
-      self.names = NameTable(members.lazy.map(\.name))
-      self.subschemas = members.map(\.schema)
+      self.names = NameTable(members.names)
+      self.subschemas = members.schemas
       context.propertyNames = names
     }
 
@@ -887,15 +887,13 @@ extension Keywords {
     package let context: KeywordContext
 
     /// In the order that they were declared in, which is the order that errors are reported in.
-    private let names: [JSONKey]
+    private let names: ContiguousArray<JSONKey>
     private let subschemas: [CompiledSchema]
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      let members = context.compileMembers(value, of: Self.name)
-      self.names = members.map(\.name)
-      self.subschemas = members.map(\.schema)
+      (names, subschemas) = context.compileMembers(value, of: Self.name)
     }
 
     func subschema(at member: JSONPointer.Component?) -> CompiledSchema? {

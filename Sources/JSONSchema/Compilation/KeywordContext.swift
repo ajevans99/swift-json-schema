@@ -140,15 +140,18 @@ package final class KeywordContext: Sendable {
   func compileMembers(
     _ value: JSONValue,
     of keyword: String
-  ) -> [(name: JSONKey, schema: CompiledSchema)] {
-    guard case .object(let members) = value else { return [] }
-    var schemas: [(name: JSONKey, schema: CompiledSchema)] = []
+  ) -> (names: ContiguousArray<JSONKey>, schemas: [CompiledSchema]) {
+    guard case .object(let members) = value else { return ([], []) }
+    var names: ContiguousArray<JSONKey> = []
+    var schemas: [CompiledSchema] = []
+    names.reserveCapacity(members.count)
     schemas.reserveCapacity(members.count)
     for (name, member) in members {
       if let schema = try? compile(member, in: keyword, at: .key(name)) {
-        schemas.append((name, schema))
+        names.append(name)
+        schemas.append(schema)
       }
     }
-    return schemas
+    return (names, schemas)
   }
 }
