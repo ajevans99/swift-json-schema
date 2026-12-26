@@ -78,9 +78,7 @@ public final class Context: Sendable {
   var formatValidators: [String: any FormatValidator] { storage.formats }
 
   /// Whether evaluating the same schema and instance again is certain to have the same result.
-  var hasOnlyPureFormatValidators: Bool {
-    storage.formats.values.allSatisfy { $0 is any PureFormatValidator }
-  }
+  var hasOnlyDefaultFormatValidators: Bool { storage.hasOnlyDefaultFormats }
 
   /// Identifies a schema compiled for a dynamic anchor found in a dynamic scope.
   struct DynamicTargetKey: Hashable, Sendable {
@@ -114,11 +112,13 @@ public final class Context: Sendable {
     let registry: LockIsolated<Registry>
     let remotes: LockIsolated<[String: JSONValue]>
     let formats: [String: any FormatValidator]
+    let hasOnlyDefaultFormats: Bool
 
     init(dialect: Dialect, remotes: [String: JSONValue], formats: [any FormatValidator]) {
       self.registry = LockIsolated(Registry(dialect: dialect))
       self.remotes = LockIsolated(remotes)
       self.formats = Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
+      self.hasOnlyDefaultFormats = formats.allSatisfy(DefaultFormatValidators.include)
     }
   }
 

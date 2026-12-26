@@ -7,9 +7,6 @@ public protocol FormatValidator: Sendable {
   func validate(_ value: String) -> Bool
 }
 
-/// A validator that always gives the same answer for a string, without any side effects.
-protocol PureFormatValidator: FormatValidator {}
-
 public enum DefaultFormatValidators {
   /// Collection of the default validators provided by ``JSONSchema``.
   public static var all: [any FormatValidator] {
@@ -25,5 +22,14 @@ public enum DefaultFormatValidators {
       URIFormatValidator(),
       URIReferenceFormatValidator(),
     ]
+  }
+
+  private static let types = all.map { ObjectIdentifier(type(of: $0)) }
+
+  /// Whether a validator is one of these. They always give the same answer for a string, without
+  /// any side effects.
+  static func include(_ validator: any FormatValidator) -> Bool {
+    // Finding this out with a cast takes many times as long.
+    types.contains(ObjectIdentifier(type(of: validator)))
   }
 }

@@ -22,7 +22,7 @@ public struct Schema: ValidatableSchema {
       self.schema = schema
       self.context = context
       self.evaluationContext = Unmanaged.passUnretained(schema.context)
-      self.isRepeatable = context.hasOnlyPureFormatValidators
+      self.isRepeatable = context.hasOnlyDefaultFormatValidators
       self.excludedRisks = linker?.excludedRisks ?? []
       self.anchorVersion = context.dynamicAnchorVersion
       self.references =

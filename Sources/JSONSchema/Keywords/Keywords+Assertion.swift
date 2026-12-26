@@ -87,6 +87,8 @@ extension Keywords {
     private let otherCases: [JSONValue]
     /// The other cases again, if there are too many to go through.
     private let indexedCases: Set<JSONValue>?
+    /// The number of elements or members that the largest case has.
+    private let maximumCount: Int
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -95,13 +97,16 @@ extension Keywords {
       self.strings = NameTable(cases.lazy.compactMap(\.string).map(JSONKey.init(_:)))
       self.otherCases = cases.filter { $0.string == nil }
       self.indexedCases = otherCases.count >= 32 ? Set(otherCases) : nil
+      self.maximumCount = otherCases.lazy.map(\.count).max() ?? 0
     }
 
     package func accepts(_ instance: JSONValue) -> Bool {
       if case .string(let string) = instance {
         return strings.position(of: JSONKey(string)) != nil
       }
-      return indexedCases?.contains(instance) ?? otherCases.contains(instance)
+      guard let indexedCases else { return otherCases.contains(instance) }
+      // Looking for it takes time for everything inside of the instance.
+      return instance.count <= maximumCount && indexedCases.contains(instance)
     }
 
     func issue(with instance: JSONValue) -> ValidationIssue {
@@ -508,7 +513,7 @@ extension Keywords {
       self.value = value
       self.context = context
       self.validator = value.string.flatMap { context.context.formatValidators[$0] }
-      self.isCustom = validator.map { !($0 is any PureFormatValidator) } ?? false
+      self.isCustom = validator.map { !DefaultFormatValidators.include($0) } ?? false
     }
 
     package func accepts(_ instance: JSONValue) -> Bool {
@@ -531,6 +536,17 @@ extension Keywords {
       guard isAccepted else { return evaluation.fail(self) }
       evaluation.annotate(self)
       return .valid
+    }
+  }
+}
+
+extension JSONValue {
+  /// The number of elements or members.
+  fileprivate var count: Int {
+    switch self {
+    case .array(let elements): elements.count
+    case .object(let members): members.count
+    default: 0
     }
   }
 }

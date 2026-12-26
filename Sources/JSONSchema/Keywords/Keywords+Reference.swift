@@ -245,13 +245,26 @@ struct ReferenceResolver {
     }
   }
 
-  private let resolution = LockIsolated<Resolution?>(nil)
+  private final class ReferenceURL: Sendable {
+    let url: URL
+
+    init(url: URL) { self.url = url }
+  }
+
+  private struct State: Sendable {
+    var resolution: Resolution?
+    /// What the reference means as a URL, once that was needed. Working it out takes longer than
+    /// most evaluations, and references that lead nowhere need it every time.
+    var url: ReferenceURL?
+  }
+
+  private let state = LockIsolated(State())
 
   /// Resolves the reference outside of an evaluation, so with an empty dynamic scope.
   func resolveSchema(isDynamic: Bool) throws -> Schema {
     var evaluation = Evaluation(isRecording: true)
     let schema = try target(isDynamic: isDynamic, in: &evaluation)!.schema.takeUnretainedValue()
-    if let external = resolution.read({ $0?.external }) { return external }
+    if let external = state.read({ $0.resolution?.external }) { return external }
     return Schema(schema: schema, context: schema.context.retaining())
   }
 
@@ -270,7 +283,7 @@ struct ReferenceResolver {
   ) throws -> ResolvedReferences.Target? {
     // Share only the static target; dynamic overrides depend on the current evaluation.
     guard
-      let resolution = try resolution.read({ $0 }) ?? resolve(in: &evaluation),
+      let resolution = try state.read({ $0.resolution }) ?? resolve(in: &evaluation),
       evaluation.isRecording || resolution.anchorVersion <= evaluation.dynamicScope.anchorVersion
     else { return nil }
     evaluation.dynamicScope.update(to: resolution.anchorVersion, in: context)
@@ -331,9 +344,9 @@ struct ReferenceResolver {
     } else {
       return nil
     }
-    return self.resolution.withLock { stored in
-      if let stored { return stored }
-      stored = resolution
+    return state.withLock {
+      if let first = $0.resolution { return first }
+      $0.resolution = resolution
       return resolution
     }
   }
@@ -354,11 +367,17 @@ struct ReferenceResolver {
     return root?.subschema(at: JSONPointer(from: referenceURI).path[...])
   }
 
-  private func resolveURL(changingContext: Bool) throws -> Resolution? {
-    guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
+  private func referenceURL() throws -> URL {
+    if let known = state.read({ $0.url }) { return known.url }
+    guard let url = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
+    state.withLock { $0.url = ReferenceURL(url: url) }
+    return url
+  }
 
+  private func resolveURL(changingContext: Bool) throws -> Resolution? {
+    let refURL = try referenceURL()
     guard
       var schema = try context.referenceTarget(for: refURL)
         ?? (changingContext ? self.schema(for: refURL) : nil)
