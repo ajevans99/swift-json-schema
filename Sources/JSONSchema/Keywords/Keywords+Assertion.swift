@@ -703,9 +703,11 @@ extension Keywords {
     ) throws(ValidationIssue) {
       guard let object = input.object else { return }
 
+      var issues: [ValidationIssue] = []
       for key in requiredKeys where !object.keys.contains(key) {
-        throw ValidationIssue.missingRequiredProperty(key: key)
+        issues.append(.missingRequiredProperty(key: key))
       }
+      try throwMissingProperties(issues, at: location)
     }
   }
 
@@ -737,11 +739,40 @@ extension Keywords {
     ) throws(ValidationIssue) {
       guard let object = input.object else { return }
 
+      var issues: [ValidationIssue] = []
       for (key, dependentKeys) in dependencies where object.keys.contains(key) {
         for requiredKey in dependentKeys where !object.keys.contains(requiredKey) {
-          throw ValidationIssue.missingDependentProperty(key: requiredKey, dependentOn: key)
+          issues.append(.missingDependentProperty(key: requiredKey, dependentOn: key))
         }
       }
+      try throwMissingProperties(issues, at: location)
     }
+  }
+}
+
+extension Keyword {
+  /// Throws a single issue as it is, and several as one `keywordFailure` that the enclosing
+  /// schema reports as separate errors.
+  fileprivate func throwMissingProperties(
+    _ issues: [ValidationIssue],
+    at location: JSONPointer
+  ) throws(ValidationIssue) {
+    guard let first = issues.first else { return }
+    guard issues.count > 1 else { throw first }
+    let absoluteLocation = context.absoluteKeywordLocation()
+    // A schema may list a name twice.
+    let messages = OrderedSet(issues.map(\.description))
+    throw .keywordFailure(
+      keyword: Self.name,
+      errors: messages.map {
+        ValidationError(
+          keyword: Self.name,
+          message: $0,
+          keywordLocation: context.location,
+          absoluteKeywordLocation: absoluteLocation,
+          instanceLocation: location
+        )
+      }
+    )
   }
 }
