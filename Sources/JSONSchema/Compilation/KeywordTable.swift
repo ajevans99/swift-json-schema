@@ -34,6 +34,10 @@ struct KeywordTable: Sendable {
 
   func order(of name: JSONKey) -> Int? { orders.position(of: name) }
 
+  func appliesInPlace(_ keyword: String) -> Bool {
+    order(of: JSONKey(keyword)).map { types[$0].appliesInPlace } ?? false
+  }
+
   /// The keywords to ignore if only some vocabularies are active. The ones that decide which are
   /// always apply.
   func inactiveKeywords(vocabularies: Set<String>) -> KeywordOrders {

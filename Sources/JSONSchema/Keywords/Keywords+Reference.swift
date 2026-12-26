@@ -104,6 +104,8 @@ extension Keywords {
       context.linker?.add(self)
     }
 
+    var target: CompiledSchema? { connectedTarget?.takeUnretainedValue() }
+
     /// Finds the target in the document that the reference is part of, which keeps it alive.
     func connect(to root: CompiledSchema) -> Bool {
       guard referenceURI.isPlainPointerFragment, context.resource === root.resource,

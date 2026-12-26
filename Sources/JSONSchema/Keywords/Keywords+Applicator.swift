@@ -791,6 +791,7 @@ extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-then
   package final class Then: ApplicatorKeyword, SubschemaContainer {
     package static let name = "then"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext
@@ -835,6 +836,7 @@ extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-else
   package final class Else: ApplicatorKeyword, SubschemaContainer {
     package static let name = "else"
+    package static let appliesInPlace = true
 
     package let value: JSONValue
     package let context: KeywordContext

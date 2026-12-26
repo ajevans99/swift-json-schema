@@ -622,6 +622,9 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
+    /// Comparing the elements takes longer than most other keywords, so it isn't done first.
+    package var role: KeywordRole { .other([]) }
+
     private let uniqueItemsRequired: Bool
 
     package init(value: JSONValue, context: KeywordContext) {

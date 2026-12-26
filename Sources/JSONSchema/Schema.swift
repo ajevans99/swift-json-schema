@@ -9,18 +9,21 @@ public struct Schema: ValidatableSchema {
     let context: Context
     /// Whether results can evaluate an instance again to describe the outcome.
     let isRepeatable: Bool
+    /// The risks that are certain not to affect evaluations.
+    let excludedRisks: EvaluationRisks
     /// The anchors that evaluations know from the start.
     let anchorVersion: Int
     /// What earlier evaluations found out, unless there are no references to find out about.
     let knowledge: LockIsolated<Knowledge>?
 
-    init(schema: CompiledSchema, context: Context, isLinked: Bool) {
+    init(schema: CompiledSchema, context: Context, linker: ReferenceLinker?) {
       self.schema = schema
       self.context = context
       self.isRepeatable = context.hasOnlyPureFormatValidators
+      self.excludedRisks = linker?.excludedRisks ?? []
       self.anchorVersion = context.dynamicAnchorVersion
       self.knowledge =
-        isLinked || !context.hasReferences
+        linker?.isComplete == true || !context.hasReferences
         ? nil : LockIsolated(Knowledge(anchorVersion: anchorVersion))
     }
   }
@@ -65,7 +68,7 @@ public struct Schema: ValidatableSchema {
       // References from elsewhere find the parts of the document here instead of compiling them.
       document.setCompiledSchema(schema)
     }
-    self.init(schema: schema, context: context, isLinked: linker?.isComplete ?? false)
+    self.init(schema: schema, context: context, linker: linker)
   }
 
   public init(
@@ -103,8 +106,8 @@ public struct Schema: ValidatableSchema {
     )
   }
 
-  init(schema: CompiledSchema, context: Context, isLinked: Bool = false) {
-    storage = Storage(schema: schema, context: context, isLinked: isLinked)
+  init(schema: CompiledSchema, context: Context, linker: ReferenceLinker? = nil) {
+    storage = Storage(schema: schema, context: context, linker: linker)
   }
 
   /// Creates a schema that accepts everything or nothing.
@@ -133,7 +136,10 @@ public struct Schema: ValidatableSchema {
     // Few callers look at errors and annotations, and evaluating an instance takes much less time
     // than describing the outcome. So that is left to the result, unless a format validator might
     // give another answer by then.
-    var evaluation = Evaluation(isRecording: !storage.isRepeatable)
+    var evaluation = Evaluation(
+      isRecording: !storage.isRepeatable,
+      excluding: storage.excludedRisks
+    )
     let outcome = evaluate(instance, in: &evaluation)
     return ValidationResult(
       EvaluationReport(
@@ -146,6 +152,9 @@ public struct Schema: ValidatableSchema {
       outcome: outcome
     )
   }
+
+  /// Whether evaluations are certain to have an outcome.
+  var isFreeOfRisks: Bool { schema.risks.isSubset(of: storage.excludedRisks) }
 
   /// Evaluates an instance and records what a report describes.
   func record(_ instance: JSONValue) -> EvaluationLog {

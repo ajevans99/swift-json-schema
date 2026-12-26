@@ -153,7 +153,7 @@ private struct ReportedDetails: Sendable {
     let isComplete: Bool? =
       switch outcome {
       case .valid: true
-      case .invalid: report.schema.schema.risks.isEmpty ? true : report.log?.isComplete
+      case .invalid: report.schema.isFreeOfRisks ? true : report.log?.isComplete
       case .incomplete: false
       }
     state = LockIsolated(State(report: report, isComplete: isComplete, errors: errors))

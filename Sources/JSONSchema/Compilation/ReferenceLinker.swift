@@ -14,6 +14,8 @@ final class ReferenceLinker: Sendable {
   nonisolated(unsafe) private var isFinished = false
   /// Whether all references that an evaluation can get to have been connected.
   nonisolated(unsafe) private(set) var isComplete = true
+  /// The risks that references turned out not to have.
+  nonisolated(unsafe) private(set) var excludedRisks: EvaluationRisks = []
 
   func add(_ reference: Keywords.Reference) {
     guard !isFinished else { return }
@@ -47,5 +49,43 @@ final class ReferenceLinker: Sendable {
       if !references[index].connect(to: root) { isComplete = false }
       index += 1
     }
+
+    // Looking for loops isn't worth it in documents with very many references.
+    if isComplete, references.count <= 256, !hasRiskyTarget, !hasLoop {
+      excludedRisks = .references
+    }
+  }
+
+  private var hasRiskyTarget: Bool {
+    references.contains { $0.target?.risks.contains(.keywords) ?? true }
+  }
+
+  /// Whether a reference leads back to itself without moving into the instance.
+  private var hasLoop: Bool {
+    // The references that applying the schema with some keywords to an instance follows for it.
+    var followedReferences: [ObjectIdentifier: [Int]] = [:]
+    for (index, reference) in references.enumerated() {
+      var context = reference.context
+      while true {
+        followedReferences[ObjectIdentifier(context), default: []].append(index)
+        guard case .inside(let parent, let keyword, _) = context.position,
+          context.context.dialect.keywordTable.appliesInPlace(keyword)
+        else { break }
+        context = parent
+      }
+    }
+
+    var isVisited = Array(repeating: false, count: references.count)
+    var isOnPath = isVisited
+    func leadsToLoop(_ index: Int) -> Bool {
+      if isOnPath[index] { return true }
+      if isVisited[index] { return false }
+      isVisited[index] = true
+      isOnPath[index] = true
+      defer { isOnPath[index] = false }
+      guard let context = references[index].target?.keywords.first?.context else { return false }
+      return followedReferences[ObjectIdentifier(context), default: []].contains(where: leadsToLoop)
+    }
+    return references.indices.contains(where: leadsToLoop)
   }
 }
