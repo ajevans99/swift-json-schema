@@ -35,7 +35,8 @@ public struct JSONSchema<Components: JSONSchemaComponent, NewOutput>: JSONSchema
     of value: JSONValue,
     with parser: inout ComponentParser
   ) throws(ComponentFailure) -> NewOutput {
-    transform(try components.output(of: value, with: &parser))
+    let output = try components.output(of: value, with: &parser)
+    return parser.call(transform, with: output)
   }
 }
 

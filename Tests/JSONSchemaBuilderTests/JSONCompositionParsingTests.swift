@@ -309,6 +309,41 @@ struct JSONCompositionParsingTests {
     )
   }
 
+  @Test func callerFormatValidatorsAlsoApplyInTransforms() throws {
+    @Sendable func parse(_ string: String) -> UnionValue {
+      let union = JSONComposition.AnyOf(into: UnionValue.self) {
+        JSONString().format("starts-with-A").map { UnionValue.long($0) }
+        JSONString().map { UnionValue.short($0) }
+      }
+      return union.parse(.string(string)).value ?? .null
+    }
+    func expectNoFormat(
+      in value: JSONValue,
+      with component: some JSONSchemaComponent<UnionValue>
+    ) throws {
+      let context = Context(dialect: .draft2020_12, formatValidators: [PrefixFormat()])
+      #expect(try component.parseAndValidate(value, validationContext: context) == .short("Bob"))
+    }
+
+    let name = JSONString()
+    try expectNoFormat(in: "Bob", with: name.map { parse($0) })
+    try expectNoFormat(in: "Bob", with: name.compactMap { parse($0) })
+    try expectNoFormat(in: "Bob", with: JSONSchema({ parse($0) }) { name })
+    try expectNoFormat(
+      in: "Bob",
+      with: name.flatMap { name in
+        let output = parse(name)
+        return JSONString().map { _ in output }
+      }
+    )
+    try expectNoFormat(
+      in: ["name": "Bob"],
+      with: JSONObject {
+        JSONProperty(key: "name", value: name).required().compactMap { parse($0) }
+      }
+    )
+  }
+
   @Test func localReferencesResolveAgainstEnclosingDefinitions() throws {
     var schema = JSONObject {
       JSONProperty(key: "value") {

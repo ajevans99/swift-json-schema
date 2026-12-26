@@ -55,12 +55,13 @@ extension JSONPropertyComponents {
       with parser: inout ComponentParser,
       transform: @Sendable (Upstream.Output) -> NewOutput?
     ) throws(ComponentFailure) -> NewOutput {
-      guard let output = transform(try upstream.output(from: &input, with: &parser)) else {
+      let output = try upstream.output(from: &input, with: &parser)
+      guard let newOutput = parser.call(transform, with: output) else {
         // TODO: This isn't as generic as `compactMap` concept and leaks usage.
         // Would be better to use a closure for ParseIssue or change transform closure?
         throw parser.failure(.missingRequiredProperty(property: key))
       }
-      return output
+      return newOutput
     }
   }
 }

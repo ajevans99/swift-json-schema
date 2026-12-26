@@ -72,6 +72,16 @@ public struct PropertyInput {
 
 // MARK: - Components outside of the library
 
+extension ComponentParser {
+  /// Calls a closure from outside of the library. If it parses something itself, that is a part of
+  /// what is being parsed here, as it is for other components.
+  @inline(__always)
+  func call<Input, Output>(_ transform: (Input) -> Output, with input: Input) -> Output {
+    guard let scope else { return transform(input) }
+    return ParsingScope.$current.withValue(scope) { transform(input) }
+  }
+}
+
 extension JSONSchemaComponent {
   @_documentation(visibility: internal)
   public func output(

@@ -33,10 +33,11 @@ extension JSONComponents {
       of value: JSONValue,
       with parser: inout ComponentParser
     ) throws(ComponentFailure) -> Output {
-      guard let output = transform(try upstream.output(of: value, with: &parser)) else {
+      let output = try upstream.output(of: value, with: &parser)
+      guard let newOutput = parser.call(transform, with: output) else {
         throw parser.failure(.compactMapValueNil(value: value))
       }
-      return output
+      return newOutput
     }
   }
 }

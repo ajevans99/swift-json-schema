@@ -36,8 +36,8 @@ extension JSONComponents {
       of value: JSONValue,
       with parser: inout ComponentParser
     ) throws(ComponentFailure) -> NewSchemaComponent.Output {
-      try transform(try upstream.output(of: value, with: &parser))
-        .output(of: value, with: &parser)
+      let output = try upstream.output(of: value, with: &parser)
+      return try parser.call(transform, with: output).output(of: value, with: &parser)
     }
   }
 }
