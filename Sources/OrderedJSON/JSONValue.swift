@@ -255,11 +255,10 @@ extension JSONValue: CustomStringConvertible {
       return "\"\(value)\""
     case .numberLiteral(let value):
       return value.rawValue
-    case .object(let value):
-      let pairs = value.map { "\"\($0.key)\": \($0.value.description)" }
-      return "{\(pairs.joined(separator: ", "))}"
-    case .array(let value):
-      return "[\(value.map { $0.description }.joined(separator: ", "))]"
+    case .object, .array:
+      var writer = ByteWriter(capacity: 256)
+      writer.appendDescription(of: self)
+      return String(decoding: writer.bytes, as: UTF8.self)
     case .boolean(let value):
       return value ? "true" : "false"
     case .null:

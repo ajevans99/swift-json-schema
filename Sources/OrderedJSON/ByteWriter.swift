@@ -63,6 +63,43 @@ struct ByteWriter: ~Copyable {
     }
   }
 
+  mutating func appendText(_ string: String) {
+    var string = string
+    string.withUTF8 { append(UnsafeRawBufferPointer($0)) }
+  }
+
+  /// Appends the ``JSONValue/description`` of a value, which looks like JSON without escapes.
+  mutating func appendDescription(of value: JSONValue) {
+    switch value {
+    case .string(let string):
+      append(0x22)
+      appendText(string)
+      append(0x22)
+    case .numberLiteral(let number):
+      append(number.token)
+    case .object(let members):
+      append(0x7B)
+      for position in 0 ..< members.count {
+        append(position == 0 ? "\"" : ", \"")
+        appendText(members.keys[position].rawValue)
+        append("\": ")
+        appendDescription(of: members.values[position])
+      }
+      append(0x7D)
+    case .array(let elements):
+      append(0x5B)
+      for position in elements.indices {
+        if position > 0 { append(", ") }
+        appendDescription(of: elements[position])
+      }
+      append(0x5D)
+    case .boolean(let value):
+      append(value ? "true" : "false")
+    case .null:
+      append("null")
+    }
+  }
+
   /// Appends a string literal, escaping only what JSON requires.
   mutating func appendQuoted(_ string: String) {
     var string = string
