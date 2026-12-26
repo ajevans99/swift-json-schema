@@ -136,4 +136,13 @@ struct ScalarKeyIntegrationTests {
     }
     #expect(try JSONValue.parse(collision.serialized()) == collision)
   }
+
+  @Test func codableCollisionWithAnASCIIName() throws {
+    let kelvin = try JSONValue.parse(#"{"K":1,"\u212a":2}"#)
+    #expect(kelvin.object?.count == 2)
+    #expect(throws: EncodingError.self) { try JSONEncoder().encode(kelvin) }
+
+    let ascii: JSONValue = ["b": 1, "a": 2]
+    #expect(String(decoding: try JSONEncoder().encode(ascii), as: UTF8.self) == #"{"b":1,"a":2}"#)
+  }
 }

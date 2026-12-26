@@ -105,6 +105,28 @@ extension OrderedDictionary where Key == JSONKey {
   public func stringKeyedDictionary() throws(JSONKeyConversionError) -> [String: Value] {
     Dictionary(uniqueKeysWithValues: try stringKeyed().map { ($0.key, $0.value) })
   }
+
+  /// The first pair of names that would merge as Swift String keys, if any.
+  ///
+  /// Two different all-ASCII names are never canonically equivalent, so objects whose names are
+  /// all ASCII are checked without allocating. One non-ASCII name is enough to need the full
+  /// check: `"\u{212A}"` (KELVIN SIGN) equals `"K"` as a String.
+  func canonicalCollision() -> JSONKeyConversionError? {
+    guard keys.contains(where: { !$0.isASCII }) else { return nil }
+    do {
+      _ = try stringKeyed()
+      return nil
+    } catch {
+      return error
+    }
+  }
+}
+
+extension JSONKey {
+  fileprivate var isASCII: Bool {
+    rawValue.utf8.withContiguousStorageIfAvailable { $0.allSatisfy { $0 < 0x80 } }
+      ?? rawValue.utf8.allSatisfy { $0 < 0x80 }
+  }
 }
 
 extension Dictionary where Key == JSONKey {
