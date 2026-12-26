@@ -224,6 +224,8 @@ package struct ObjectSchema: ValidatableSchema {
   let context: Context
   let keywords: [any Keyword]
   private let unknownKeywords: [String]
+  /// Whether this schema has a draft 7 `$ref`, which causes its sibling keywords to be ignored.
+  private let referenceOverridesSiblings: Bool
   /// Whether a keyword applies another schema to the same instance, as every step of a
   /// reference loop must.
   let appliesInPlace: Bool
@@ -249,6 +251,7 @@ package struct ObjectSchema: ValidatableSchema {
     // Draft 7 ignores every sibling of `$ref`, so they are neither validated nor annotated.
     let referenceOverridesSiblings =
       dialect.referenceOverridesSiblings && schemaValue[Keywords.Reference.name] != nil
+    self.referenceOverridesSiblings = referenceOverridesSiblings
     let (processedURI, keywords, dynamicAnchorInfo, cache) = try Self.collectKeywords(
       from: schemaValue,
       location: location,
@@ -401,6 +404,18 @@ package struct ObjectSchema: ValidatableSchema {
       }
 
       return (processedURI, keywords, dynamicAnchorInfo, locations)
+    }
+  }
+
+  /// Visits each keyword to serialize, in registration order. This includes the siblings a draft 7
+  /// `$ref` overrides: they are never evaluated, but references can point into them.
+  func forEachSerializedKeyword(_ body: (String, JSONValue) throws -> Void) rethrows {
+    guard referenceOverridesSiblings else {
+      for keyword in keywords { try body(type(of: keyword).name, keyword.value) }
+      return
+    }
+    for keywordType in context.dialect.keywords {
+      if let value = schemaValue[keywordType.name] { try body(keywordType.name, value) }
     }
   }
 

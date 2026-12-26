@@ -68,6 +68,20 @@ extension Keywords.Draft7 {
     func processIdentifier() { registerDefinitions() }
   }
 
+  /// Not a draft 7 keyword, but many draft 7 schemas reference `#/$defs/...`. Reserving the name
+  /// keeps those targets when a schema is encoded or decoded.
+  package struct Defs: ReservedKeyword {
+    package static let name = "$defs"
+
+    package let value: JSONValue
+    package let context: KeywordContext
+
+    package init(value: JSONValue, context: KeywordContext) {
+      self.value = value
+      self.context = context
+    }
+  }
+
   /// https://json-schema.org/draft-07/draft-handrews-json-schema-validation-01#rfc.section.6.4.1
   ///
   /// A schema value applies to every item; an array value applies its schemas by position and

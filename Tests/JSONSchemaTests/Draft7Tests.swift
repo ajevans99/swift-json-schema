@@ -30,6 +30,39 @@ struct Draft7Tests {
     #expect(!schema.validate([1, 2]).isValid)
   }
 
+  @Test(arguments: [
+    ##"{"$ref":"#/definitions/value","definitions":{"value":{"type":"integer"}}}"##,
+    ##"{"$ref":"#/properties/value","properties":{"value":{"type":"integer"}}}"##,
+    ##"{"$ref":"#/$defs/value","$defs":{"value":{"type":"integer"}}}"##,
+    ##"{"allOf":[{"$ref":"#/$defs/value"}],"$defs":{"value":{"type":"integer"}}}"##,
+  ])
+  func serializationKeepsReferenceTargets(source: String) throws {
+    var object = try #require(try JSONValue.parse(source).object)
+    object["$schema"] = .string(Dialect.draft7.rawValue)
+    let schema = try Schema(rawSchema: .object(object), context: .init(dialect: .draft7))
+    #expect(schema.jsonValue == .object(object))
+
+    let decoded = try JSONDecoder().decode(Schema.self, from: JSONEncoder().encode(schema))
+    #expect(decoded == schema)
+    #expect(decoded.validate(1).isValid)
+    #expect(!decoded.validate("a").isValid)
+  }
+
+  @Test func serializedReferenceSiblingsStayIgnored() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/value",
+        "definitions": ["value": ["type": "integer"]],
+        "minimum": 10,
+      ],
+      context: .init(dialect: .draft7)
+    )
+    let decoded = try JSONDecoder().decode(Schema.self, from: JSONEncoder().encode(schema))
+    #expect(decoded.jsonValue.object?["minimum"] == 10)
+    #expect(decoded.validate(1).isValid)
+  }
+
   @Test func validatesAgainstDraft7MetaSchema() throws {
     let schema = try Schema(
       rawSchema: [

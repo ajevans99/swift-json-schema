@@ -107,9 +107,8 @@ extension ObjectSchema: Codable {
 
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: DynamicCodingKey.self)
-    for keyword in keywords {
-      let key = DynamicCodingKey(stringValue: type(of: keyword).name)!
-      try container.encode(keyword.value, forKey: key)
+    try forEachSerializedKeyword { name, value in
+      try container.encode(value, forKey: DynamicCodingKey(stringValue: name)!)
     }
   }
 }

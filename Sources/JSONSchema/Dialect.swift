@@ -169,6 +169,7 @@ public enum Dialect: String, Hashable, Sendable {
         Keywords.Draft7.Identifier.self,
         Keywords.Reference.self,
         Keywords.Draft7.Definitions.self,
+        Keywords.Draft7.Defs.self,
         Keywords.Comment.self,
 
         Keywords.Title.self,
