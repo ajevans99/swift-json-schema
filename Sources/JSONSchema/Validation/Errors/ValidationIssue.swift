@@ -65,6 +65,17 @@ extension ValidationIssue {
     }
   }
 
+  /// The messages to report as separate errors, when several properties are missing.
+  var missingPropertyMessages: [String]? {
+    switch self {
+    case .keywordFailure(Keywords.Required.name, let errors),
+      .keywordFailure(Keywords.DependentRequired.name, let errors):
+      errors.map(\.message)
+    default:
+      nil
+    }
+  }
+
   func makeValidationError(
     keyword: String,
     keywordLocation: JSONPointer,
