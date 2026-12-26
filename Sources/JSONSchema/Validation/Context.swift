@@ -138,6 +138,21 @@ public final class Context: Sendable {
     storageIdentifier == other.storageIdentifier
   }
 
+  /// Whether references inside a compiled document that are only pointers lead into it. They don't
+  /// if something else had its URL first.
+  func identifies(_ root: CompiledSchema, in document: SchemaDocument) -> Bool {
+    let url = root.resource.url
+    let address = url.absoluteString
+    // Metaschemas are loaded separately, even for references inside them.
+    guard address.hasPrefix("http"), address != dialect.rawValue else { return false }
+    return registry.read {
+      guard let location = $0.identifiers[url] else { return false }
+      return location.pointer.isRoot && $0.documents[location.document] === document
+        && location.document == root.base.uri
+        && $0.schemas[address] == nil && !$0.hasPointerLikeAnchors
+    }
+  }
+
   func referenceTarget(for key: URL) -> Schema? {
     registry.read { $0.referenceTargets[key] }
   }

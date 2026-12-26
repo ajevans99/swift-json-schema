@@ -3,14 +3,14 @@ import Foundation
 /// A keyword that applies a schema from somewhere else.
 protocol ReferenceKeyword: CoreKeyword, EvaluatedKeyword, FailureSource {
   static var isDynamic: Bool { get }
+  /// The target, if it is the same for all evaluations and already known.
+  var connectedTarget: Unmanaged<CompiledSchema>? { get }
   var referenceURI: String { get }
   var resolver: ReferenceResolver { get }
 }
 
 extension ReferenceKeyword {
   package static var appliesInPlace: Bool { true }
-
-  package func register() { context.context.registerReference() }
 
   package func evaluate(
     _ instance: JSONValue,
@@ -47,6 +47,8 @@ extension ReferenceKeyword {
   }
 
   private func resolve(in evaluation: inout Evaluation) throws -> Unmanaged<CompiledSchema> {
+    if let connectedTarget { return connectedTarget }
+
     let reference = ObjectIdentifier(self)
     if Self.isDynamic {
       if let known = evaluation.resolvedDynamicReferences[reference],
@@ -75,6 +77,8 @@ extension Keywords {
     package let context: KeywordContext
     let referenceURI: String
     let resolver: ReferenceResolver
+    /// Only changes before any other thread can see the schema.
+    nonisolated(unsafe) private(set) var connectedTarget: Unmanaged<CompiledSchema>?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -85,6 +89,20 @@ extension Keywords {
         referenceURI: referenceURI,
         resource: context.resource
       )
+    }
+
+    package func register() {
+      context.context.registerReference()
+      context.linker?.add(self)
+    }
+
+    /// Finds the target in the document that the reference is part of, which keeps it alive.
+    func connect(to root: CompiledSchema) -> Bool {
+      guard referenceURI.isPlainPointerFragment, context.resource === root.resource,
+        let target = root.subschema(at: JSONPointer(from: referenceURI).path[...])
+      else { return false }
+      connectedTarget = Unmanaged.passUnretained(target)
+      return true
     }
   }
 
@@ -106,6 +124,13 @@ extension Keywords {
         referenceURI: referenceURI,
         resource: context.resource
       )
+    }
+
+    var connectedTarget: Unmanaged<CompiledSchema>? { nil }
+
+    package func register() {
+      context.context.registerReference()
+      context.linker?.addDynamicReference()
     }
   }
 }

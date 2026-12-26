@@ -12,6 +12,8 @@ package final class KeywordContext: Sendable {
   let inactiveKeywords: KeywordOrders?
   /// Whether it is certain that no schema inside it declares an identifier or an anchor.
   let isFreeOfIdentifiers: Bool
+  /// Connects references inside the document, if it is compiled as a whole.
+  let linker: ReferenceLinker?
 
   /// A keyword as errors or annotations describe it. Both have the pointer from the root of the
   /// document, but the URLs differ if the schema belongs to a resource inside it.
@@ -32,13 +34,15 @@ package final class KeywordContext: Sendable {
     position: SchemaPosition,
     resource: SchemaResource,
     inactiveKeywords: KeywordOrders? = nil,
-    isFreeOfIdentifiers: Bool = false
+    isFreeOfIdentifiers: Bool = false,
+    linker: ReferenceLinker? = nil
   ) {
     self.context = context
     self.position = position
     self.resource = resource
     self.inactiveKeywords = inactiveKeywords
     self.isFreeOfIdentifiers = isFreeOfIdentifiers
+    self.linker = linker
   }
 
   // MARK: - Locations
@@ -84,7 +88,8 @@ package final class KeywordContext: Sendable {
       in: resource,
       context: context,
       inactiveKeywords: inactiveKeywords,
-      isFreeOfIdentifiers: self.isFreeOfIdentifiers || isFreeOfIdentifiers
+      isFreeOfIdentifiers: self.isFreeOfIdentifiers || isFreeOfIdentifiers,
+      linker: linker
     )
   }
 

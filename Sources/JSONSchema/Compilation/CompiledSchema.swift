@@ -39,6 +39,7 @@ final class CompiledSchema: Sendable {
   var documentURL: URL { base.url }
   var uri: URL { resource.uri }
   var isBoolean: Bool { verdict != nil }
+  var definitionCount: Int { rawSchema.object?[Keywords.Defs.name]?.object?.count ?? 0 }
 
   /// Compiles a schema and everything inside it.
   convenience init(
@@ -47,7 +48,8 @@ final class CompiledSchema: Sendable {
     in base: SchemaResource,
     context: Context,
     inactiveKeywords: KeywordOrders? = nil,
-    isFreeOfIdentifiers: Bool = false
+    isFreeOfIdentifiers: Bool = false,
+    linker: ReferenceLinker? = nil
   ) throws(SchemaIssue) {
     switch rawSchema {
     case .boolean(let verdict):
@@ -59,7 +61,8 @@ final class CompiledSchema: Sendable {
         in: base,
         context: context,
         inactiveKeywords: inactiveKeywords,
-        isFreeOfIdentifiers: isFreeOfIdentifiers
+        isFreeOfIdentifiers: isFreeOfIdentifiers,
+        linker: linker
       )
     default:
       throw .schemaShouldBeBooleanOrObject
@@ -95,7 +98,8 @@ final class CompiledSchema: Sendable {
     in base: SchemaResource,
     context: Context,
     inactiveKeywords inherited: KeywordOrders?,
-    isFreeOfIdentifiers: Bool
+    isFreeOfIdentifiers: Bool,
+    linker: ReferenceLinker?
   ) throws(SchemaIssue) {
     // Find out which keywords there are, so that they can be compiled in the order of the table.
     let table = context.dialect.keywordTable
@@ -136,7 +140,8 @@ final class CompiledSchema: Sendable {
       position: position,
       resource: resource,
       inactiveKeywords: inactive,
-      isFreeOfIdentifiers: isFreeOfIdentifiers
+      isFreeOfIdentifiers: isFreeOfIdentifiers,
+      linker: linker
     )
     var keywords: [any Keyword] = []
     keywords.reserveCapacity(known.count)

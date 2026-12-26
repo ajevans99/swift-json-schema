@@ -9,16 +9,19 @@ public struct Schema: ValidatableSchema {
     let context: Context
     /// Whether results can evaluate an instance again to describe the outcome.
     let isRepeatable: Bool
+    /// The anchors that evaluations know from the start.
+    let anchorVersion: Int
     /// What earlier evaluations found out, unless there are no references to find out about.
     let knowledge: LockIsolated<Knowledge>?
 
-    init(schema: CompiledSchema, context: Context) {
+    init(schema: CompiledSchema, context: Context, isLinked: Bool) {
       self.schema = schema
       self.context = context
       self.isRepeatable = context.hasOnlyPureFormatValidators
+      self.anchorVersion = context.dynamicAnchorVersion
       self.knowledge =
-        context.hasReferences
-        ? LockIsolated(Knowledge(anchorVersion: context.dynamicAnchorVersion)) : nil
+        isLinked || !context.hasReferences
+        ? nil : LockIsolated(Knowledge(anchorVersion: anchorVersion))
     }
   }
 
@@ -49,15 +52,20 @@ public struct Schema: ValidatableSchema {
   ) throws(SchemaIssue) {
     let resource = SchemaResource(uri: baseURI)
     let document = context.registerDocument(rawSchema, at: resource.url)
+    let linker = document != nil && location.isRoot ? ReferenceLinker() : nil
     let schema = try CompiledSchema(
       rawSchema,
       at: .root(location),
       in: resource,
-      context: context.borrowing()
+      context: context.borrowing(),
+      linker: linker
     )
-    // References find the parts of the document here instead of compiling them again.
-    if location.isRoot { document?.setCompiledSchema(schema) }
-    self.init(schema: schema, context: context)
+    if let document, let linker {
+      linker.finish(document, compiledAs: schema)
+      // References from elsewhere find the parts of the document here instead of compiling them.
+      document.setCompiledSchema(schema)
+    }
+    self.init(schema: schema, context: context, isLinked: linker?.isComplete ?? false)
   }
 
   public init(
@@ -95,8 +103,8 @@ public struct Schema: ValidatableSchema {
     )
   }
 
-  init(schema: CompiledSchema, context: Context) {
-    storage = Storage(schema: schema, context: context)
+  init(schema: CompiledSchema, context: Context, isLinked: Bool = false) {
+    storage = Storage(schema: schema, context: context, isLinked: isLinked)
   }
 
   /// Creates a schema that accepts everything or nothing.
@@ -149,8 +157,10 @@ public struct Schema: ValidatableSchema {
   func evaluate(_ instance: JSONValue, in evaluation: inout Evaluation) -> Evaluation.Outcome {
     withExtendedLifetime(storage) {
       guard let sharedKnowledge = storage.knowledge else {
-        // Without references, anchors don't matter.
-        evaluation.dynamicScope = DynamicScope(context: storage.schema.context, anchorVersion: 0)
+        evaluation.dynamicScope = DynamicScope(
+          context: storage.schema.context,
+          anchorVersion: storage.anchorVersion
+        )
         return storage.schema.evaluate(instance, in: &evaluation)
       }
 
