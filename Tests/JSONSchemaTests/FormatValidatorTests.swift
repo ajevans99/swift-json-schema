@@ -42,7 +42,16 @@ struct FormatValidatorTests {
 
   @Test(arguments: [
     ("test@example.com", true),
+    ("jörg@exämple.de", true),
+    ("a@b..c", true),
     ("invalid", false),
+    ("@example.com", false),
+    ("a@.com", false),
+    ("a@example.", false),
+    ("a@b@example.com", false),
+    ("a b@example.com", false),
+    ("a@example.com\r\n", false),
+    ("a\u{2028}b@example.com", false),
   ])
   func emailValidator(value: String, isValid: Bool) {
     let validator = EmailFormatValidator()
@@ -51,7 +60,16 @@ struct FormatValidatorTests {
 
   @Test(arguments: [
     ("example.com", true),
+    ("a-1.B-2", true),
+    (String(repeating: "a", count: 63) + ".b", true),
+    (String(repeating: "a", count: 64) + ".b", false),
     ("-invalid", false),
+    ("invalid-.com", false),
+    ("invalid..com", false),
+    ("invalid.", false),
+    ("under_score", false),
+    ("exämple.com", false),
+    ("", false),
   ])
   func hostnameValidator(value: String, isValid: Bool) {
     let validator = HostnameFormatValidator()
@@ -60,7 +78,15 @@ struct FormatValidatorTests {
 
   @Test(arguments: [
     ("192.168.0.1", true),
+    ("255.249.199.99", true),
     ("256.256.256.256", false),
+    ("1.2.3.256", false),
+    ("1.2.3.1000", false),
+    ("1.2.3.04", false),
+    ("1.2.3", false),
+    ("1.2.3.4.5", false),
+    ("1.2.3.4.", false),
+    ("1..3.4", false),
   ])
   func ipv4Validator(value: String, isValid: Bool) {
     let validator = IPv4FormatValidator()
@@ -78,7 +104,12 @@ struct FormatValidatorTests {
 
   @Test(arguments: [
     ("00000000-0000-0000-0000-000000000000", true),
+    ("123e4567-E89B-12d3-a456-426614174abF", true),
     ("not-a-uuid", false),
+    ("123e4567e89b-12d3-a456-4266141740000", false),
+    ("123e4567-e89b-12d3-a456-42661417400g", false),
+    ("123e4567-e89b-12d3-a456-4266141740000", false),
+    ("{23e4567-e89b-12d3-a456-42661417400}", false),
   ])
   func uuidValidator(value: String, isValid: Bool) {
     let validator = UUIDFormatValidator()
