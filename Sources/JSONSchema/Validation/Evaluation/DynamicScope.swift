@@ -143,8 +143,8 @@ struct DynamicScope {
   init() {}
 
   /// Creates a scope for schemas of a context that knows a version of its anchors.
-  init(context: Context, anchorVersion: Int) {
-    self.context = Unmanaged.passUnretained(context)
+  init(context: Unmanaged<Context>, anchorVersion: Int) {
+    self.context = context
     self.anchorVersion = anchorVersion
   }
 

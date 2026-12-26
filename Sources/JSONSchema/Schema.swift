@@ -7,6 +7,8 @@ public struct Schema: ValidatableSchema {
     /// Keeps the storage that the compiled schema borrows alive, unless this schema is cached in
     /// it.
     let context: Context
+    /// The context as the compiled schema knows it, which evaluations don't retain either.
+    let evaluationContext: Unmanaged<Context>
     /// Whether results can evaluate an instance again to describe the outcome.
     let isRepeatable: Bool
     /// The risks that are certain not to affect evaluations.
@@ -19,6 +21,7 @@ public struct Schema: ValidatableSchema {
     init(schema: CompiledSchema, context: Context, linker: ReferenceLinker?) {
       self.schema = schema
       self.context = context
+      self.evaluationContext = Unmanaged.passUnretained(schema.context)
       self.isRepeatable = context.hasOnlyPureFormatValidators
       self.excludedRisks = linker?.excludedRisks ?? []
       self.anchorVersion = context.dynamicAnchorVersion
@@ -245,10 +248,9 @@ public struct Schema: ValidatableSchema {
     _ body: (inout Evaluation) -> Result
   ) -> Result {
     withExtendedLifetime(storage) {
-      let context = storage.schema.context
       guard let sharedReferences = storage.references else {
         evaluation.dynamicScope = DynamicScope(
-          context: context,
+          context: storage.evaluationContext,
           anchorVersion: storage.anchorVersion
         )
         for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
@@ -258,9 +260,10 @@ public struct Schema: ValidatableSchema {
       evaluation.resolvedReferences = sharedReferences.read { $0 }
       let knownChangeCount = evaluation.resolvedReferences.changeCount
       evaluation.dynamicScope = DynamicScope(
-        context: context,
+        context: storage.evaluationContext,
         // Only asking for it now makes sure that it includes the anchors of the known targets.
-        anchorVersion: anchorVersion ?? context.dynamicAnchorVersion
+        anchorVersion: anchorVersion
+          ?? storage.evaluationContext._withUnsafeGuaranteedRef { $0.dynamicAnchorVersion }
       )
       for schema in enclosingSchemas { _ = evaluation.dynamicScope.enter(schema) }
       let result = body(&evaluation)
