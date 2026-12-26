@@ -22,7 +22,8 @@ public struct JSONArray<T: JSONSchemaComponent>: JSONSchemaComponent {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<[T.Output], ParseIssue> {
-    ParsingScope.withRoot(self, value: value) { parseItems(value) }
+    guard ParsingScope.current == nil else { return parseItems(value) }
+    return ParsingScope.withRoot(self, value: value) { parseItems(value) }
   }
 
   private func parseItems(_ value: JSONValue) -> Parsed<[T.Output], ParseIssue> {

@@ -107,7 +107,10 @@ enum ParsingScope {
 
   @TaskLocal static var propertyLocation: PropertyLocation?
 
-  @inline(__always)
+  /// Parses a value with the root component of a document.
+  ///
+  /// Components that check for a scope themselves first don't have to look up the types of the
+  /// closure for every value inside the document.
   static func withRoot<Component: JSONSchemaComponent, Result>(
     _ component: Component,
     value: JSONValue,

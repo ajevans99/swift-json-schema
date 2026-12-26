@@ -33,7 +33,8 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
   public init() where Props == EmptyPropertyCollection { self.init(with: {}) }
 
   public func parse(_ input: JSONValue) -> Parsed<Props.Output, ParseIssue> {
-    ParsingScope.withRoot(self, value: input) { parseProperties(input) }
+    guard ParsingScope.current == nil else { return parseProperties(input) }
+    return ParsingScope.withRoot(self, value: input) { parseProperties(input) }
   }
 
   private func parseProperties(_ input: JSONValue) -> Parsed<Props.Output, ParseIssue> {

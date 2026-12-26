@@ -21,7 +21,7 @@ extension JSONProperty {
     -> JSONPropertyComponents.FlatMapOptional<Self, Wrapped>
   where Value.Output == Wrapped? {
     // The output of the value already is what the property should have.
-    .init(upstream: self, parser: .direct { $0.parse($1, default: nil) })
+    .init(upstream: self, parser: .optional)
   }
 }
 
@@ -66,4 +66,10 @@ extension JSONPropertyComponents {
       }
     }
   }
+}
+
+extension JSONPropertyComponents.FlatMapOptional.Parser
+where Upstream: DirectPropertyComponent, Upstream.Value.Output == Wrapped? {
+  // Like ``CompactMap/Parser/required``, this knows the type of upstream as a whole.
+  static var optional: Self { .direct { $0.parse($1, default: nil) } }
 }

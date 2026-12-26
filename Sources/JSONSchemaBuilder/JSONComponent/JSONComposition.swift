@@ -47,7 +47,8 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      ParsingScope.withRoot(self, value: value) { parseBranches(value) }
+      guard ParsingScope.current == nil else { return parseBranches(value) }
+      return ParsingScope.withRoot(self, value: value) { parseBranches(value) }
     }
 
     private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
@@ -90,7 +91,8 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      ParsingScope.withRoot(self, value: value) { parseBranches(value) }
+      guard ParsingScope.current == nil else { return parseBranches(value) }
+      return ParsingScope.withRoot(self, value: value) { parseBranches(value) }
     }
 
     private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
@@ -145,7 +147,8 @@ public enum JSONComposition: Sendable {
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
-      ParsingScope.withRoot(self, value: value) { parseBranches(value) }
+      guard ParsingScope.current == nil else { return parseBranches(value) }
+      return ParsingScope.withRoot(self, value: value) { parseBranches(value) }
     }
 
     private func parseBranches(_ value: JSONValue) -> Parsed<Output, ParseIssue> {

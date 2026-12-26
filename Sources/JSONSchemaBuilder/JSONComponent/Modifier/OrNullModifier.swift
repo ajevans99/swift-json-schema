@@ -135,7 +135,8 @@ where Wrapped.Output == WrappedValue {
   }
 
   public func parse(_ value: JSONValue) -> Parsed<WrappedValue?, ParseIssue> {
-    ParsingScope.withRoot(self, value: value) { parseWrapped(value) }
+    guard ParsingScope.current == nil else { return parseWrapped(value) }
+    return ParsingScope.withRoot(self, value: value) { parseWrapped(value) }
   }
 
   private func parseWrapped(_ value: JSONValue) -> Parsed<WrappedValue?, ParseIssue> {

@@ -5,7 +5,7 @@ import JSONSchema
 /// This component is used to represent a key-value pair in a JSON object.
 /// The key is a `String` and the value is a ``JSONSchemaComponent``.
 /// Empty strings are valid property names and are emitted like any other key.
-public struct JSONProperty<Value: JSONSchemaComponent>: JSONPropertyComponent {
+public struct JSONProperty<Value: JSONSchemaComponent>: DirectPropertyComponent {
   public let key: String
   public let isRequired = false
   public let value: Value
@@ -46,7 +46,6 @@ public struct JSONProperty<Value: JSONSchemaComponent>: JSONPropertyComponent {
     }
   }
 
-  /// Parses the property without wrapping the output of its value into an optional.
   func parse(
     _ input: [JSONKey: JSONValue],
     default missingOutput: Value.Output
@@ -56,11 +55,7 @@ public struct JSONProperty<Value: JSONSchemaComponent>: JSONPropertyComponent {
     return parse(jsonValue, named: name)
   }
 
-  /// Parses the property if it is there, without wrapping the output of its value into an
-  /// optional.
-  private func parseRequired(
-    _ input: [JSONKey: JSONValue]
-  ) -> Parsed<Value.Output, ParseIssue> {
+  func parseRequired(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output, ParseIssue> {
     let name = JSONKey(key)
     guard let jsonValue = input[name] else { return Self.missing(key) }
     return parse(jsonValue, named: name)
@@ -88,6 +83,18 @@ public struct JSONProperty<Value: JSONSchemaComponent>: JSONPropertyComponent {
   /// This method will mark the property as required and will validate as `.error` if the key is not present in the input value.
   public func required() -> JSONPropertyComponents.CompactMap<Self, Value.Output> {
     // CompactMap type will also wrap property as `isRequired = true`
-    .init(upstream: self, parser: .direct { $0.parseRequired($1) })
+    .init(upstream: self, parser: .required)
   }
+}
+
+/// A property that can be parsed without wrapping the output of its value into an optional.
+protocol DirectPropertyComponent: JSONPropertyComponent {
+  /// Parses the property if it is there.
+  func parseRequired(_ input: [JSONKey: JSONValue]) -> Parsed<Value.Output, ParseIssue>
+
+  /// Parses the property, which has a default output if it isn't there.
+  func parse(
+    _ input: [JSONKey: JSONValue],
+    default missingOutput: Value.Output
+  ) -> Parsed<Value.Output, ParseIssue>
 }

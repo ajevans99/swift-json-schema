@@ -35,7 +35,8 @@ extension JSONComponents {
     public func parse(
       _ input: JSONValue
     ) -> Parsed<(Base.Output, CapturedPropertyNames<Names.Output>), ParseIssue> {
-      ParsingScope.withRoot(self, value: input) { parseProperties(input) }
+      guard ParsingScope.current == nil else { return parseProperties(input) }
+      return ParsingScope.withRoot(self, value: input) { parseProperties(input) }
     }
 
     private func parseProperties(

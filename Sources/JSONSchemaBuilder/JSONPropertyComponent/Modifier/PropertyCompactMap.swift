@@ -55,3 +55,10 @@ extension JSONPropertyComponents {
     }
   }
 }
+
+extension JSONPropertyComponents.CompactMap.Parser
+where Upstream: DirectPropertyComponent, NewOutput == Upstream.Value.Output {
+  // Here, the closure knows the type of upstream as a whole. A closure in a method of upstream
+  // would only know what that is made of, and look the type up for every value.
+  static var required: Self { .direct { $0.parseRequired($1) } }
+}
