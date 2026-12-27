@@ -32,6 +32,28 @@ struct MissingPropertiesTests {
     )
   }
 
+  /// Names that only differ in how they are encoded, or that contain the end of a message, can
+  /// lead to the same one.
+  @Test func dependentRequiredReportsEachMessageOnce() throws {
+    let separator = "' is missing, which is required when '"
+    let schema = try Schema(
+      rawSchema: [
+        "dependentRequired": [
+          "a": ["\u{e9}", "e\u{301}", .string("b\(separator)x")],
+          .init("x\(separator)a"): ["b"],
+        ]
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    let result = schema.validate(["a": 1, .init("x\(separator)a"): 1])
+    #expect(
+      result.errors?.map(\.message) == [
+        "Property '\u{e9}\(separator)a' is present",
+        "Property 'b\(separator)x\(separator)a' is present",
+      ]
+    )
+  }
+
   @Test func aNameListedTwiceIsReportedOnce() throws {
     let required = try Schema(instance: #"{"required":["b","b"]}"#)
     #expect(required.validate([:]).errors?.map(\.message) == ["Required property 'b' is missing"])

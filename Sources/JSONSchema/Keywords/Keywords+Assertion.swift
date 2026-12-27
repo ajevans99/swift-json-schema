@@ -880,6 +880,8 @@ extension Keywords {
     package var role: KeywordRole { .check(self) }
 
     private let dependencies: OrderedDictionary<JSONKey, [JSONKey]>
+    /// Whether it is certain that each missing property has a message of its own.
+    private let hasDistinctMessages: Bool
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -893,6 +895,10 @@ extension Keywords {
             return (key, array)
           } ?? []
       )
+      self.hasDistinctMessages = dependencies.allSatisfy { name, dependentKeys in
+        name.isPlain && dependentKeys.allSatisfy(\.isPlain)
+          && (dependentKeys.count < 2 || Set(dependentKeys).count == dependentKeys.count)
+      }
     }
 
     package func accepts(_ instance: JSONValue) -> Bool {
@@ -920,8 +926,17 @@ extension Keywords {
           )
         }
       }
-      return evaluation.fail(self, missingProperties: issues)
+      guard hasDistinctMessages else { return evaluation.fail(self, missingProperties: issues) }
+      for issue in issues { _ = evaluation.fail(self, issue) }
+      return .invalid
     }
+  }
+}
+
+extension JSONKey {
+  /// Whether the name has no other spelling, and no quote that makes it look like it ends earlier.
+  fileprivate var isPlain: Bool {
+    rawValue.utf8.allSatisfy { $0 < 0x80 && $0 != UInt8(ascii: "'") }
   }
 }
 
