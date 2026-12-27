@@ -14,14 +14,15 @@ package enum Keywords {
 
     func processIdentifier(into context: inout Context) { context.dialect = .draft2020_12 }
 
-    func resolvedVocabularies() -> Set<String>? {
+    /// The `$vocabulary` of the meta-schema this keyword names, which governs `schema`.
+    ///
+    /// A meta-schema that names itself is governed by its own `$vocabulary`.
+    func metaSchemaVocabulary(for schema: JSONValue.Object) -> Vocabulary? {
       guard let schemaURI = value.string else { return nil }
-      if let rawSchema = context.context.remoteSchemaStorage[schemaURI],
-        let vocabObject = rawSchema.object?[Vocabulary.name]?.object
-      {
-        return Set(vocabObject.keys.map(\.rawValue))
-      }
-      return nil
+      let metaSchema =
+        context.context.remoteSchemaStorage[schemaURI]?.object
+        ?? (schema[Identifier.name]?.string == schemaURI ? schema : nil)
+      return metaSchema?[Vocabulary.name].map { Vocabulary(value: $0, context: context) }
     }
   }
 

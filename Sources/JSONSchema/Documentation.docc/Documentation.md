@@ -182,6 +182,11 @@ print(schemaCheck.isValid)
 ```
 
 ``Dialect`` controls keywords and vocabulary behavior; the built-in dialect is Draft 2020-12.
+To use a custom meta-schema's `$vocabulary`, supply that meta-schema as a remote schema and name it
+in `$schema`. Constructing a `Schema` throws if the meta-schema requires an unsupported vocabulary.
+A schema's own `$vocabulary` doesn't affect how that schema validates instances, unless it names
+itself in `$schema`.
+
 The repository includes the official JSON Schema Test Suite, and the README's Bowtie badge
 links to the published compliance report.
 

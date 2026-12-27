@@ -4,145 +4,150 @@ import Testing
 @testable import JSONSchema
 
 struct VocabularyTests {
-  @Test func testCustomVocabularies() throws {
-    // Test schema with custom vocabularies - required one should fail
-    let schemaWithCustomRequired = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": {
-              "https://json-schema.org/draft/2020-12/vocab/core": true,
-              "https://example.com/custom-vocabulary": true
-          },
-          "type": "string"
-      }
-      """
+  private static let core = "https://json-schema.org/draft/2020-12/vocab/core"
+  private static let validation = "https://json-schema.org/draft/2020-12/vocab/validation"
+  private static let custom = "https://example.com/vocab"
+  private static let metaSchemaURI = "https://example.com/meta"
 
-    let jsonData = schemaWithCustomRequired.data(using: .utf8)!
-    let rawSchema = try JSONDecoder().decode(JSONValue.self, from: jsonData)
-
-    #expect(
-      throws: SchemaIssue.unsupportedRequiredVocabulary("https://example.com/custom-vocabulary")
-    ) {
-      _ = try Schema(rawSchema: rawSchema, context: .init(dialect: .draft2020_12))
-    }
-
-    // Test schema with custom vocabularies - optional one should succeed
-    let schemaWithCustomOptional = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": {
-              "https://json-schema.org/draft/2020-12/vocab/core": true,
-              "https://example.com/custom-vocabulary": false,
-              "https://another.example.com/optional-vocab": false
-          },
-          "type": "string"
-      }
-      """
-
-    let jsonData2 = schemaWithCustomOptional.data(using: .utf8)!
-    let rawSchema2 = try JSONDecoder().decode(JSONValue.self, from: jsonData2)
-
-    // Should not throw because custom vocabularies are optional
-    let schema = try Schema(rawSchema: rawSchema2, context: .init(dialect: .draft2020_12))
-    let result = schema.validate(JSONValue.string("test"))
-    #expect(result.isValid)
-  }
-  @Test func testVocabularyBasic() throws {
-    let schemaWithVocabulary = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": {
-              "https://json-schema.org/draft/2020-12/vocab/core": true,
-              "https://json-schema.org/draft/2020-12/vocab/validation": true
-          },
-          "type": "string"
-      }
-      """
-
-    let jsonData = schemaWithVocabulary.data(using: .utf8)!
-    let rawSchema = try JSONDecoder().decode(JSONValue.self, from: jsonData)
-
-    let schema = try Schema(rawSchema: rawSchema, context: .init(dialect: .draft2020_12))
-    let result = schema.validate(JSONValue.string("test"))
-    #expect(result.isValid)
+  /// A schema whose `$schema` names a meta-schema that declares `vocabulary`.
+  private func schema(
+    _ rawSchema: JSONValue = ["$schema": .string(metaSchemaURI), "type": "string"],
+    governedBy vocabulary: JSONValue
+  ) throws -> Schema {
+    try Schema(
+      rawSchema: rawSchema,
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: [Self.metaSchemaURI: ["$vocabulary": vocabulary]]
+      )
+    )
   }
 
-  @Test func testVocabularyWithUnknownRequired() throws {
-    let schemaWithUnknownVocabulary = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": {
-              "https://json-schema.org/draft/2020-12/vocab/core": true,
-              "https://unknown-vocab.example.com/vocab": true
-          },
-          "type": "string"
-      }
-      """
+  // MARK: Vocabularies from the meta-schema named in `$schema`
 
-    let jsonData = schemaWithUnknownVocabulary.data(using: .utf8)!
-    let rawSchema = try JSONDecoder().decode(JSONValue.self, from: jsonData)
+  @Test func metaSchemaVocabulariesSelectKeywords() throws {
+    let withValidation = try schema(governedBy: [
+      Self.core: true, Self.validation: true,
+    ])
+    #expect(withValidation.validate("test").isValid)
+    #expect(!withValidation.validate(1).isValid)
 
-    #expect(
-      throws: SchemaIssue.unsupportedRequiredVocabulary("https://unknown-vocab.example.com/vocab")
-    ) {
-      _ = try Schema(rawSchema: rawSchema, context: .init(dialect: .draft2020_12))
+    let withoutValidation = try schema(governedBy: [Self.core: true])
+    #expect(withoutValidation.validate(1).isValid)
+  }
+
+  @Test func unsupportedRequiredVocabularyIsRefused() {
+    #expect(throws: SchemaIssue.unsupportedRequiredVocabulary(Self.custom)) {
+      try schema(governedBy: [Self.core: true, Self.custom: true])
     }
   }
 
-  @Test func testVocabularyWithUnknownOptional() throws {
-    let schemaWithOptionalVocabulary = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": {
-              "https://json-schema.org/draft/2020-12/vocab/core": true,
-              "https://unknown-vocab.example.com/vocab": false
-          },
-          "type": "string"
-      }
-      """
-
-    let jsonData = schemaWithOptionalVocabulary.data(using: .utf8)!
-    let rawSchema = try JSONDecoder().decode(JSONValue.self, from: jsonData)
-
-    // Should not throw because unknown vocabulary is optional
-    let schema = try Schema(rawSchema: rawSchema, context: .init(dialect: .draft2020_12))
-    let result = schema.validate(JSONValue.string("test"))
-    #expect(result.isValid)
+  @Test func unsupportedOptionalVocabularyIsIgnored() throws {
+    let schema = try schema(governedBy: [
+      Self.core: true, Self.validation: true, Self.custom: false,
+    ])
+    #expect(schema.validate("test").isValid)
+    #expect(!schema.validate(1).isValid)
   }
 
-  @Test func testVocabularyInvalidFormat() throws {
-    let schemaWithInvalidVocabulary = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": "not an object",
-          "type": "string"
-      }
-      """
-
-    let jsonData = schemaWithInvalidVocabulary.data(using: .utf8)!
-    let rawSchema = try JSONDecoder().decode(JSONValue.self, from: jsonData)
-
+  @Test(arguments: ["not an object", [core: "not a boolean"]] as [JSONValue])
+  func malformedMetaSchemaVocabularyIsRefused(vocabulary: JSONValue) {
     #expect(throws: SchemaIssue.invalidVocabularyFormat) {
-      _ = try Schema(rawSchema: rawSchema, context: .init(dialect: .draft2020_12))
+      try schema(governedBy: vocabulary)
     }
   }
 
-  @Test func testVocabularyInvalidValueFormat() throws {
-    let schemaWithInvalidValue = """
-      {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$vocabulary": {
-              "https://json-schema.org/draft/2020-12/vocab/core": "not a boolean"
-          },
-          "type": "string"
-      }
-      """
-
-    let jsonData = schemaWithInvalidValue.data(using: .utf8)!
-    let rawSchema = try JSONDecoder().decode(JSONValue.self, from: jsonData)
-
-    #expect(throws: SchemaIssue.invalidVocabularyFormat) {
-      _ = try Schema(rawSchema: rawSchema, context: .init(dialect: .draft2020_12))
+  @Test func metaSchemaThatNamesItselfIsGovernedByItsOwnVocabulary() throws {
+    func metaSchema(_ vocabulary: JSONValue) throws -> Schema {
+      try Schema(
+        rawSchema: [
+          "$id": .string(Self.metaSchemaURI),
+          "$schema": .string(Self.metaSchemaURI),
+          "$vocabulary": vocabulary,
+          "type": "string",
+        ],
+        context: Context(dialect: .draft2020_12)
+      )
     }
+    #expect(try metaSchema([Self.core: true]).validate(1).isValid)
+    #expect(throws: SchemaIssue.unsupportedRequiredVocabulary(Self.custom)) {
+      try metaSchema([Self.custom: true])
+    }
+  }
+
+  @Test func referencedDocumentWithUnsupportedVocabularyIsAnError() throws {
+    let schema = try Schema(
+      rawSchema: ["$ref": "https://example.com/document"],
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: [
+          "https://example.com/document": ["$schema": .string(Self.metaSchemaURI)],
+          Self.metaSchemaURI: ["$vocabulary": [Self.custom: true]],
+        ]
+      )
+    )
+    let error = try #require(schema.validate("test").errors?.first)
+    #expect(error.keyword == "$ref")
+    #expect(error.message.contains(Self.custom))
+  }
+
+  @Test func embeddedSchemaWithUnsupportedVocabularyKeepsItsSupportedKeywords() throws {
+    let schema = try schema(
+      ["properties": ["value": ["$schema": .string(Self.metaSchemaURI), "type": "string"]]],
+      governedBy: [Self.validation: true, Self.custom: true]
+    )
+    #expect(schema.validate(["value": "test"]).isValid)
+    #expect(!schema.validate(["value": 1]).isValid)
+  }
+
+  // MARK: `$vocabulary` in a schema that isn't being processed as a meta-schema
+
+  private static let ownVocabularies: [JSONValue] = [
+    [custom: true],
+    [core: true],
+    "not an object",
+  ]
+
+  @Test(arguments: ownVocabularies)
+  func ownVocabularyIsIgnored(vocabulary: JSONValue) throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$schema": .string(Dialect.draft2020_12.rawValue),
+        "$vocabulary": vocabulary,
+        "type": "object",
+        "properties": ["a": ["type": "string"]],
+        "required": ["a"],
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    #expect(schema.validate(["a": "test"]).isValid)
+    #expect(schema.validate([:]).errors?.map(\.keyword) == ["required"])
+    #expect(schema.validate(["a": 1]).errors?.map(\.keyword) == ["properties"])
+  }
+
+  @Test(arguments: ownVocabularies)
+  func ownVocabularyIsIgnoredInReferencedMetaSchema(vocabulary: JSONValue) throws {
+    let schema = try Schema(
+      rawSchema: ["$ref": .string(Self.metaSchemaURI)],
+      context: Context(
+        dialect: .draft2020_12,
+        remoteSchema: [
+          Self.metaSchemaURI: ["$vocabulary": vocabulary, "type": "object", "required": ["a"]]
+        ]
+      )
+    )
+    #expect(schema.validate(["a": 1]).isValid)
+    let error = try #require(schema.validate([:]).errors?.first)
+    #expect(error.errors?.map(\.keyword) == ["required"])
+  }
+
+  @Test(arguments: ownVocabularies)
+  func ownVocabularyIsIgnoredInSubschema(vocabulary: JSONValue) throws {
+    let schema = try Schema(
+      rawSchema: ["properties": ["value": ["$vocabulary": vocabulary, "type": "string"]]],
+      context: Context(dialect: .draft2020_12)
+    )
+    #expect(schema.validate(["value": "test"]).isValid)
+    #expect(!schema.validate(["value": 1]).isValid)
   }
 }

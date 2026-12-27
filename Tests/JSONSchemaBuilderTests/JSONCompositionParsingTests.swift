@@ -399,11 +399,19 @@ struct JSONCompositionParsingTests {
       JSONString().minLength(5).map { UnionValue.long($0) }
       JSONString().maxLength(3).map { UnionValue.short($0) }
     }
-    schema.schemaValue["$vocabulary"] = [
-      "https://json-schema.org/draft/2020-12/vocab/core": true,
-      "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-    ]
-    #expect(try schema.parseAndValidate("hi") == .long("hi"))
+    schema.schemaValue["$schema"] = "https://example.com/no-validation"
+    let context = Context(
+      dialect: .draft2020_12,
+      remoteSchema: [
+        "https://example.com/no-validation": [
+          "$vocabulary": [
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+          ]
+        ]
+      ]
+    )
+    #expect(try schema.parseAndValidate("hi", validationContext: context) == .long("hi"))
   }
 
   @Test func allOfProjectionPreservesNestedUnionParsingAndOriginalValidation() throws {
