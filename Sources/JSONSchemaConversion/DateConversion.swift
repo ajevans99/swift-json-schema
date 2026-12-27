@@ -45,21 +45,20 @@ public struct TimeConversion: Schemable {
   public static var schema: some JSONSchemaComponent<DateComponents> {
     JSONString()
       .format("time")
-      .compactMap { value -> DateComponents? in
-        if let date = DateReader.time(value) ?? formattedTime(value) {
-          var calendar = Calendar(identifier: .gregorian)
-          guard let timeZone = TimeZone(secondsFromGMT: 0) else {
-            return nil
-          }
-          calendar.timeZone = timeZone
-          return calendar.dateComponents(
-            [.hour, .minute, .second, .nanosecond, .timeZone],
-            from: date
-          )
-        }
-        return nil
+      .compactMap { value in
+        (DateReader.time(value) ?? formattedTime(value))
+          .map { calendar.dateComponents(components, from: $0) }
       }
   }
+
+  private static let components: Set<Calendar.Component> = [
+    .hour, .minute, .second, .nanosecond, .timeZone,
+  ]
+  private static let calendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    return calendar
+  }()
 
   /// Basic ISO8601 time parsing (hh:mm:ss(.sss)?(Z|+hh:mm)?)
   private static func formattedTime(_ value: String) -> Date? {
