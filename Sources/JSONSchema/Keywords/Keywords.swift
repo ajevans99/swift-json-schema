@@ -1,3 +1,5 @@
+import Foundation
+
 /// Namespace for `Keyword` definitions.
 package enum Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-the-schema-keyword
@@ -19,10 +21,29 @@ package enum Keywords {
     /// A meta-schema that names itself is governed by its own `$vocabulary`.
     func metaSchemaVocabulary(for schema: JSONValue.Object) -> Vocabulary? {
       guard let schemaURI = value.string else { return nil }
-      let metaSchema =
-        context.context.remoteSchemaStorage[schemaURI]?.object
-        ?? (schema[Identifier.name]?.string == schemaURI ? schema : nil)
-      return metaSchema?[Vocabulary.name].map { Vocabulary(value: $0, context: context) }
+      let vocabulary =
+        if let metaSchema = context.context.remoteSchemaStorage[schemaURI] {
+          metaSchema.object?[Vocabulary.name]
+        } else if let ownVocabulary = schema[Vocabulary.name], names(schema, as: schemaURI) {
+          ownVocabulary
+        } else {
+          nil as JSONValue?
+        }
+      return vocabulary.map { Vocabulary(value: $0, context: context) }
+    }
+
+    /// Whether `schemaURI` identifies `schema`, by its `$id` or by the URI it was loaded from.
+    private func names(_ schema: JSONValue.Object, as schemaURI: String) -> Bool {
+      let resource: URL? =
+        if let id = schema[Identifier.name]?.string {
+          URL(string: id, relativeTo: context.uri)
+        } else {
+          context.location.dropLast().isRoot ? context.uri : nil
+        }
+      guard let resource = resource?.withoutFragment,
+        let metaSchema = URL(string: schemaURI)?.withoutFragment
+      else { return false }
+      return resource.absoluteString == metaSchema.absoluteString
     }
   }
 
