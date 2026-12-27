@@ -93,7 +93,7 @@ public struct PropertyTuple<each Property: JSONPropertyComponent>: PropertyColle
   }
 
   public var schemaValue: SchemaValue {
-    var output = SchemaValue.object([:])
+    var output = JSONValue.Object(minimumCapacity: boxes.count)
     var index = 0
     // The natural `for x in repeat each property { … }` form crashes
     // SwiftPM tests at runtime under Swift 6.1.x (codegen bug, fixed in
@@ -101,10 +101,10 @@ public struct PropertyTuple<each Property: JSONPropertyComponent>: PropertyColle
     func addSchema<Prop: JSONPropertyComponent>(of type: Prop.Type) {
       let box = box(at: index, for: type)
       index += 1
-      output[box.property.key] = box.property.value.schemaValue.value
+      output[JSONKey(box.property.key)] = box.property.value.schemaValue.value
     }
     repeat addSchema(of: (each Property).self)
-    return output
+    return .object(output)
   }
 
   public var requiredKeys: [String] {

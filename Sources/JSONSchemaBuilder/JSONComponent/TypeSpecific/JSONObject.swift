@@ -18,15 +18,16 @@ public struct JSONObject<Props: PropertyCollection>: JSONSchemaComponent {
   public init(@JSONPropertySchemaBuilder with properties: () -> Props) {
     self.properties = properties()
 
-    schemaValue[Keywords.TypeKeyword.name] = .string(JSONType.object.rawValue)
+    var keywords = JSONValue.Object(minimumCapacity: 4)
+    keywords[JSONKey(Keywords.TypeKeyword.name)] = .string(JSONType.object.rawValue)
     let requiredKeys = self.properties.requiredKeys
     if !requiredKeys.isEmpty {
-      schemaValue[Keywords.Required.name] = .array(requiredKeys.map { .string($0) })
+      keywords[JSONKey(Keywords.Required.name)] = .array(requiredKeys.map { .string($0) })
     }
-    let propertiesValue = self.properties.schemaValue
-    if propertiesValue.object?.isEmpty == false {
-      schemaValue[Keywords.Properties.name] = propertiesValue.value
+    if case .object(let properties) = self.properties.schemaValue, !properties.isEmpty {
+      keywords[JSONKey(Keywords.Properties.name)] = .object(properties)
     }
+    schemaValue = .object(keywords)
   }
 
   /// Creates a new `JSONObject` with no property requirements.

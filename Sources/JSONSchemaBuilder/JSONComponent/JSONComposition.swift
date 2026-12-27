@@ -41,9 +41,10 @@ public enum JSONComposition: Sendable {
         Output
       >]
     ) {
+      let branches = builder()
       // Converting the whole array would cast every element while the program runs.
-      components = builder().map { $0 }
-      schemaValue[Keywords.AnyOf.name] = .array(components.map(\.schemaValue.value))
+      components = branches.map { $0 }
+      schemaValue[Keywords.AnyOf.name] = .array(branches.map { $0.schemaValue.value })
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
@@ -94,9 +95,10 @@ public enum JSONComposition: Sendable {
         Output
       >]
     ) {
+      let branches = builder()
       // Converting the whole array would cast every element while the program runs.
-      components = builder().map { $0 }
-      schemaValue[Keywords.AllOf.name] = .array(components.map(\.schemaValue.value))
+      components = branches.map { $0 }
+      schemaValue[Keywords.AllOf.name] = .array(branches.map { $0.schemaValue.value })
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {
@@ -152,9 +154,10 @@ public enum JSONComposition: Sendable {
         Output
       >]
     ) {
+      let branches = builder()
       // Converting the whole array would cast every element while the program runs.
-      components = builder().map { $0 }
-      schemaValue[Keywords.OneOf.name] = .array(components.map(\.schemaValue.value))
+      components = branches.map { $0 }
+      schemaValue[Keywords.OneOf.name] = .array(branches.map { $0.schemaValue.value })
     }
 
     public func parse(_ value: JSONValue) -> Parsed<Output, ParseIssue> {

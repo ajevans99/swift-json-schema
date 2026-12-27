@@ -28,6 +28,14 @@ Use `schema.schemaValue` to inspect the generated JSON Schema, or
 Use `parseAndValidate` when you need both a typed result and JSON Schema
 validation. See <doc:Validation> for the distinction between parsing and validation.
 
+Each use of `Person.schema` puts the schema together again, which can take longer than parsing a
+small value with it. If you parse many values, keep it in a constant:
+
+```swift
+let schema = Person.schema
+let people = try lines.map { try schema.parseAndValidate(instance: $0) }
+```
+
 For structs and classes, the macro includes explicitly typed, non-static stored
 properties in declaration order. It skips computed properties. The generated
 schema calls `Type.init`, so an initializer must accept exactly the included
