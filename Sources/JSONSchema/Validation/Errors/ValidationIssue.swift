@@ -81,31 +81,13 @@ extension ValidationIssue {
     }
   }
 
-  func makeValidationError(
-    keyword: String,
-    keywordLocation: JSONPointer,
-    absoluteKeywordLocation: URL?,
-    instanceLocation: JSONPointer
-  ) -> ValidationError {
+  /// The message of an error about the issue, and the errors that it lists.
+  var errorContents: (message: String, errors: [ValidationError]?) {
     switch self {
     case .keywordFailure(let keyword, let errors):
-      .init(
-        keyword: keyword,
-        message: "Validation failed for keyword '\(keyword)'",
-        keywordLocation: keywordLocation,
-        absoluteKeywordLocation: absoluteKeywordLocation,
-        instanceLocation: instanceLocation,
-        errors: errors
-      )
+      ("Validation failed for keyword '\(keyword)'", errors)
     case .referenceValidationFailure(let ref, let errors):
-      .init(
-        keyword: keyword,
-        message: "Validation failed during reference validation '\(ref)'",
-        keywordLocation: keywordLocation,
-        absoluteKeywordLocation: absoluteKeywordLocation,
-        instanceLocation: instanceLocation,
-        errors: errors
-      )
+      ("Validation failed during reference validation '\(ref)'", errors)
     case .evaluationFailed(let errors),
       .allOfFailed(let errors),
       .anyOfFailed(let errors),
@@ -114,22 +96,9 @@ extension ValidationIssue {
       .invalidDependentSchema(_, let errors),
       .unevaluatedItemsFailed(let errors),
       .unevaluatedPropertyFailed(let errors):
-      .init(
-        keyword: keyword,
-        message: description,
-        keywordLocation: keywordLocation,
-        absoluteKeywordLocation: absoluteKeywordLocation,
-        instanceLocation: instanceLocation,
-        errors: errors
-      )
+      (description, errors)
     default:
-      .init(
-        keyword: keyword,
-        message: description,
-        keywordLocation: keywordLocation,
-        absoluteKeywordLocation: absoluteKeywordLocation,
-        instanceLocation: instanceLocation
-      )
+      (description, nil)
     }
   }
 }

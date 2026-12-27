@@ -175,7 +175,7 @@ package struct SchemaEvaluation: Sendable {
 /// reference counts of everything inside the compiled one, which threads would compete for.
 package struct SchemaMatches: Sendable {
   /// The schemas that compiled ones were compared with last.
-  private var schemas = IdentityTable<JSONValue>()
+  private var schemas = NumberTable<JSONValue>()
   /// Keeps the identities of the compiled ones unique.
   private var compiledSchemas: [CompiledSchema] = []
 
@@ -404,8 +404,8 @@ private final class SchemaRecording: Sendable {
     _ recorded: Evaluation.RecordedEvaluation,
     in root: Schema,
     paths: ContiguousArray<EvaluationLog.PathStep>,
-    instance: InstanceLocations.Location,
-    locations: inout InstanceLocations
+    instance: InstanceLocations<JSONPointer>.Location,
+    locations: inout InstanceLocations<JSONPointer>
   ) {
     var log = recorded.log
     log.paths = paths
@@ -420,8 +420,8 @@ private final class SchemaRecording: Sendable {
           root: root,
           schema: recorded.schema,
           instance: instance.instance,
-          rootLocation: instance.pointer,
-          instanceLocation: locations[recorded.path].pointer,
+          rootLocation: instance.name,
+          instanceLocation: locations[recorded.path].name,
           log: log
         ),
         outcome: recorded.outcome

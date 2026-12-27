@@ -28,172 +28,307 @@ public struct ValidationOutputConfiguration: Sendable, Equatable {
   public static let verbose = ValidationOutputConfiguration(level: .verbose)
 }
 
-private struct ValidationOutputUnit {
-  let valid: Bool
-  let keywordLocation: String
-  let absoluteKeywordLocation: URL?
-  let instanceLocation: String
-  let error: String?
-  let errors: [ValidationOutputUnit]?
-  let annotations: [AnyAnnotationWrapper]?
-
-  static func makeBasic(from result: ValidationResult) -> ValidationOutputUnit {
-    var leaves: [ValidationOutputUnit] = []
-    appendLeaves(of: result.errors ?? [], to: &leaves)
-    let flattenedErrors = leaves.isEmpty ? nil : leaves
-
-    return ValidationOutputUnit(
-      valid: result.isValid,
-      keywordLocation: result.keywordLocation.jsonPointerString,
-      absoluteKeywordLocation: result.absoluteKeywordLocation,
-      instanceLocation: result.instanceLocation.jsonPointerString,
-      error: (result.isValid || flattenedErrors != nil) ? nil : basicFallbackMessage(for: result),
-      errors: flattenedErrors,
-      annotations: annotations(from: result)
-    )
+extension ValidationResult {
+  public func renderedOutput(level: ValidationOutputLevel) throws -> JSONValue {
+    guard level != .flag else { return .boolean(isValid) }
+    if let report = recordedReport, let log = report.log {
+      var renderer = OutputRenderer(LoggedFindings(report, log: log))
+      return renderer.render(self, level: level)
+    }
+    var renderer = OutputRenderer(ListedFindings(result: self))
+    return renderer.render(self, level: level)
   }
 
-  static func makeDetailed(from result: ValidationResult) -> ValidationOutputUnit {
-    let verboseUnit = makeVerbose(from: result)
-    return condense(verboseUnit, isRoot: true) ?? verboseUnit
+  public func renderedOutput(configuration: ValidationOutputConfiguration) throws -> JSONValue {
+    try renderedOutput(level: configuration.level)
   }
 
-  static func makeVerbose(from result: ValidationResult) -> ValidationOutputUnit {
-    let nestedErrors: [ValidationOutputUnit]? = {
-      guard let errors = result.errors, !errors.isEmpty else { return nil }
-      return errors.map { makeTree(from: $0) }
-    }()
+  /// The annotations as JSON, with members that match ``AnyAnnotationWrapper/encode(to:)``.
+  var annotationsJSONValue: JSONValue? {
+    guard let report = recordedReport, let log = report.log else {
+      return ListedFindings(result: self).annotations().map { .array($0) }
+    }
+    var findings = LoggedFindings(report, log: log)
+    return findings.annotations().map { .array($0) }
+  }
+}
 
-    return ValidationOutputUnit(
-      valid: result.isValid,
-      keywordLocation: result.keywordLocation.jsonPointerString,
-      absoluteKeywordLocation: result.absoluteKeywordLocation,
-      instanceLocation: result.instanceLocation.jsonPointerString,
-      error: result.isValid || (nestedErrors != nil && !(nestedErrors?.isEmpty ?? true))
-        ? nil
-        : basicFallbackMessage(for: result),
-      errors: nestedErrors,
-      annotations: annotations(from: result)
-    )
+/// The errors and annotations of a result, as far as output formats show them.
+///
+/// Not copyable, so that what it remembers about locations is never copied either.
+private protocol Findings: ~Copyable {
+  associatedtype Failure
+
+  var failures: [Failure] { get }
+  /// The failures that caused another one. Only errors without a cause have a message.
+  func causes(of failure: Failure) -> [Failure]
+  mutating func message(for failure: Failure) -> String
+  mutating func location(of failure: Failure) -> OutputLocation
+
+  mutating func annotations() -> [JSONValue]?
+}
+
+/// Where a keyword found out something about an instance.
+private struct OutputLocation {
+  let keyword: String
+  let absoluteKeyword: String?
+  let instance: String
+}
+
+/// Makes the objects for errors or annotations. Each shares the names of its members with the ones
+/// before it, unless it has other ones.
+private struct OutputObjects {
+  /// The name of the member that comes after the location.
+  private let contentName: JSONKey
+  private let isError: Bool
+  /// The first object with the same members, or one with a place for each value once there are more.
+  private var template: JSONValue.Object?
+  private var isFirst = true
+
+  init(errorsWith contentName: JSONKey) {
+    self.contentName = contentName
+    self.isError = true
   }
 
-  /// Appends the errors that no others caused.
-  private static func appendLeaves(
-    of errors: [ValidationError],
-    to units: inout [ValidationOutputUnit]
-  ) {
-    for error in errors {
-      if let nested = error.errors, !nested.isEmpty {
-        appendLeaves(of: nested, to: &units)
-      } else {
-        units.append(leaf(from: error))
+  init(annotationsWith contentName: JSONKey) {
+    self.contentName = contentName
+    self.isError = false
+  }
+
+  mutating func make(at location: OutputLocation, _ content: JSONValue) -> JSONValue {
+    let count = (isError ? 4 : 3) + (location.absoluteKeyword == nil ? 0 : 1)
+    guard var object = template, object.count == count else {
+      var object = JSONValue.Object(minimumCapacity: count)
+      if isError { object["valid"] = false }
+      object["keywordLocation"] = .string(location.keyword)
+      if let absoluteKeyword = location.absoluteKeyword {
+        object["absoluteKeywordLocation"] = .string(absoluteKeyword)
       }
+      object["instanceLocation"] = .string(location.instance)
+      object[contentName] = content
+      template = object
+      isFirst = true
+      return .object(object)
     }
-  }
 
-  static func makeTree(from error: ValidationError) -> ValidationOutputUnit {
-    guard let nested = error.errors, !nested.isEmpty else {
-      return leaf(from: error)
+    if isFirst {
+      object = object.mapValues { _ in .null }
+      template = object
+      isFirst = false
     }
-    let nestedUnits = nested.map { makeTree(from: $0) }
-    return ValidationOutputUnit(
-      valid: false,
-      keywordLocation: error.keywordLocation.jsonPointerString,
-      absoluteKeywordLocation: error.absoluteKeywordLocation,
-      instanceLocation: error.instanceLocation.jsonPointerString,
-      error: nil,
-      errors: nestedUnits.isEmpty ? nil : nestedUnits,
-      annotations: nil
-    )
-  }
-
-  static func condense(_ unit: ValidationOutputUnit, isRoot: Bool) -> ValidationOutputUnit? {
-    let condensedChildren =
-      unit.errors?
-      .compactMap { condense($0, isRoot: false) } ?? []
-    let hasChildren = !condensedChildren.isEmpty
-    let hasAnnotations = unit.annotations?.isEmpty == false
-    let hasLocalInfo = unit.error != nil || hasAnnotations
-
-    if !isRoot && !hasLocalInfo {
-      if !hasChildren {
-        return nil
+    object.values.withUnsafeMutableBufferPointer { values in
+      var next = 0
+      func add(_ value: JSONValue) {
+        values[next] = value
+        next += 1
       }
-
-      if condensedChildren.count == 1 {
-        return condensedChildren[0]
-      }
-    }
-
-    return ValidationOutputUnit(
-      valid: unit.valid,
-      keywordLocation: unit.keywordLocation,
-      absoluteKeywordLocation: unit.absoluteKeywordLocation,
-      instanceLocation: unit.instanceLocation,
-      error: unit.error,
-      errors: hasChildren ? condensedChildren : nil,
-      annotations: unit.annotations
-    )
-  }
-
-  private static func annotations(from result: ValidationResult) -> [AnyAnnotationWrapper]? {
-    guard result.isValid, let annotations = result.annotations, !annotations.isEmpty else {
-      return nil
-    }
-
-    return annotations.map { AnyAnnotationWrapper(annotation: $0) }
-  }
-
-  private static func leaf(from error: ValidationError) -> ValidationOutputUnit {
-    ValidationOutputUnit(
-      valid: false,
-      keywordLocation: error.keywordLocation.jsonPointerString,
-      absoluteKeywordLocation: error.absoluteKeywordLocation,
-      instanceLocation: error.instanceLocation.jsonPointerString,
-      error: error.message,
-      errors: nil,
-      annotations: nil
-    )
-  }
-
-  private static func basicFallbackMessage(for result: ValidationResult) -> String? {
-    result.isValid ? nil : "Validation failed."
-  }
-
-  static func jsonValue(from unit: ValidationOutputUnit) throws -> JSONValue {
-    var object = JSONValue.Object(minimumCapacity: 6)
-    object["valid"] = .boolean(unit.valid)
-    object["keywordLocation"] = .string(unit.keywordLocation)
-    if let absoluteKeywordLocation = unit.absoluteKeywordLocation {
-      object["absoluteKeywordLocation"] = .string(absoluteKeywordLocation.absoluteString)
-    }
-    object["instanceLocation"] = .string(unit.instanceLocation)
-    if let error = unit.error { object["error"] = .string(error) }
-    if let errors = unit.errors {
-      object["errors"] = .array(try errors.map { try jsonValue(from: $0) })
-    }
-    if let annotations = unit.annotations {
-      object["annotations"] = .array(annotations.map { $0.annotation.annotationJSONValue })
+      if isError { add(false) }
+      add(.string(location.keyword))
+      if let absoluteKeyword = location.absoluteKeyword { add(.string(absoluteKeyword)) }
+      add(.string(location.instance))
+      add(content)
     }
     return .object(object)
   }
 }
 
-extension ValidationResult {
-  public func renderedOutput(level: ValidationOutputLevel) throws -> JSONValue {
-    switch level {
-    case .flag:
-      return .boolean(isValid)
-    case .basic:
-      return try ValidationOutputUnit.jsonValue(from: .makeBasic(from: self))
-    case .detailed:
-      return try ValidationOutputUnit.jsonValue(from: .makeDetailed(from: self))
-    case .verbose:
-      return try ValidationOutputUnit.jsonValue(from: .makeVerbose(from: self))
+/// Renders a result in the output formats of the specification.
+private struct OutputRenderer<Source: Findings & ~Copyable>: ~Copyable {
+  private var findings: Source
+  private var leaves = OutputObjects(errorsWith: "error")
+  private var branches = OutputObjects(errorsWith: "errors")
+
+  init(_ findings: consuming Source) { self.findings = findings }
+
+  mutating func render(_ result: ValidationResult, level: ValidationOutputLevel) -> JSONValue {
+    var errors: [JSONValue] = []
+    for failure in findings.failures {
+      if level == .basic {
+        appendErrorsWithoutCause(from: failure, to: &errors)
+      } else {
+        errors.append(error(failure, isCondensed: level == .detailed))
+      }
     }
+
+    var object = JSONValue.Object(minimumCapacity: 6)
+    object["valid"] = .boolean(result.isValid)
+    object["keywordLocation"] = .string(result.keywordLocation.jsonPointerString)
+    if let url = result.absoluteKeywordLocation {
+      object["absoluteKeywordLocation"] = .string(url.absoluteString)
+    }
+    object["instanceLocation"] = .string(result.instanceLocation.jsonPointerString)
+    if !errors.isEmpty {
+      object["errors"] = .array(errors)
+    } else if !result.isValid {
+      object["error"] = "Validation failed."
+    }
+    if result.isValid, let annotations = findings.annotations(), !annotations.isEmpty {
+      object["annotations"] = .array(annotations)
+    }
+    return .object(object)
   }
 
-  public func renderedOutput(configuration: ValidationOutputConfiguration) throws -> JSONValue {
-    try renderedOutput(level: configuration.level)
+  private mutating func appendErrorsWithoutCause(
+    from failure: Source.Failure,
+    to errors: inout [JSONValue]
+  ) {
+    let causes = findings.causes(of: failure)
+    guard !causes.isEmpty else { return errors.append(error(failure, isCondensed: true)) }
+    for cause in causes { appendErrorsWithoutCause(from: cause, to: &errors) }
+  }
+
+  /// An error with everything that caused it. The condensed form leaves out errors that only have a
+  /// single cause.
+  private mutating func error(_ failure: Source.Failure, isCondensed: Bool) -> JSONValue {
+    let causes = findings.causes(of: failure)
+    if isCondensed, causes.count == 1 { return error(causes[0], isCondensed: true) }
+
+    let location = findings.location(of: failure)
+    guard !causes.isEmpty else {
+      return leaves.make(at: location, .string(findings.message(for: failure)))
+    }
+    var errors: [JSONValue] = []
+    errors.reserveCapacity(causes.count)
+    for cause in causes { errors.append(error(cause, isCondensed: isCondensed)) }
+    return branches.make(at: location, .array(errors))
+  }
+}
+
+/// The findings in a log. Reading them there takes much less time than making the errors and
+/// annotations, because most parts of those don't appear in the output.
+private struct LoggedFindings: Findings, ~Copyable {
+  /// A failure in the log, and the reference to the schema that it belongs to.
+  struct Failure {
+    let index: Int
+    let reference: Reference?
+  }
+
+  /// How the evaluation got to a schema. Errors in it say that they are inside of the reference.
+  struct Reference {
+    let location: String
+    let target: KeywordContext.Location
+  }
+
+  private let report: EvaluationReport
+  private let log: EvaluationLog
+  private var locations: InstanceLocations<String>
+
+  init(_ report: EvaluationReport, log: EvaluationLog) {
+    self.report = report
+    self.log = log
+    locations = InstanceLocations(
+      paths: log.paths,
+      root: (report.rootLocation.jsonPointerString, report.instance)
+    )
+  }
+
+  var failures: [Failure] {
+    log.lastFailures(in: log.failures.indices).map { Failure(index: $0, reference: nil) }
+  }
+
+  func causes(of failure: Failure) -> [Failure] {
+    let causes = log.causes(of: failure.index)
+    guard !causes.isEmpty else { return [] }
+    let reference =
+      log.failures[failure.index].target
+      .map {
+        Reference(
+          location: keywordLocation(of: failure).name,
+          target: $0.takeUnretainedValue().resolvedLocation
+        )
+      } ?? failure.reference
+    return log.lastFailures(in: causes).map { Failure(index: $0, reference: reference) }
+  }
+
+  mutating func message(for failure: Failure) -> String {
+    let record = log.failures[failure.index]
+    let instance = locations[record.path].instance
+    return record.source.describe(record.reason, of: instance, causes: []).message
+  }
+
+  mutating func location(of failure: Failure) -> OutputLocation {
+    let (keyword, source) = keywordLocation(of: failure)
+    return OutputLocation(
+      keyword: keyword,
+      absoluteKeyword: source.urlString,
+      instance: locations[log.failures[failure.index].path].name
+    )
+  }
+
+  private func keywordLocation(
+    of failure: Failure
+  ) -> (name: String, source: KeywordContext.Location) {
+    let record = log.failures[failure.index]
+    let source = record.source.errorLocation(for: record.reason)
+    guard let reference = failure.reference else { return (source.pointerString, source) }
+    let isInside = source.pointer.path.starts(with: reference.target.pointer.path)
+    let rest = source.pointerString.utf8
+      .dropFirst(isInside ? reference.target.pointerString.utf8.count : 0)
+    return (reference.location + Substring(rest), source)
+  }
+
+  mutating func annotations() -> [JSONValue]? {
+    guard !log.annotations.isEmpty else { return nil }
+    var objects = OutputObjects(annotationsWith: "annotation")
+    let repeated = RepeatedAnnotations(in: log, of: report)
+    return log.annotations(except: repeated) { position, annotation in
+      let source = annotation.keyword.annotationLocation
+      let (name, instance) = locations[annotation.path]
+      let location = OutputLocation(
+        keyword: source.pointerString,
+        absoluteKeyword: source.urlString,
+        instance: name
+      )
+      return objects.make(
+        at: location,
+        repeated.merged[position]?.jsonValue
+          ?? annotation.keyword.jsonValue(annotation.value, of: instance, in: log)
+      )
+    }
+  }
+}
+
+extension String: LocationName {
+  /// Adds a component to the string of a pointer.
+  func appending(_ component: JSONPointer.Component) -> String {
+    let token = component.encodedFragment
+    var string = ""
+    string.reserveCapacity(utf8.count + 1 + token.utf8.count)
+    string += self
+    string += "/"
+    string += token
+    return string
+  }
+}
+
+/// The findings of a result that lists them itself.
+private struct ListedFindings: Findings {
+  let result: ValidationResult
+
+  var failures: [ValidationError] { result.errors ?? [] }
+
+  func causes(of error: ValidationError) -> [ValidationError] { error.errors ?? [] }
+
+  func message(for error: ValidationError) -> String { error.message }
+
+  func location(of error: ValidationError) -> OutputLocation {
+    OutputLocation(
+      keyword: error.keywordLocation.jsonPointerString,
+      absoluteKeyword: error.absoluteKeywordLocation?.absoluteString,
+      instance: error.instanceLocation.jsonPointerString
+    )
+  }
+
+  func annotations() -> [JSONValue]? {
+    var objects = OutputObjects(annotationsWith: "annotation")
+    return result.annotations?
+      .map {
+        let location = OutputLocation(
+          keyword: $0.schemaLocation.jsonPointerString,
+          absoluteKeyword: $0.absoluteSchemaLocation?.absoluteString,
+          instance: $0.instanceLocation.jsonPointerString
+        )
+        return objects.make(at: location, $0.jsonValue)
+      }
   }
 }

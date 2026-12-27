@@ -33,7 +33,13 @@ extension ValidatableSchema {
     at location: JSONPointer = .init(),
     output configuration: ValidationOutputConfiguration
   ) throws -> JSONValue {
-    let result = validate(instance, at: location)
+    // Outputs with more than the outcome need everything that the evaluation finds out.
+    let result =
+      if configuration.level != .flag, let schema = self as? Schema {
+        schema.validate(instance, at: location, isRecording: true)
+      } else {
+        validate(instance, at: location)
+      }
     return try result.renderedOutput(configuration: configuration)
   }
 

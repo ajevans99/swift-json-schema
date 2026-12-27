@@ -25,17 +25,22 @@ package final class KeywordContext: Sendable {
   final class Location: Sendable {
     let pointer: JSONPointer
     let url: URL?
+    /// The strings of both, which output formats consist of.
+    let pointerString: String
+    let urlString: String?
 
     init(pointer: JSONPointer, url: URL?) {
       self.pointer = pointer
       self.url = url
+      self.pointerString = pointer.jsonPointerString
+      self.urlString = url?.absoluteString
     }
   }
 
   // Building URLs would dominate validation if it was repeated for every instance. Both are only
   // accessed through `resource.synchronized`.
-  nonisolated(unsafe) private var errorLocations = IdentityTable<Location>()
-  nonisolated(unsafe) private var annotationLocations = IdentityTable<Location>()
+  nonisolated(unsafe) private var errorLocations = NumberTable<Location>()
+  nonisolated(unsafe) private var annotationLocations = NumberTable<Location>()
 
   var uri: URL { resource.uri }
 

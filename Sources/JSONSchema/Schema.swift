@@ -132,10 +132,17 @@ public struct Schema: ValidatableSchema {
     // Few callers look at errors and annotations, and evaluating an instance takes much less time
     // than describing the outcome. So that is left to the result, unless evaluating the instance
     // again might not lead to the same outcome.
-    var evaluation = Evaluation(
-      isRecording: !storage.isRepeatable,
-      excluding: storage.excludedRisks
-    )
+    validate(instance, at: location, isRecording: !storage.isRepeatable)
+  }
+
+  /// Validates an instance and records what the errors and annotations need if they are going to be
+  /// read anyway.
+  func validate(
+    _ instance: JSONValue,
+    at location: JSONPointer,
+    isRecording: Bool
+  ) -> ValidationResult {
+    var evaluation = Evaluation(isRecording: isRecording, excluding: storage.excludedRisks)
     var outcome = evaluate(instance, with: schema, in: &evaluation)
     if evaluation.isUndecided {
       evaluation = Evaluation(isRecording: true)

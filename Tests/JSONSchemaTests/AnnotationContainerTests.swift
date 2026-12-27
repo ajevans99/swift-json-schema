@@ -9,24 +9,16 @@ struct AnnotationContainerTests {
     let absolute = try #require(URL(string: "https://example.com/embedded#/allOf/0/default"))
     let locations: [JSONPointer] = ["/$defs/embedded/allOf/0/default", "/allOf/0/default"]
     let keywords = locations.map { _ in Keywords.Default(value: [1]) }
-    var annotations = AnnotationContainer()
-    for (location, keyword) in zip(locations, keywords) {
-      annotations.insert(
-        Annotation<Keywords.Default>(
-          keyword: "default",
-          instanceLocation: .init(),
-          schemaLocation: location,
-          absoluteSchemaLocation: absolute,
-          value: [1]
-        ),
-        from: keyword,
-        about: 0
+    var index = AnnotationIndex(paths: [])
+    for (position, keyword) in keywords.enumerated() {
+      let first = index.firstPosition(
+        of: keyword,
+        at: .init(pointer: locations[position], url: absolute),
+        about: EvaluationLog.root,
+        orElse: position
       )
+      #expect(first == 0)
     }
-    let records = annotations.annotations
-    #expect(records.count == 1)
-    #expect(records.first?.jsonValue == [1])
-    #expect(records.first?.schemaLocation == "/$defs/embedded/allOf/0/default")
   }
 
   @Test func embeddedResourceReferencesShareAnAbsoluteSource() throws {
@@ -169,69 +161,77 @@ struct AnnotationContainerTests {
     #expect(titles.map(\.jsonValue) == ["A", "A"])
   }
 
-  @Test func repeatedSourcesMergeIntoTheirFirstAnnotation() throws {
-    let root = JSONPointer()
-    let child = JSONPointer(tokens: ["child"])
-    func properties(
-      _ names: OrderedSet<JSONKey>,
-      at instanceLocation: JSONPointer,
-      from schemaLocation: JSONPointer,
-      absoluteSchemaLocation: URL? = nil
-    ) -> Annotation<Keywords.Properties> {
-      Annotation(
-        keyword: "properties",
-        instanceLocation: instanceLocation,
-        schemaLocation: schemaLocation,
-        absoluteSchemaLocation: absoluteSchemaLocation,
-        value: names
-      )
-    }
+  @Test func repeatedSourcesAreFoundByKeywordAndInstanceLocation() throws {
     let absolute = try #require(URL(string: "https://example.com/schema#/allOf/0/properties"))
-
     let first = Keywords.Properties(value: [:])
     let second = Keywords.Properties(value: [:])
     let third = Keywords.Properties(value: [:])
     let firstAgain = Keywords.Properties(value: [:])
-    var container = AnnotationContainer()
-    container.insert(
-      properties(
-        ["z", "a"],
-        at: root,
-        from: "/allOf/0/properties",
-        absoluteSchemaLocation: absolute
-      ),
-      from: first,
-      about: 0
+    // Both paths lead to the same child of the instance.
+    let child: Int32 = 0
+    let childAgain: Int32 = 1
+    var index = AnnotationIndex(
+      paths: [.init(parent: -1, position: 3), .init(parent: -1, position: 3)]
     )
-    container.insert(
-      properties(["nested"], at: child, from: "/properties/child/properties"),
-      from: second,
-      about: 1
-    )
-    // The same keyword, compiled another time, and different ones that must stay separate.
-    container.insert(
-      properties(["a", "b"], at: root, from: "/$ref/properties", absoluteSchemaLocation: absolute),
-      from: firstAgain,
-      about: 0
-    )
-    container.insert(
-      properties(["a", "b"], at: root, from: "/allOf/1/properties"),
-      from: third,
-      about: 0
-    )
-    container.insert(
-      properties(["later"], at: root, from: "/properties/child/properties"),
-      from: second,
-      about: 0
-    )
+    var count = 0
+    func firstPosition(
+      of keyword: Keywords.Properties,
+      at pointer: JSONPointer,
+      url: URL? = nil,
+      about path: Int32 = EvaluationLog.root
+    ) -> Int {
+      defer { count += 1 }
+      return index.firstPosition(
+        of: keyword,
+        at: .init(pointer: pointer, url: url),
+        about: path,
+        orElse: count
+      )
+    }
 
-    let records = container.annotations
-    #expect(records.map(\.instanceLocation) == [root, child, root, root])
-    #expect(
-      records.map(\.jsonValue) == [["z", "a", "b"], ["nested"], ["a", "b"], ["later"]]
+    #expect(firstPosition(of: first, at: "/allOf/0/properties", url: absolute) == 0)
+    #expect(firstPosition(of: second, at: "/properties/child/properties", about: child) == 1)
+    // The same keyword, compiled another time, and different ones that must stay separate.
+    #expect(firstPosition(of: firstAgain, at: "/$ref/properties", url: absolute) == 0)
+    #expect(firstPosition(of: third, at: "/allOf/1/properties") == 3)
+    #expect(firstPosition(of: second, at: "/properties/child/properties") == 4)
+    #expect(firstPosition(of: second, at: "/properties/child/properties", about: childAgain) == 1)
+  }
+
+  /// Both references lead to the same schema, but it knows other properties in each of them.
+  @Test func repeatedAnnotationsWithOtherValuesAreMerged() throws {
+    func schema(knowing name: String) -> JSONValue {
+      [
+        "$id": .string("knows-\(name)"),
+        "$ref": "base",
+        "$defs": ["known": ["$dynamicAnchor": "known", "properties": [name: true]]],
+      ]
+    }
+    let schema = try Schema(
+      rawSchema: [
+        "$id": "https://example.com/root",
+        "allOf": [["$ref": "knows-a"], ["$ref": "knows-b"]],
+        "$defs": [
+          "a": schema(knowing: "a"),
+          "b": schema(knowing: "b"),
+          "base": [
+            "$id": "base",
+            "$dynamicRef": "#known",
+            "unevaluatedProperties": true,
+            "$defs": ["known": ["$dynamicAnchor": "known"]],
+          ],
+        ],
+      ],
+      context: Context(dialect: .draft2020_12)
     )
-    #expect(records.first?.schemaLocation == "/allOf/0/properties")
-    #expect(records.first?.absoluteSchemaLocation == absolute)
+    let result = schema.validate(["a": 1, "b": 2, "c": 3])
+    let annotations = try #require(result.annotations)
+    let unevaluated = annotations.filter { $0.keyword == "unevaluatedProperties" }
+    #expect(unevaluated.map(\.jsonValue) == [["b", "c", "a"]])
+    #expect(annotations.map(\.keyword) == ["properties", "unevaluatedProperties", "properties"])
+
+    let output = try result.renderedOutput(level: .basic).object?["annotations"]?.array
+    #expect(output?.map { $0.object?["annotation"] } == annotations.map(\.jsonValue))
   }
 
   @Test(arguments: ["allOf", "anyOf"])

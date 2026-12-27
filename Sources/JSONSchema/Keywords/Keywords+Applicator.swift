@@ -23,7 +23,7 @@ extension UnevaluatedKeyword {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-prefixitems
-  package final class PrefixItems: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
+  package final class PrefixItems: ApplicatorKeyword, DefinedAnnotatingKeyword, SubschemaContainer {
     package static let name = "prefixItems"
 
     package let value: JSONValue
@@ -104,22 +104,17 @@ extension Keywords {
       return .valid
     }
 
-    func makeAnnotation(
+    func annotationValue(
       _ value: EvaluationLog.Annotation.Value,
-      at location: AnnotatedLocation
-    ) -> any AnyAnnotation {
-      let extent: PrefixItemsAnnoationValue =
-        if case .first(let count) = value { .largestIndex(Int(count) - 1) } else { .everyIndex }
-      return Annotation<PrefixItems>(
-        keyword: self,
-        instanceLocation: location.pointer,
-        value: extent
-      )
+      of instance: JSONValue,
+      in log: EvaluationLog
+    ) -> PrefixItemsAnnoationValue {
+      if case .first(let count) = value { .largestIndex(Int(count) - 1) } else { .everyIndex }
     }
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-items
-  package final class Items: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
+  package final class Items: ApplicatorKeyword, DefinedAnnotatingKeyword, SubschemaContainer {
     package static let name = "items"
 
     package let value: JSONValue
@@ -168,7 +163,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-contains
-  package final class Contains: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
+  package final class Contains: ApplicatorKeyword, DefinedAnnotatingKeyword, SubschemaContainer {
     package static let name = "contains"
 
     package let value: JSONValue
@@ -253,17 +248,12 @@ extension Keywords {
       return .valid
     }
 
-    func makeAnnotation(
+    func annotationValue(
       _ value: EvaluationLog.Annotation.Value,
-      at location: AnnotatedLocation
-    ) -> any AnyAnnotation {
-      let matches: ContainsAnnotationValue =
-        if case .all = value { .everyIndex } else { .indicies(location.positions(for: value)) }
-      return Annotation<Contains>(
-        keyword: self,
-        instanceLocation: location.pointer,
-        value: matches
-      )
+      of instance: JSONValue,
+      in log: EvaluationLog
+    ) -> ContainsAnnotationValue {
+      if case .all = value { .everyIndex } else { .indicies(log.positions(value).map { Int($0) }) }
     }
   }
 }
@@ -272,7 +262,7 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-properties
-  package final class Properties: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer {
+  package final class Properties: ApplicatorKeyword, DefinedAnnotatingKeyword, SubschemaContainer {
     package static let name = "properties"
 
     package let value: JSONValue
@@ -348,7 +338,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-patternproperties
-  package final class PatternProperties: ApplicatorKeyword, AnnotatingKeyword {
+  package final class PatternProperties: ApplicatorKeyword, DefinedAnnotatingKeyword {
     package static let name = "patternProperties"
 
     package let value: JSONValue
@@ -428,7 +418,8 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-additionalproperties
-  package final class AdditionalProperties: ApplicatorKeyword, AnnotatingKeyword, SubschemaContainer
+  package final class AdditionalProperties: ApplicatorKeyword, DefinedAnnotatingKeyword,
+    SubschemaContainer
   {
     package static let name = "additionalProperties"
 
@@ -934,7 +925,9 @@ extension Keywords {
 
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluateditems
-  package final class UnevaluatedItems: UnevaluatedKeyword, AnnotatingKeyword, SubschemaContainer {
+  package final class UnevaluatedItems: UnevaluatedKeyword, DefinedAnnotatingKeyword,
+    SubschemaContainer
+  {
     package static let name = "unevaluatedItems"
 
     package let value: JSONValue
@@ -991,7 +984,7 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-unevaluatedproperties
-  package final class UnevaluatedProperties: UnevaluatedKeyword, AnnotatingKeyword,
+  package final class UnevaluatedProperties: UnevaluatedKeyword, DefinedAnnotatingKeyword,
     SubschemaContainer
   {
     package static let name = "unevaluatedProperties"

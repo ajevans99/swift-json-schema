@@ -1,5 +1,5 @@
 /// https://json-schema.org/draft/2020-12/meta/meta-data
-protocol MetadataKeyword: AnnotationProducingKeyword, AnnotatingKeyword
+protocol MetadataKeyword: DefinedAnnotatingKeyword
 where AnnotationValue == JSONValue {}
 
 extension MetadataKeyword {
@@ -17,7 +17,7 @@ extension MetadataKeyword {
   }
 }
 
-protocol ContentKeyword: AnnotationProducingKeyword, AnnotatingKeyword
+protocol ContentKeyword: DefinedAnnotatingKeyword
 where AnnotationValue == JSONValue {}
 
 extension ContentKeyword {

@@ -53,6 +53,11 @@ public struct ValidationResult: Sendable, Encodable, Equatable {
     self.details = .reported(ReportedDetails(report, outcome: outcome, isComplete: isComplete))
   }
 
+  /// What an evaluation found out, unless the result was put together from its parts.
+  var recordedReport: EvaluationReport? {
+    if case .reported(let details) = details { details.recordedReport } else { nil }
+  }
+
   private struct GivenDetails: Sendable {
     let absoluteKeywordLocation: URL?
     let errors: [ValidationError]?
@@ -172,7 +177,7 @@ private struct ReportedDetails: Sendable {
   }
 
   var absoluteKeywordLocation: URL? {
-    state.read { $0.report.schema }.absoluteLocation
+    state.read { $0.report.schema }.resolvedLocation.url
   }
 
   var isComplete: Bool {
@@ -206,7 +211,8 @@ private struct ReportedDetails: Sendable {
     }
   }
 
-  private var recordedReport: EvaluationReport {
+  /// The report with a log.
+  var recordedReport: EvaluationReport {
     let report = state.read { $0.report }
     guard report.log == nil else { return report }
     let recorded = report.recorded()

@@ -25,8 +25,8 @@ extension ValidationResult {
     if let evaluationErrors {
       dict["evaluationErrors"] = .array(evaluationErrors.map { $0.jsonValue })
     }
-    if let annotations {
-      dict["annotations"] = .array(annotations.map { $0.annotationJSONValue })
+    if let annotationsJSONValue {
+      dict["annotations"] = annotationsJSONValue
     }
     return .object(dict)
   }
@@ -46,21 +46,6 @@ extension ValidationError {
     if let errors {
       dict["errors"] = .array(errors.map { $0.jsonValue })
     }
-    return .object(dict)
-  }
-}
-
-extension AnyAnnotation {
-  /// JSON representation matching the existing
-  /// ``AnyAnnotationWrapper/encode(to:)`` contract.
-  var annotationJSONValue: JSONValue {
-    var dict = JSONValue.Object(minimumCapacity: 4)
-    dict["keywordLocation"] = .string(schemaLocation.jsonPointerString)
-    if let absoluteSchemaLocation {
-      dict["absoluteKeywordLocation"] = .string(absoluteSchemaLocation.absoluteString)
-    }
-    dict["instanceLocation"] = .string(instanceLocation.jsonPointerString)
-    dict["annotation"] = jsonValue
     return .object(dict)
   }
 }

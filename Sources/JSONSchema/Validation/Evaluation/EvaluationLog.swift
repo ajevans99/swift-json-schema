@@ -72,46 +72,54 @@ struct EvaluationLog: Sendable {
   var isComplete = true
 }
 
+extension EvaluationLog {
+  /// The positions of the elements or members that an annotation lists.
+  func positions(_ value: Annotation.Value) -> ArraySlice<Int32> {
+    guard case .listed(let start, let count) = value else { return [] }
+    let first = Int(start) - firstPosition
+    return ArraySlice(positions[first ..< first + Int(count)])
+  }
+}
+
 /// A keyword that can leave an annotation.
 protocol AnnotatingKeyword: AnyObject, Sendable {
   var context: KeywordContext { get }
 
+  /// Where annotations say that the keyword is.
+  var annotationLocation: KeywordContext.Location { get }
+
+  /// Makes an annotation about the part of an instance at some location.
   func makeAnnotation(
     _ value: EvaluationLog.Annotation.Value,
-    at location: AnnotatedLocation
+    of instance: JSONValue,
+    at location: JSONPointer,
+    in log: EvaluationLog
   ) -> any AnyAnnotation
+
+  /// The value that the annotation has as JSON.
+  func jsonValue(
+    _ value: EvaluationLog.Annotation.Value,
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> JSONValue
 }
 
 /// A schema or keyword that can fail.
 protocol FailureSource: AnyObject, Sendable {
+  /// What errors call it.
+  var errorKeyword: KeywordIdentifier { get }
+
+  /// Where errors say that it is.
+  func errorLocation(for reason: EvaluationLog.Failure.Reason) -> KeywordContext.Location
+
   /// Describes a failure that was recorded without an issue. It doesn't list the failures that
   /// caused it.
   func issue(with instance: JSONValue, detail: Int) -> ValidationIssue
 
-  /// Makes an error from a failure of a schema that evaluations got to through a reference, if
-  /// there is one. The errors that caused it can be made with the last reference to them.
-  func makeError(
-    _ failure: EvaluationLog.Failure,
-    at location: InstanceLocations.Location,
-    through reference: FollowedReference?,
-    causes: (FollowedReference?) -> [ValidationError]
-  ) -> ValidationError
-}
-
-/// How evaluations got to a schema. Errors in it say that they are inside of the reference.
-struct FollowedReference {
-  /// Where the reference is, seen from the root of the first document.
-  let location: JSONPointer
-  /// Where the schema that it leads to is in its own document.
-  let target: JSONPointer
-
-  func location(of pointer: JSONPointer) -> JSONPointer {
-    location.appending(pointer: pointer.relative(toBase: target))
-  }
-}
-
-extension FollowedReference? {
-  func location(of pointer: JSONPointer) -> JSONPointer {
-    self?.location(of: pointer) ?? pointer
-  }
+  /// The message of an error about a failure, and the errors that it lists, given all causes.
+  func describe(
+    _ reason: EvaluationLog.Failure.Reason,
+    of instance: JSONValue,
+    causes: [ValidationError]
+  ) -> (message: String, errors: [ValidationError]?)
 }

@@ -5,9 +5,11 @@ import Foundation
 final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
   let keyword: KeywordIdentifier
   let instanceLocation: JSONPointer
-  let schemaLocation: JSONPointer
-  let absoluteSchemaLocation: URL?
   let value: Keyword.AnnotationValue
+  private let source: KeywordContext.Location
+
+  var schemaLocation: JSONPointer { source.pointer }
+  var absoluteSchemaLocation: URL? { source.url }
 
   init(
     keyword: KeywordIdentifier,
@@ -18,19 +20,16 @@ final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
   ) {
     self.keyword = keyword
     self.instanceLocation = instanceLocation
-    self.schemaLocation = schemaLocation
-    self.absoluteSchemaLocation = absoluteSchemaLocation
     self.value = value
+    self.source = .init(pointer: schemaLocation, url: absoluteSchemaLocation)
   }
 
-  init(keyword: Keyword, instanceLocation: JSONPointer, value: Keyword.AnnotationValue) {
-    let name = type(of: keyword).name
-    let location = keyword.context.annotationLocation(of: keyword, named: name)
-    self.keyword = name
+  init(keyword: Keyword, instanceLocation: JSONPointer, value: Keyword.AnnotationValue)
+  where Keyword: AnnotatingKeyword {
+    self.keyword = Keyword.name
     self.instanceLocation = instanceLocation
-    self.schemaLocation = location.pointer
-    self.absoluteSchemaLocation = location.url
     self.value = value
+    self.source = keyword.annotationLocation
   }
 }
 

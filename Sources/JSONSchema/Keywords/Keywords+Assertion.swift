@@ -497,7 +497,7 @@ extension Keywords {
     }
   }
 
-  package final class Format: FormatKeyword, AnnotationProducingKeyword, AnnotatingKeyword {
+  package final class Format: FormatKeyword, DefinedAnnotatingKeyword {
     package static let name = "format"
     package typealias AnnotationValue = JSONValue
 

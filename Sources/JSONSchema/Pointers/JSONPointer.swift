@@ -118,6 +118,17 @@ public struct JSONPointer: Sendable, Hashable {
     return JSONPointer(path: self.path + other.path)
   }
 
+  /// Returns a new pointer created by appending what another one has after the base, or all of it
+  /// if it doesn't start with that.
+  func appending(pointer other: JSONPointer, relativeTo base: JSONPointer) -> JSONPointer {
+    let rest = other.path.dropFirst(other.path.starts(with: base.path) ? base.path.count : 0)
+    var path: [Component] = []
+    path.reserveCapacity(self.path.count + rest.count)
+    path.append(contentsOf: self.path)
+    path.append(contentsOf: rest)
+    return JSONPointer(path: path)
+  }
+
   func dropLast() -> JSONPointer {
     guard path.count > 0 else { return self }
 
@@ -291,7 +302,8 @@ extension JSONPointer.Component {
     hasher.combine(key)
   }
 
-  fileprivate var encodedFragment: String {
+  /// How the component appears in the string of a pointer.
+  var encodedFragment: String {
     switch self {
     case .index(let int):
       return String(int)

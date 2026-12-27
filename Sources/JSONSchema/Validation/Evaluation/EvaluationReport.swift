@@ -68,91 +68,150 @@ struct EvaluationReport: Sendable {
     )
   }
 
-  var errors: [ValidationError]? {
-    guard let log, !log.failures.isEmpty else { return nil }
-    var locations = InstanceLocations(paths: log.paths, root: (rootLocation, instance))
-    return errors(in: 0 ..< log.failures.count, of: log, through: nil, at: &locations)
+  /// The locations of the instance that paths in the log lead to.
+  func instanceLocations(in log: EvaluationLog) -> InstanceLocations<JSONPointer> {
+    InstanceLocations(paths: log.paths, root: (rootLocation, instance))
   }
 
-  var annotations: [any AnyAnnotation]? {
-    guard let log, !log.annotations.isEmpty else { return nil }
-    var locations = InstanceLocations(paths: log.paths, root: (rootLocation, instance))
-    var container = AnnotationContainer(
-      mayRepeat: log.mayRepeatAnnotations,
-      capacity: log.annotations.count
-    )
-    for record in log.annotations {
-      let (pointer, instance) = locations[record.path]
-      container.insert(
-        record.keyword.makeAnnotation(
-          record.value,
-          at: AnnotatedLocation(pointer: pointer, instance: instance, log: log)
-        ),
-        from: record.keyword,
-        about: locations.firstPath(sameAs: record.path)
-      )
-    }
-    return container.annotations
+  var errors: [ValidationError]? {
+    guard let log, !log.failures.isEmpty else { return nil }
+    var locations = instanceLocations(in: log)
+    return errors(in: 0 ..< log.failures.count, of: log, through: nil, at: &locations)
   }
 
   private func errors(
     in range: Range<Int>,
     of log: EvaluationLog,
     through reference: FollowedReference?,
-    at locations: inout InstanceLocations
+    at locations: inout InstanceLocations<JSONPointer>
   ) -> [ValidationError] {
-    // Each failure comes right after its causes, so failures are found from last to first.
+    log.lastFailures(in: range)
+      .map { index in
+        let failure = log.failures[index]
+        let source = failure.source.errorLocation(for: failure.reason)
+        let keywordLocation = reference.location(of: source.pointer)
+        let lastReference =
+          failure.target.map {
+            FollowedReference(
+              location: keywordLocation,
+              target: $0.takeUnretainedValue().location
+            )
+          } ?? reference
+
+        let (instanceLocation, instance) = locations[failure.path]
+        let contents = failure.source.describe(
+          failure.reason,
+          of: instance,
+          causes: errors(in: log.causes(of: index), of: log, through: lastReference, at: &locations)
+        )
+        return ValidationError(
+          keyword: failure.source.errorKeyword,
+          message: contents.message,
+          keywordLocation: keywordLocation,
+          absoluteKeywordLocation: source.url,
+          instanceLocation: instanceLocation,
+          errors: contents.errors
+        )
+      }
+  }
+
+  var annotations: [any AnyAnnotation]? {
+    guard let log, !log.annotations.isEmpty else { return nil }
+    var locations = instanceLocations(in: log)
+    let repeated = RepeatedAnnotations(in: log, of: self)
+    return log.annotations(except: repeated) { position, annotation in
+      repeated.merged[position] ?? log.makeAnnotation(annotation, at: &locations)
+    }
+  }
+}
+
+extension EvaluationLog {
+  /// The last failure of each group in a range, where the failures that caused another one come
+  /// right before it.
+  func lastFailures(in range: Range<Int>) -> [Int] {
     var failures: [Int] = []
     var end = range.upperBound
     while end > range.lowerBound {
       failures.append(end - 1)
-      end -= Int(log.failures[end - 1].count)
+      end -= Int(self.failures[end - 1].count)
     }
-    return failures.reversed()
-      .map { index in
-        let failure = log.failures[index]
-        let location = locations[failure.path]
-        let causes = index + 1 - Int(failure.count) ..< index
-        return failure.source.makeError(failure, at: location, through: reference) {
-          errors(in: causes, of: log, through: $0, at: &locations)
-        }
+    failures.reverse()
+    return failures
+  }
+
+  /// The range of the failures that caused another one.
+  func causes(of failure: Int) -> Range<Int> {
+    failure + 1 - Int(failures[failure].count) ..< failure
+  }
+
+  func makeAnnotation(
+    _ annotation: Annotation,
+    at locations: inout InstanceLocations<JSONPointer>
+  ) -> any AnyAnnotation {
+    let (location, instance) = locations[annotation.path]
+    return annotation.keyword.makeAnnotation(
+      annotation.value,
+      of: instance,
+      at: location,
+      in: self
+    )
+  }
+
+  /// Transforms the annotations, along with their positions, that aren't repeated.
+  func annotations<Element>(
+    except repeated: RepeatedAnnotations,
+    _ transform: (Int, Annotation) -> Element
+  ) -> [Element] {
+    var elements: [Element] = []
+    elements.reserveCapacity(annotations.count - repeated.positions.count)
+    var repetitions = repeated.positions.makeIterator()
+    var next = repetitions.next()
+    for (position, annotation) in annotations.enumerated() {
+      if position == next {
+        next = repetitions.next()
+      } else {
+        elements.append(transform(position, annotation))
       }
+    }
+    return elements
   }
 }
 
+/// How evaluations got to a schema. Errors in it say that they are inside of the reference.
+struct FollowedReference {
+  /// Where the reference is, seen from the root of the first document.
+  let location: JSONPointer
+  /// Where the schema that it leads to is in its own document.
+  let target: JSONPointer
+}
+
+extension FollowedReference? {
+  /// The location of a keyword in the target of the reference, if there is one.
+  func location(of pointer: JSONPointer) -> JSONPointer {
+    guard let self else { return pointer }
+    return self.location.appending(pointer: pointer, relativeTo: self.target)
+  }
+}
+
+/// A way to say where something is in an instance.
+protocol LocationName {
+  func appending(_ component: JSONPointer.Component) -> Self
+}
+
+extension JSONPointer: LocationName {}
+
 /// Finds the places in an instance that a log refers to.
-struct InstanceLocations {
-  typealias Location = (pointer: JSONPointer, instance: JSONValue)
+struct InstanceLocations<Name: LocationName> {
+  typealias Location = (name: Name, instance: JSONValue)
 
   private let paths: ContiguousArray<EvaluationLog.PathStep>
   private let root: Location
   private var found: [Location?]
-  /// The first path to the location of each path, once it has been looked up.
-  private var firstPaths: [Int32?] = []
-  /// The first path to each location, by its last step from the first path to the one before.
-  private var firstPathsByStep: [EvaluationLog.PathStep: Int32] = [:]
 
   init(paths: ContiguousArray<EvaluationLog.PathStep>, root: Location) {
     self.paths = paths
     self.root = root
     found = Array(repeating: nil, count: paths.count)
-  }
-
-  /// Identifies a location, which the log can have several paths to.
-  mutating func firstPath(sameAs path: Int32) -> Int32 {
-    guard path != EvaluationLog.root else { return path }
-    if firstPaths.isEmpty { firstPaths = Array(repeating: nil, count: paths.count) }
-    if let known = firstPaths[Int(path)] { return known }
-
-    let step = paths[Int(path)]
-    let lastStep = EvaluationLog.PathStep(
-      parent: firstPath(sameAs: step.parent),
-      position: step.position
-    )
-    let first = firstPathsByStep[lastStep] ?? path
-    firstPathsByStep[lastStep] = first
-    firstPaths[Int(path)] = first
-    return first
   }
 
   subscript(path: Int32) -> Location {
@@ -171,34 +230,13 @@ struct InstanceLocations {
     switch parent.instance {
     case .object(let members) where position < 0:
       let name = members.keys[~position]
-      return (parent.pointer.appending(.key(name)), .string(name.rawValue))
+      return (parent.name.appending(.key(name)), .string(name.rawValue))
     case .object(let members):
-      return (
-        parent.pointer.appending(.key(members.keys[position])), members.values[position]
-      )
+      return (parent.name.appending(.key(members.keys[position])), members.values[position])
     case .array(let elements):
-      return (parent.pointer.appending(.index(position)), elements[position])
+      return (parent.name.appending(.index(position)), elements[position])
     default:
       preconditionFailure("Only objects and arrays contain other values")
     }
-  }
-}
-
-/// The part of an instance that an annotation is about.
-struct AnnotatedLocation {
-  let pointer: JSONPointer
-  let instance: JSONValue
-  let log: EvaluationLog
-
-  func positions(for value: EvaluationLog.Annotation.Value) -> [Int] {
-    guard case .listed(let start, let count) = value else { return [] }
-    let first = Int(start) - log.firstPosition
-    return log.positions[first ..< first + Int(count)].map { Int($0) }
-  }
-
-  func memberNames(for value: EvaluationLog.Annotation.Value) -> OrderedSet<JSONKey> {
-    guard case .object(let members) = instance else { return [] }
-    if case .all = value { return members.keys }
-    return OrderedSet(positions(for: value).map { members.keys[$0] })
   }
 }

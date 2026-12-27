@@ -6,35 +6,78 @@ package protocol AnnotationProducingKeyword: Keyword {
   associatedtype AnnotationValue: AnnotationValueConvertible
 }
 
-extension AnnotationProducingKeyword where AnnotationValue == JSONValue {
-  /// These keywords annotate instances with their own value.
-  func makeAnnotation(
+/// A keyword with a definition that can leave an annotation.
+protocol DefinedAnnotatingKeyword: AnnotationProducingKeyword, AnnotatingKeyword {
+  func annotationValue(
     _ value: EvaluationLog.Annotation.Value,
-    at location: AnnotatedLocation
-  ) -> any AnyAnnotation {
-    Annotation<Self>(keyword: self, instanceLocation: location.pointer, value: self.value)
-  }
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> AnnotationValue
 }
 
-extension AnnotationProducingKeyword where AnnotationValue == OrderedSet<JSONKey> {
+extension DefinedAnnotatingKeyword {
+  var annotationLocation: KeywordContext.Location {
+    context.annotationLocation(of: self, named: Self.name)
+  }
+
   func makeAnnotation(
     _ value: EvaluationLog.Annotation.Value,
-    at location: AnnotatedLocation
+    of instance: JSONValue,
+    at location: JSONPointer,
+    in log: EvaluationLog
   ) -> any AnyAnnotation {
     Annotation<Self>(
       keyword: self,
-      instanceLocation: location.pointer,
-      value: location.memberNames(for: value)
+      instanceLocation: location,
+      value: annotationValue(value, of: instance, in: log)
     )
+  }
+
+  func jsonValue(
+    _ value: EvaluationLog.Annotation.Value,
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> JSONValue {
+    annotationValue(value, of: instance, in: log).value
   }
 }
 
-extension AnnotationProducingKeyword where AnnotationValue == Bool {
-  func makeAnnotation(
+extension DefinedAnnotatingKeyword where AnnotationValue == JSONValue {
+  /// These keywords annotate instances with their own value.
+  func annotationValue(
     _ value: EvaluationLog.Annotation.Value,
-    at location: AnnotatedLocation
-  ) -> any AnyAnnotation {
-    Annotation<Self>(keyword: self, instanceLocation: location.pointer, value: true)
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> JSONValue { self.value }
+}
+
+extension DefinedAnnotatingKeyword where AnnotationValue == Bool {
+  func annotationValue(
+    _ value: EvaluationLog.Annotation.Value,
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> Bool { true }
+}
+
+extension DefinedAnnotatingKeyword where AnnotationValue == OrderedSet<JSONKey> {
+  func annotationValue(
+    _ value: EvaluationLog.Annotation.Value,
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> OrderedSet<JSONKey> {
+    guard case .object(let members) = instance else { return [] }
+    if case .all = value { return members.keys }
+    return OrderedSet(log.positions(value).map { members.keys[Int($0)] })
+  }
+
+  func jsonValue(
+    _ value: EvaluationLog.Annotation.Value,
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> JSONValue {
+    guard case .object(let members) = instance else { return [] }
+    if case .all = value { return .array(members.keys.map { .string($0.rawValue) }) }
+    return .array(log.positions(value).map { .string(members.keys[Int($0)].rawValue) })
   }
 }
 
@@ -50,19 +93,31 @@ final class UnknownKeyword: AnnotatingKeyword {
     self.context = context
   }
 
+  var annotationLocation: KeywordContext.Location {
+    context.annotationLocation(of: self, named: name)
+  }
+
   func makeAnnotation(
     _ value: EvaluationLog.Annotation.Value,
-    at location: AnnotatedLocation
+    of instance: JSONValue,
+    at location: JSONPointer,
+    in log: EvaluationLog
   ) -> any AnyAnnotation {
-    let source = context.annotationLocation(of: self, named: name)
+    let source = annotationLocation
     return UnknownAnnotation(
       keyword: name,
-      instanceLocation: location.pointer,
+      instanceLocation: location,
       schemaLocation: source.pointer,
       absoluteSchemaLocation: source.url,
       jsonValue: self.value
     )
   }
+
+  func jsonValue(
+    _ value: EvaluationLog.Annotation.Value,
+    of instance: JSONValue,
+    in log: EvaluationLog
+  ) -> JSONValue { self.value }
 }
 
 private struct UnknownAnnotation: AnyAnnotation {

@@ -447,10 +447,8 @@ final class CompiledSchema: Sendable {
 }
 
 extension CompiledSchema: FailureSource {
-  /// The location of the schema in terms of its resource's URI.
-  var absoluteLocation: URL? { resolvedLocation.url }
-
-  private var resolvedLocation: KeywordContext.Location {
+  /// The location of the schema, whose URL is in terms of its resource's.
+  var resolvedLocation: KeywordContext.Location {
     if let known = resource.synchronized({ knownLocation }) { return known }
 
     let pointer = position.pointer
@@ -461,23 +459,19 @@ extension CompiledSchema: FailureSource {
 
   // Only boolean schemas fail themselves. Others do through their keywords.
 
+  var errorKeyword: KeywordIdentifier { "boolean" }
+
+  func errorLocation(for reason: EvaluationLog.Failure.Reason) -> KeywordContext.Location {
+    resolvedLocation
+  }
+
   func issue(with instance: JSONValue, detail: Int) -> ValidationIssue {
     .keywordFailure(keyword: "boolean", errors: [])
   }
 
-  func makeError(
-    _ failure: EvaluationLog.Failure,
-    at instanceLocation: InstanceLocations.Location,
-    through reference: FollowedReference?,
-    causes: (FollowedReference?) -> [ValidationError]
-  ) -> ValidationError {
-    let location = resolvedLocation
-    return ValidationError(
-      keyword: "boolean",
-      message: "",
-      keywordLocation: reference.location(of: location.pointer),
-      absoluteKeywordLocation: location.url,
-      instanceLocation: instanceLocation.pointer
-    )
-  }
+  func describe(
+    _ reason: EvaluationLog.Failure.Reason,
+    of instance: JSONValue,
+    causes: [ValidationError]
+  ) -> (message: String, errors: [ValidationError]?) { ("", nil) }
 }

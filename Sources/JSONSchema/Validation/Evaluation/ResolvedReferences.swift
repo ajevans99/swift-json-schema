@@ -9,7 +9,7 @@ struct ResolvedReferences: Sendable {
     let scope: DynamicScope.Dependency
   }
 
-  private var targets = IdentityTable<Target>()
+  private var targets = NumberTable<Target>()
   /// How many times a target was added or replaced.
   private(set) var changeCount = 0
   /// Whether none of the schema's references has any effect on others, or the other way around.
