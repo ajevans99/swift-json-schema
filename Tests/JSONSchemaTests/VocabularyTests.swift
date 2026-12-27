@@ -57,11 +57,17 @@ struct VocabularyTests {
     }
   }
 
-  @Test(arguments: [metaSchemaURI, "meta", "\(metaSchemaURI)#", nil])
-  func metaSchemaThatNamesItselfIsGovernedByItsOwnVocabulary(id: String?) throws {
+  @Test(
+    arguments: [metaSchemaURI, "meta", "\(metaSchemaURI)#", nil],
+    [metaSchemaURI, "\(metaSchemaURI)#"]
+  )
+  func metaSchemaThatNamesItselfIsGovernedByItsOwnVocabulary(
+    id: String?,
+    schemaURI: String
+  ) throws {
     func metaSchema(_ vocabulary: JSONValue) throws -> Schema {
       var rawSchema: JSONValue.Object = [
-        "$schema": .string(Self.metaSchemaURI),
+        "$schema": .string(schemaURI),
         "$vocabulary": vocabulary,
         "type": "string",
       ]
@@ -91,6 +97,21 @@ struct VocabularyTests {
     #expect(try !Schema(rawSchema: own, context: context(), baseURI: base).validate(1).isValid)
     let parent = try Schema(rawSchema: ["not": embedded], context: context(), baseURI: base)
     #expect(parent.validate(1).isValid)
+  }
+
+  @Test func schemaIsNotItsOwnMetaSchemaWhenItsSubschemaIsNamed() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "$id": .string(Self.metaSchemaURI),
+        "$schema": .string("\(Self.metaSchemaURI)#/$defs/other"),
+        "$vocabulary": [Self.core: true],
+        "$defs": ["other": [:]],
+        "type": "string",
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    #expect(schema.validate("test").isValid)
+    #expect(!schema.validate(1).isValid)
   }
 
   @Test func referencedDocumentWithUnsupportedVocabularyIsAnError() throws {

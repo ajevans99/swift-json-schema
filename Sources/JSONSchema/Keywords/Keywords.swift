@@ -33,6 +33,8 @@ package enum Keywords {
     }
 
     /// Whether `schemaURI` identifies `schema`, by its `$id` or by the URI it was loaded from.
+    ///
+    /// A nonempty fragment is taken to identify a subschema instead.
     private func names(_ schema: JSONValue.Object, as schemaURI: String) -> Bool {
       let resource: URL? =
         if let id = schema[Identifier.name]?.string {
@@ -40,8 +42,9 @@ package enum Keywords {
         } else {
           context.location.dropLast().isRoot ? context.uri : nil
         }
-      guard let resource = resource?.withoutFragment,
-        let metaSchema = URL(string: schemaURI)?.withoutFragment
+      guard let schemaURL = URL(string: schemaURI), schemaURL.fragment?.isEmpty ?? true,
+        let resource = resource?.withoutFragment,
+        let metaSchema = schemaURL.withoutFragment
       else { return false }
       return resource.absoluteString == metaSchema.absoluteString
     }
