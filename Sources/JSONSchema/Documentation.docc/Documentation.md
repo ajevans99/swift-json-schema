@@ -187,6 +187,12 @@ schemas get Draft 7 semantics, such as array-form `items` with `additionalItems`
 and `$ref` overriding its sibling keywords. Every schema in a context shares the root's dialect,
 so a `$ref` into a document written for another draft is evaluated with the root's rules, except
 references to a bundled meta-schema, which always use that meta-schema's own dialect.
+
+In Draft 2020-12, to use a custom meta-schema's `$vocabulary`, supply that meta-schema as a remote
+schema and name it in `$schema`. Constructing a `Schema` throws if the meta-schema requires an
+unsupported vocabulary. A schema's own `$vocabulary` doesn't affect how that schema validates
+instances, unless it names itself in `$schema`. Draft 7 has no vocabularies.
+
 The repository includes the official JSON Schema Test Suite, and the README's Bowtie badge
 links to the published compliance report.
 

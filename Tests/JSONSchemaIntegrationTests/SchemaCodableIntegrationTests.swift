@@ -124,8 +124,8 @@ struct SchemaCodableIntegrationTests {
   @Test(
     arguments: [
       "null", "42", #""not a schema""#, "[]",
-      #"{"$vocabulary":"invalid"}"#,
-      #"{"$vocabulary":{"https://example.com/unsupported":true}}"#,
+      #"{"$id":"https://example.com/m","$schema":"https://example.com/m","$vocabulary":"invalid"}"#,
+      #"{"$id":"urn:m","$schema":"urn:m","$vocabulary":{"https://example.com/unsupported":true}}"#,
     ],
     [false, true]
   )
@@ -180,16 +180,19 @@ struct SchemaCodableIntegrationTests {
   }
 
   @Test func decodedMetaSchemaValidationRetainsInactiveKeywords() throws {
+    // The keys are in the order `Schema` decodes them, so both schemas list annotations alike.
     let json = """
       {
+        "$schema": "https://example.com/meta",
         "$vocabulary": {"https://json-schema.org/draft/2020-12/vocab/core": true},
+        "$id": "https://example.com/meta",
         "type": 123
       }
       """
     let data = Data(json.utf8)
     let decoded = try JSONDecoder().decode(Schema.self, from: data)
     let direct = try Schema(
-      rawSchema: JSONDecoder().decode(JSONValue.self, from: data),
+      rawSchema: JSONValue.parse(data),
       context: .init(dialect: .draft2020_12)
     )
     #expect(decoded.jsonValue.object?["type"] == nil)

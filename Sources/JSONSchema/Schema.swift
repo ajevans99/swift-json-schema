@@ -328,44 +328,25 @@ package struct ObjectSchema: ValidatableSchema {
       )
       keywords.append(schemaKeyword)
 
-      if dialect.hasVocabularies, let vocabularies = schemaKeyword.resolvedVocabularies() {
-        activeVocabularies = vocabularies
+      if dialect.hasVocabularies,
+        let vocabulary = schemaKeyword.metaSchemaVocabulary(for: schemaValue)
+      {
+        // Applicators drop a subschema that can't be built, which would accept any instance, so
+        // only a whole document is refused. Its error reaches the caller or the `$ref`.
+        if location.isRoot { try vocabulary.validateVocabularies() }
+        activeVocabularies = vocabulary.getActiveVocabularies() ?? activeVocabularies
       }
     }
 
-    // Next, process vocabulary keyword to determine active vocabularies declared on schema
-    if dialect.hasVocabularies, let vocabularyValue = schemaValue[Keywords.Vocabulary.name] {
-      let keywordLocation = location.appending(.key(Keywords.Vocabulary.name))
-      let vocabulary = Keywords.Vocabulary(
-        value: vocabularyValue,
-        context: .init(
-          location: keywordLocation,
-          context: context,
-          uri: processedURI,
-          locations: locations
-        )
-      )
-      keywords.append(vocabulary)
-
-      // Validate vocabularies
-      try vocabulary.validateVocabularies()
-
-      // Set active vocabularies in the context for sub-schemas
-      activeVocabularies = vocabulary.getActiveVocabularies()
-    }
-
-    // Get keywords filtered by active vocabularies (either from $vocabulary or context)
+    // This schema's own `$vocabulary` has no effect here: it describes schemas that name this one
+    // in `$schema`, and is otherwise ignored (JSON Schema Core 2020-12, section 8.1.2).
     let availableKeywords = dialect.keywords(activeVocabularies: activeVocabularies)
 
     return context.withActiveVocabularies(activeVocabularies) {
       // Second pass: Process all other keywords using filtered keyword list
       for keywordType in availableKeywords where schemaValue[keywordType.name] != nil {
-        // Skip vocabulary keyword as it's already processed
-        if keywordType.name == Keywords.Vocabulary.name
-          || keywordType.name == Keywords.SchemaKeyword.name
-        {
-          continue
-        }
+        // Skip `$schema` as it's already processed
+        if keywordType.name == Keywords.SchemaKeyword.name { continue }
         if referenceOverridesSiblings && keywordType.name != Keywords.Reference.name { continue }
 
         let value = schemaValue[keywordType.name]!
