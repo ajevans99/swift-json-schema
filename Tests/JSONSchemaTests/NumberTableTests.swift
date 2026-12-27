@@ -6,12 +6,9 @@ struct NumberTableTests {
   /// Instances decide about some of the numbers, so they could choose ones that collide.
   @Test func collisionsOnPurpose() {
     let numbers: ClosedRange<UInt64> = 1 ... 20_000
-    // The product of these with the factor of the hash function is small, and the table only
-    // looks at its upper half.
-    let colliding = numbers.map { number in
-      let key = number &* 0xF1DE_83E1_9937_733D
-      return key ^ key >> 32
-    }
+    // The products of these with the usual factor are the numbers, which are the same in the bits
+    // that the table goes by.
+    let colliding = numbers.map { $0 &* 0xF1DE_83E1_9937_733D }
 
     func fill(_ keys: [UInt64]) -> Duration {
       ContinuousClock()
