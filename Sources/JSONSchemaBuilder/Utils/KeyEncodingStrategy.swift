@@ -106,30 +106,7 @@ public struct KeyEncodingStrategies {
   /// ```
   public struct SnakeCase: KeyEncodingStrategy {
     public static func encode(_ key: String) -> String {
-      var result = ""
-      var previousWasUppercase = false
-
-      for (index, character) in key.enumerated() {
-        let isLastCharacter = index == key.count - 1
-        let nextCharacter =
-          isLastCharacter ? nil : key[key.index(after: key.index(key.startIndex, offsetBy: index))]
-
-        if character.isUppercase {
-          if !result.isEmpty {
-            // Add underscore if this is the start of a new word (previous was lowercase)
-            // or if this is the last letter of an acronym followed by a word
-            if !previousWasUppercase || (nextCharacter?.isUppercase == false) {
-              result.append("_")
-            }
-          }
-          result.append(character.lowercased())
-          previousWasUppercase = true
-        } else {
-          result.append(character)
-          previousWasUppercase = false
-        }
-      }
-      return result
+      key.separatingWords(with: "_")
     }
   }
 
@@ -151,33 +128,67 @@ public struct KeyEncodingStrategies {
   /// ```
   public struct KebabCase: KeyEncodingStrategy {
     public static func encode(_ key: String) -> String {
-      var result = ""
-      var previousWasUppercase = false
+      key.separatingWords(with: "-")
+    }
+  }
+}
 
-      for (index, character) in key.enumerated() {
-        let isLastCharacter = index == key.count - 1
-        let nextCharacter =
-          isLastCharacter ? nil : key[key.index(after: key.index(key.startIndex, offsetBy: index))]
-
-        if character.isUppercase {
-          if !result.isEmpty {
-            // Add hyphen if this is the start of a new word (previous was lowercase)
-            // or if this is the last letter of an acronym followed by a word
-            if !previousWasUppercase || (nextCharacter?.isUppercase == false) {
-              result.append("-")
-            }
-          }
-          result.append(character.lowercased())
-          previousWasUppercase = true
-        } else if character == "_" {
-          result.append("-")
-          previousWasUppercase = false
-        } else {
-          result.append(character)
-          previousWasUppercase = false
-        }
-      }
+extension String {
+  /// Writes a camel-case key in lowercase, with a separator between its words instead of any
+  /// underscores.
+  fileprivate func separatingWords(with separator: Unicode.Scalar) -> String {
+    var key = self
+    if let result = key.withUTF8({ Self.separatingWords(ofASCII: $0, with: separator) }) {
       return result
+    }
+
+    var result = ""
+    var previousWasUppercase = false
+    var rest = Substring(self)
+    while let character = rest.popFirst() {
+      guard character.isUppercase else {
+        result.append(character == "_" ? Character(separator) : character)
+        previousWasUppercase = false
+        continue
+      }
+      // An acronym is one word, but its last letter can belong to the next one.
+      if !result.isEmpty, !previousWasUppercase || rest.first?.isUppercase == false {
+        result.append(Character(separator))
+      }
+      result.append(character.lowercased())
+      previousWasUppercase = true
+    }
+    return result
+  }
+
+  /// Does the same for the UTF-8 of a key, or returns `nil` if it isn't only ASCII.
+  private static func separatingWords(
+    ofASCII key: UnsafeBufferPointer<UInt8>,
+    with separator: Unicode.Scalar
+  ) -> String? {
+    guard key.allSatisfy({ $0 < 0x80 }) else { return nil }
+    let separator = UInt8(ascii: separator)
+    let uppercase = UInt8(ascii: "A") ... UInt8(ascii: "Z")
+    return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: key.count * 2) { result in
+      var count = 0
+      func append(_ character: UInt8) {
+        result.initializeElement(at: count, to: character)
+        count += 1
+      }
+      for (index, character) in key.enumerated() {
+        guard uppercase ~= character else {
+          append(character == UInt8(ascii: "_") ? separator : character)
+          continue
+        }
+        if index > 0,
+          !(uppercase ~= key[index - 1])
+            || index + 1 < key.count && !(uppercase ~= key[index + 1])
+        {
+          append(separator)
+        }
+        append(character | 0x20)
+      }
+      return String(decoding: UnsafeBufferPointer(rebasing: result[..<count]), as: UTF8.self)
     }
   }
 }

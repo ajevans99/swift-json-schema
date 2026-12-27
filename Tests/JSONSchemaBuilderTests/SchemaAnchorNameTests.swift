@@ -22,6 +22,7 @@ struct SchemaAnchorNameTests {
     #expect(SchemaAnchorName.sanitized("9Type") == "_9Type")
     #expect(SchemaAnchorName.sanitized("-Type") == "_-Type")
     #expect(SchemaAnchorName.sanitized(".Type") == "_.Type")
+    #expect(SchemaAnchorName.sanitized("\u{661}Type") == "_Type")
   }
 
   @Test func fallsBackForEmptyInput() {

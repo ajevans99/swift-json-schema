@@ -37,6 +37,25 @@ struct KeyEncodingStrategyTests {
     #expect(strategy.encode("URLRequest") == "url-request")
   }
 
+  @Test(arguments: [
+    ("", ""),
+    ("A", "a"),
+    ("aBC", "a_bc"),
+    ("sha256Hash", "sha256_hash"),
+    ("_privateKey", "_private_key"),
+    ("mixed_caseKey", "mixed_case_key"),
+    ("straßenNameÖffentlich", "straßen_name_öffentlich"),
+    ("ÉCOLEPublique", "école_publique"),
+    ("E\u{301}coleURL", "e\u{301}cole_url"),
+  ])
+  func wordBoundaries(key: String, snakeCase: String) {
+    #expect(KeyEncodingStrategies.snakeCase.encode(key) == snakeCase)
+    #expect(
+      KeyEncodingStrategies.kebabCase.encode(key)
+        == snakeCase.replacingOccurrences(of: "_", with: "-")
+    )
+  }
+
   @Test func customStrategy() {
     struct UppercaseStrategy: KeyEncodingStrategy {
       static func encode(_ key: String) -> String {
