@@ -24,11 +24,12 @@ extension DefinedAnnotatingKeyword {
     _ value: EvaluationLog.Annotation.Value,
     of instance: JSONValue,
     at location: JSONPointer,
+    from source: KeywordContext.Location,
     in log: EvaluationLog
   ) -> any AnyAnnotation {
     Annotation<Self>(
-      keyword: self,
       instanceLocation: location,
+      source: source,
       value: annotationValue(value, of: instance, in: log)
     )
   }
@@ -101,10 +102,10 @@ final class UnknownKeyword: AnnotatingKeyword {
     _ value: EvaluationLog.Annotation.Value,
     of instance: JSONValue,
     at location: JSONPointer,
+    from source: KeywordContext.Location,
     in log: EvaluationLog
   ) -> any AnyAnnotation {
-    let source = annotationLocation
-    return UnknownAnnotation(
+    UnknownAnnotation(
       keyword: name,
       instanceLocation: location,
       schemaLocation: source.pointer,

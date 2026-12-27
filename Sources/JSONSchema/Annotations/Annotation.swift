@@ -24,12 +24,15 @@ final class Annotation<Keyword: AnnotationProducingKeyword>: Sendable {
     self.source = .init(pointer: schemaLocation, url: absoluteSchemaLocation)
   }
 
-  init(keyword: Keyword, instanceLocation: JSONPointer, value: Keyword.AnnotationValue)
-  where Keyword: AnnotatingKeyword {
+  init(
+    instanceLocation: JSONPointer,
+    source: KeywordContext.Location,
+    value: Keyword.AnnotationValue
+  ) {
     self.keyword = Keyword.name
     self.instanceLocation = instanceLocation
     self.value = value
-    self.source = keyword.annotationLocation
+    self.source = source
   }
 }
 

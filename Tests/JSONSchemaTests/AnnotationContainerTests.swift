@@ -11,9 +11,9 @@ struct AnnotationContainerTests {
     let keywords = locations.map { _ in Keywords.Default(value: [1]) }
     var index = AnnotationIndex(paths: [])
     for (position, keyword) in keywords.enumerated() {
+      let source = index.source(of: keyword, at: .init(pointer: locations[position], url: absolute))
       let first = index.firstPosition(
-        of: keyword,
-        at: .init(pointer: locations[position], url: absolute),
+        from: source,
         about: EvaluationLog.root,
         orElse: position
       )
@@ -181,12 +181,8 @@ struct AnnotationContainerTests {
       about path: Int32 = EvaluationLog.root
     ) -> Int {
       defer { count += 1 }
-      return index.firstPosition(
-        of: keyword,
-        at: .init(pointer: pointer, url: url),
-        about: path,
-        orElse: count
-      )
+      let source = index.source(of: keyword, at: .init(pointer: pointer, url: url))
+      return index.firstPosition(from: source, about: path, orElse: count)
     }
 
     #expect(firstPosition(of: first, at: "/allOf/0/properties", url: absolute) == 0)

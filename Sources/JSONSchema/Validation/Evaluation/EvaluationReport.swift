@@ -118,9 +118,17 @@ struct EvaluationReport: Sendable {
   var annotations: [any AnyAnnotation]? {
     guard let log, !log.annotations.isEmpty else { return nil }
     var locations = instanceLocations(in: log)
-    let repeated = RepeatedAnnotations(in: log, of: self)
-    return log.annotations(except: repeated) { position, annotation in
-      repeated.merged[position] ?? log.makeAnnotation(annotation, at: &locations)
+    return mapAnnotations(of: log) { annotation in
+      let (location, instance) = locations[annotation.path]
+      return annotation.keyword.makeAnnotation(
+        annotation.value,
+        of: instance,
+        at: location,
+        from: annotation.location,
+        in: log
+      )
+    } replace: {
+      $0 = $1
     }
   }
 }
@@ -142,38 +150,6 @@ extension EvaluationLog {
   /// The range of the failures that caused another one.
   func causes(of failure: Int) -> Range<Int> {
     failure + 1 - Int(failures[failure].count) ..< failure
-  }
-
-  func makeAnnotation(
-    _ annotation: Annotation,
-    at locations: inout InstanceLocations<JSONPointer>
-  ) -> any AnyAnnotation {
-    let (location, instance) = locations[annotation.path]
-    return annotation.keyword.makeAnnotation(
-      annotation.value,
-      of: instance,
-      at: location,
-      in: self
-    )
-  }
-
-  /// Transforms the annotations, along with their positions, that aren't repeated.
-  func annotations<Element>(
-    except repeated: RepeatedAnnotations,
-    _ transform: (Int, Annotation) -> Element
-  ) -> [Element] {
-    var elements: [Element] = []
-    elements.reserveCapacity(annotations.count - repeated.positions.count)
-    var repetitions = repeated.positions.makeIterator()
-    var next = repetitions.next()
-    for (position, annotation) in annotations.enumerated() {
-      if position == next {
-        next = repetitions.next()
-      } else {
-        elements.append(transform(position, annotation))
-      }
-    }
-    return elements
   }
 }
 

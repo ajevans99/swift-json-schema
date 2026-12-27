@@ -88,11 +88,13 @@ protocol AnnotatingKeyword: AnyObject, Sendable {
   /// Where annotations say that the keyword is.
   var annotationLocation: KeywordContext.Location { get }
 
-  /// Makes an annotation about the part of an instance at some location.
+  /// Makes an annotation about the part of an instance at some location. The source is where the
+  /// keyword is.
   func makeAnnotation(
     _ value: EvaluationLog.Annotation.Value,
     of instance: JSONValue,
     at location: JSONPointer,
+    from source: KeywordContext.Location,
     in log: EvaluationLog
   ) -> any AnyAnnotation
 

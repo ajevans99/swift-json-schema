@@ -95,16 +95,19 @@ private struct OutputObjects {
     self.isError = false
   }
 
-  mutating func make(at location: OutputLocation, _ content: JSONValue) -> JSONValue {
-    let count = (isError ? 4 : 3) + (location.absoluteKeyword == nil ? 0 : 1)
+  mutating func make(
+    keyword: String,
+    absoluteKeyword: String?,
+    instance: String,
+    _ content: consuming JSONValue
+  ) -> JSONValue {
+    let count = (isError ? 4 : 3) + (absoluteKeyword == nil ? 0 : 1)
     guard var object = template, object.count == count else {
       var object = JSONValue.Object(minimumCapacity: count)
       if isError { object["valid"] = false }
-      object["keywordLocation"] = .string(location.keyword)
-      if let absoluteKeyword = location.absoluteKeyword {
-        object["absoluteKeywordLocation"] = .string(absoluteKeyword)
-      }
-      object["instanceLocation"] = .string(location.instance)
+      object["keywordLocation"] = .string(keyword)
+      if let absoluteKeyword { object["absoluteKeywordLocation"] = .string(absoluteKeyword) }
+      object["instanceLocation"] = .string(instance)
       object[contentName] = content
       template = object
       isFirst = true
@@ -116,18 +119,19 @@ private struct OutputObjects {
       template = object
       isFirst = false
     }
-    object.values.withUnsafeMutableBufferPointer { values in
-      var next = 0
-      func add(_ value: JSONValue) {
-        values[next] = value
-        next += 1
-      }
-      if isError { add(false) }
-      add(.string(location.keyword))
-      if let absoluteKeyword = location.absoluteKeyword { add(.string(absoluteKeyword)) }
-      add(.string(location.instance))
-      add(content)
+    var next = 0
+    if isError {
+      object.values[next] = false
+      next += 1
     }
+    object.values[next] = .string(keyword)
+    next += 1
+    if let absoluteKeyword {
+      object.values[next] = .string(absoluteKeyword)
+      next += 1
+    }
+    object.values[next] = .string(instance)
+    object.values[next + 1] = content
     return .object(object)
   }
 }
@@ -185,12 +189,22 @@ private struct OutputRenderer<Source: Findings & ~Copyable>: ~Copyable {
 
     let location = findings.location(of: failure)
     guard !causes.isEmpty else {
-      return leaves.make(at: location, .string(findings.message(for: failure)))
+      return leaves.make(
+        keyword: location.keyword,
+        absoluteKeyword: location.absoluteKeyword,
+        instance: location.instance,
+        .string(findings.message(for: failure))
+      )
     }
     var errors: [JSONValue] = []
     errors.reserveCapacity(causes.count)
     for cause in causes { errors.append(error(cause, isCondensed: isCondensed)) }
-    return branches.make(at: location, .array(errors))
+    return branches.make(
+      keyword: location.keyword,
+      absoluteKeyword: location.absoluteKeyword,
+      instance: location.instance,
+      .array(errors)
+    )
   }
 }
 
@@ -270,20 +284,18 @@ private struct LoggedFindings: Findings, ~Copyable {
   mutating func annotations() -> [JSONValue]? {
     guard !log.annotations.isEmpty else { return nil }
     var objects = OutputObjects(annotationsWith: "annotation")
-    let repeated = RepeatedAnnotations(in: log, of: report)
-    return log.annotations(except: repeated) { position, annotation in
-      let source = annotation.keyword.annotationLocation
+    return report.mapAnnotations(of: log) { annotation in
       let (name, instance) = locations[annotation.path]
-      let location = OutputLocation(
-        keyword: source.pointerString,
-        absoluteKeyword: source.urlString,
-        instance: name
-      )
       return objects.make(
-        at: location,
-        repeated.merged[position]?.jsonValue
-          ?? annotation.keyword.jsonValue(annotation.value, of: instance, in: log)
+        keyword: annotation.location.pointerString,
+        absoluteKeyword: annotation.location.urlString,
+        instance: name,
+        annotation.keyword.jsonValue(annotation.value, of: instance, in: log)
       )
+    } replace: {
+      guard case .object(var object) = $0 else { return }
+      object["annotation"] = $1.jsonValue
+      $0 = .object(object)
     }
   }
 }
@@ -323,12 +335,12 @@ private struct ListedFindings: Findings {
     var objects = OutputObjects(annotationsWith: "annotation")
     return result.annotations?
       .map {
-        let location = OutputLocation(
+        objects.make(
           keyword: $0.schemaLocation.jsonPointerString,
           absoluteKeyword: $0.absoluteSchemaLocation?.absoluteString,
-          instance: $0.instanceLocation.jsonPointerString
+          instance: $0.instanceLocation.jsonPointerString,
+          $0.jsonValue
         )
-        return objects.make(at: location, $0.jsonValue)
       }
   }
 }
