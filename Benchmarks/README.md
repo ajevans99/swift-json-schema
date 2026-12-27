@@ -392,34 +392,34 @@ are unchanged, apart from [three fixes](#trade-offs).
 | Key strategies | Snake case and kebab case looked up each character of a key by its offset | They go through a key once, on its UTF-8 if it's ASCII. |
 
 Measured on an Apple M5 Max, macOS 27.3, Swift 6.4, with the commands from the previous section,
-one run per revision (`b53ceaf` and the last source change of this one). The Foundation-only
-controls moved by a median of 0.2%, but individually by -1% to +9%.
+one run per revision (`e4689bc` and the last source change of this one). The Foundation-only
+controls moved by a median of 0.5%, but individually by -9% to +9%.
 
 | Case (p50) | Before | After | Change |
 |------------|-------:|------:|-------:|
-| parse Twitter | 1.50 ms | 0.63 ms | -57.9% |
-| parse CITM | 2.52 ms | 1.23 ms | -51.1% |
-| parse Canada | 7.99 ms | 2.81 ms | -64.8% |
-| parse users-array | 92 µs | 52 µs | -43.5% |
-| serialize Twitter | 569 µs | 257 µs | -54.8% |
-| serialize Canada | 1.46 ms | 0.82 ms | -43.7% |
-| validate Poll | 53 µs | 375 ns | -99.3% |
-| validate Poll, invalid | 60 µs | 125 ns | -99.8% |
-| validate regex-heavy, valid | 29 µs | 541 ns | -98.1% |
-| validate reference-heavy, valid | 42 µs | 500 ns | -98.8% |
-| validate draft 2020-12 meta-schema | 704 µs | 4.33 µs | -99.4% |
-| validate OpenAPI 3.1 (100 operations), valid | 10.6 ms | 81 µs | -99.2% |
-| validate OpenAPI 3.1 (100 operations), many errors | 10.6 ms | 1.75 µs | -99.98% |
-| validate Overlay 1.0 (100 actions), valid | 760 µs | 8.80 µs | -98.8% |
-| Poll with Basic output | 119 µs | 7.17 µs | -94.0% |
-| Poll with Basic output, invalid | 97 µs | 8.04 µs | -91.7% |
-| OpenAPI 3.1 (100 operations) with Verbose output, many errors | 19.6 ms | 694 µs | -96.5% |
-| construct Poll | 134 µs | 24 µs | -82.1% |
-| construct regex-heavy | 122 µs | 7.00 µs | -94.3% |
-| construct OpenAPI 3.1 | 1.24 ms | 23 µs | -98.2% |
+| parse Twitter | 1.54 ms | 0.66 ms | -56.9% |
+| parse CITM | 2.71 ms | 1.28 ms | -52.9% |
+| parse Canada | 8.91 ms | 2.89 ms | -67.6% |
+| parse users-array | 93 µs | 53 µs | -43.0% |
+| serialize Twitter | 611 µs | 272 µs | -55.5% |
+| serialize Canada | 1.46 ms | 0.86 ms | -41.2% |
+| validate Poll | 58 µs | 417 ns | -99.3% |
+| validate Poll, invalid | 61 µs | 125 ns | -99.8% |
+| validate regex-heavy, valid | 33 µs | 542 ns | -98.4% |
+| validate reference-heavy, valid | 43 µs | 541 ns | -98.7% |
+| validate draft 2020-12 meta-schema | 733 µs | 4.58 µs | -99.4% |
+| validate OpenAPI 3.1 (100 operations), valid | 12.1 ms | 87 µs | -99.3% |
+| validate OpenAPI 3.1 (100 operations), many errors | 12.0 ms | 1.83 µs | -99.98% |
+| validate Overlay 1.0 (100 actions), valid | 1.06 ms | 9.34 µs | -99.1% |
+| Poll with Basic output | 119 µs | 7.42 µs | -93.8% |
+| Poll with Basic output, invalid | 102 µs | 8.17 µs | -92.0% |
+| OpenAPI 3.1 (100 operations) with Verbose output, many errors | 20.8 ms | 695 µs | -96.7% |
+| construct Poll | 143 µs | 25 µs | -82.5% |
+| construct regex-heavy | 129 µs | 7.17 µs | -94.4% |
+| construct OpenAPI 3.1 | 1.29 ms | 22 µs | -98.3% |
 
-Medians across the suite are -99.2% for validation, -95% for validation with output, -84% for
-construction, and -42% to -47% for OrderedJSON. None of these cases takes longer. The cases with
+Medians across the suite are -99.3% for validation, -95% for validation with output, -84% for
+construction, and -41% to -44% for OrderedJSON. None of these cases takes longer. The cases with
 `JSONDecoder` and `JSONEncoder` stay the same, because Foundation takes almost all of their time.
 Allocations drop from thousands to at most 4 per validation. They rise from 0 to 1 for the four enum
 cases with a match, because each result now keeps the schema and the instance, and by 14% for
@@ -428,9 +428,9 @@ one anymore.
 
 #### What the suite doesn't show
 
-All cases use one thread, and none of them parse into Swift types, check a schema against the
-metaschema, or use a schema only once. A temporary harness (not committed) covered these. The last
-column is for six threads, each with its own copies of the values and types:
+All cases use one thread and draft 2020-12, and none of them parse into Swift types, check a schema
+against the metaschema, or use a schema only once. A temporary harness (not committed) covered
+these. The last column is for six threads, each with its own copies of the values and types:
 
 | Workload | Before | After | Throughput, 6 threads |
 |----------|-------:|------:|----------------------:|
@@ -439,6 +439,8 @@ column is for six threads, each with its own copies of the values and types:
 | Poll with Basic output, valid | 110 µs | 6.8 µs | 7× |
 | create the OpenAPI 3.1 schema and validate once | 4.5 ms | 104 µs | |
 | check Poll's schema against the metaschema | 3.2 ms | 13 µs | 286× |
+| validate Poll in draft 7, valid | 49 µs | 0.34 µs | |
+| check Poll's schema in draft 7 against the metaschema | 1.2 ms | 2.9 µs | |
 | check an RFC 3339 date-time | 5.0 µs | 16 ns | |
 | parse the arguments of a small tool call | 48 µs | 0.23 µs | 182× |
 | parse 100 users | 4.5 ms | 38 µs | 112× |
@@ -500,6 +502,11 @@ parses. Apart from the repeated indices of `contains`, the only differences were
 700,000 sequences, where different documents have the same URL. There were none in smaller samples on
 Linux and 32-bit WebAssembly. Format validators, patterns, equality, dates, and key strategies were
 also compared with their previous implementations on random input.
+
+These comparisons were with `b53ceaf`. After draft 7 support was merged, they were repeated with
+`e4689bc`, although with 700,000 instead of 3,100,000 sequences. 600,000 other ones were about
+draft 7, vocabularies, and contexts with schemas in both drafts, and another 200,000 typed parses
+used draft 7. No other differences showed up.
 
 ### Real-world JSONSchema corpus
 
