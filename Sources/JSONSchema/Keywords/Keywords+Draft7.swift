@@ -149,8 +149,9 @@ extension Keywords.Draft7 {
           schemas.count >= instances.count ? .everyIndex : .largestIndex(schemas.count - 1)
       }
 
-      try builder.throwIfErrors()
+      // Record coverage even when an item fails, so `additionalItems` still validates the rest.
       annotations.insert(keyword: self, at: instanceLocation, value: annotation)
+      try builder.throwIfErrors()
     }
   }
 

@@ -63,6 +63,53 @@ struct Draft7Tests {
     #expect(decoded.validate(1).isValid)
   }
 
+  @Test func additionalItemsValidatesWhenAPositionalItemFails() throws {
+    let schema = try Schema(
+      rawSchema: ["items": [["type": "string"]], "additionalItems": ["type": "string"]],
+      context: .init(dialect: .draft7)
+    )
+    let output = try schema.validate([1, 2]).renderedOutput(level: .basic)
+    let locations = output.object?["errors"]?.array?
+      .compactMap {
+        $0.object?["keywordLocation"]?.string
+      }
+    #expect(locations == ["/items/0/type", "/additionalItems/type"])
+
+    let loop = try Schema(
+      rawSchema: [
+        "not": ["items": [false], "additionalItems": ["$ref": "#/not/additionalItems"]]
+      ],
+      context: .init(dialect: .draft7)
+    )
+    #expect(!loop.validate([1, 2]).isEvaluationComplete)
+  }
+
+  @Test(arguments: [
+    (
+      "https://json-schema.org/draft/2020-12/schema#/properties/definitions",
+      ##"{"name":{"type":"string"}}"##, ##"{"name":5}"##
+    ),
+    (
+      "https://json-schema.org/draft/2020-12/schema#meta", ##"{"type":"string"}"##, ##"{"type":1}"##
+    ),
+  ])
+  func metaSchemaFragmentsUseTheMetaSchemaDialect(
+    reference: String,
+    valid: String,
+    invalid: String
+  )
+    throws
+  {
+    let schema = try Schema(
+      rawSchema: ["$ref": .string(reference)],
+      context: .init(dialect: .draft7)
+    )
+    let accepted = schema.validate(try JSONValue.parse(valid))
+    #expect(accepted.isValid && accepted.isEvaluationComplete)
+    let rejected = schema.validate(try JSONValue.parse(invalid))
+    #expect(!rejected.isValid && rejected.isEvaluationComplete)
+  }
+
   @Test func validatesAgainstDraft7MetaSchema() throws {
     let schema = try Schema(
       rawSchema: [
