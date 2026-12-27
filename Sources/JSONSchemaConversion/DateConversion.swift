@@ -10,6 +10,7 @@ public struct DateTimeConversion: Schemable {
     JSONString()
       .format("date-time")
       .compactMap { value in
+        if let date = DateReader.dateTime(value) { return date }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: value)
@@ -26,6 +27,7 @@ public struct DateConversion: Schemable {
     JSONString()
       .format("date")
       .compactMap { value in
+        if let date = DateReader.date(value) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
@@ -44,12 +46,7 @@ public struct TimeConversion: Schemable {
     JSONString()
       .format("time")
       .compactMap { value -> DateComponents? in
-        // Basic ISO8601 time parsing (hh:mm:ss(.sss)?(Z|+hh:mm)?)
-        let isoFormatter = ISO8601DateFormatter()
-        isoFormatter.formatOptions = [
-          .withTime, .withColonSeparatorInTime, .withFractionalSeconds, .withTimeZone,
-        ]
-        if let date = isoFormatter.date(from: value) {
+        if let date = DateReader.time(value) ?? formattedTime(value) {
           var calendar = Calendar(identifier: .gregorian)
           guard let timeZone = TimeZone(secondsFromGMT: 0) else {
             return nil
@@ -62,5 +59,14 @@ public struct TimeConversion: Schemable {
         }
         return nil
       }
+  }
+
+  /// Basic ISO8601 time parsing (hh:mm:ss(.sss)?(Z|+hh:mm)?)
+  private static func formattedTime(_ value: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [
+      .withTime, .withColonSeparatorInTime, .withFractionalSeconds, .withTimeZone,
+    ]
+    return formatter.date(from: value)
   }
 }
