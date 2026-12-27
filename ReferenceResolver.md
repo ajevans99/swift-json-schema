@@ -85,7 +85,7 @@ are only worked out once someone reads them. So these rules apply:
   if those can't have any effect: either all references of the document are connected, or
   `ReferenceSurvey` has found out that each of them leads to a place in the same resource that is
   already known. It looks into that once an instance is invalid. In all other documents, such as
-  ones that refer to other documents or contain an `$id`, evaluations go on after a failure as far
+  ones that refer to others or have another `$id` inside, evaluations go on after a failure as far
   as there are references, so an invalid instance takes about as long as a valid one.
 
 ## Measuring changes

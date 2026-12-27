@@ -471,8 +471,8 @@ make creating every schema slower.
   annotations for the first time evaluates the instance again. With custom format validators,
   everything is recorded right away.
 - Up to 64 compiled definitions of types and the compiled metaschema stay in memory.
-- If a schema refers to other documents or contains an `$id`, evaluations go on after a failure, so
-  an invalid instance takes about as long as a valid one.
+- If a schema refers to other documents or has another `$id` inside, evaluations go on after a
+  failure, so an invalid instance takes about as long as a valid one.
 - `\w` now also matches a digit or underscore before a character outside of Latin-1, as documented.
   `Regex` doesn't with Unicode scalar semantics.
 - Different documents with the same URL don't affect each other anymore if an evaluation gets to both.

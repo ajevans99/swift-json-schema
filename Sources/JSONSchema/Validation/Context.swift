@@ -2,8 +2,7 @@ import Foundation
 
 /// Reusable schema definitions, reference caches, and validation configuration.
 ///
-/// State that belongs to a single evaluation, such as the dynamic scope, is kept in
-/// ``Evaluation`` and never shared by concurrent callers.
+/// Dynamic scopes are local to each evaluation, not shared by concurrent callers.
 public final class Context: Sendable {
   var dialect: Dialect {
     get { registry.read { $0.dialect } }
