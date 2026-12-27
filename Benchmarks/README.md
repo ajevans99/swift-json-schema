@@ -374,7 +374,7 @@ and `JSONValue` string equality and hashing.
 After the speedups above, profiles showed three kinds of waste: describing errors and
 annotations that nobody reads, doing the same work for every validation or value again, and
 threads waiting for each other's reference counts and locks. Results, messages, and their order
-are unchanged, apart from [two fixes](#trade-offs).
+are unchanged, apart from [three fixes](#trade-offs).
 
 | Area | Hotspot | Change |
 |------|---------|--------|
@@ -388,6 +388,8 @@ are unchanged, apart from [two fixes](#trade-offs).
 | JSON text | Number tokens and repeated keys needed an allocation each | Tokens of up to 32 characters are stored inline, objects with the same keys share them, and text is scanned eight bytes at a time. |
 | Typed parsing | Every value compiled the definition of its type and evaluated all of it | Definitions are remembered. Only the schemas that a composition or reference asks for are evaluated. |
 | Typed parsing | Unspecialized generic code looked up its types for every value, through a table that all threads share | Components return outputs directly instead of wrapped in a generic enumeration, and know the types that they need from the start. |
+| Conversions | Every date and time created a formatter, and every time also a calendar | The usual notation is read directly, and there is one calendar. Everything else still goes through a formatter. |
+| Key strategies | Snake case and kebab case looked up each character of a key by its offset | They go through a key once, on its UTF-8 if it's ASCII. |
 
 Measured on an Apple M5 Max, macOS 27.3, Swift 6.4, with the commands from the previous section,
 one run per revision (`b53ceaf` and the last source change of this one). The machine wasn't idle:
@@ -440,6 +442,8 @@ column is for six threads, each with its own copies of the values and types:
 | parse 100 users | 4.5 ms | 38 µs | 112× |
 | parse a recursive type, 31 nodes | 883 µs | 20 µs | 46× |
 | parse 20 enumerations with payloads | 1.05 ms | 20 µs | 51× |
+| parse a type with a UUID, a date-time, and a URL | 235 µs | 0.84 µs | 578× |
+| parse a type with a date and a time | 301 µs | 0.48 µs | 673× |
 | create the schema of the Poll type and parse a text with it | 702 µs | 26 µs | |
 
 So a change that slows any of these down, or that makes threads share something new, doesn't fail
@@ -478,6 +482,8 @@ make creating every schema slower.
 - Different documents with the same URL don't affect each other anymore if an evaluation gets to both.
   Before, `additionalProperties`, `items`, and `minContains` could go by what `properties`,
   `prefixItems`, and `contains` in the other document had found.
+- If several references lead to the same `contains` and it matches other elements each time, its
+  annotation lists each index once. Before, it could repeat them.
 - Most allocation thresholds change, so the pull request has to
   [adopt a capture](#updating-thresholds) from its own CI run.
 
@@ -486,10 +492,12 @@ and on Linux with Swift 6.1, 6.3, and 6.4. In addition, temporary tools rendered
 library returns with both revisions, for 245,292 validations (the JSON Schema test suite, its
 schemas checked against the metaschema, and random schemas and instances), 24,000 JSON texts,
 300,346 inputs around the size limits of data structures, 200,000 evaluations with custom format
-validators, 700,000 sequences of evaluations that share a context, and 200,000 typed parses. The
-only differences were in 24 of the sequences, where different documents have the same URL. There
-were none in smaller samples on Linux and 32-bit WebAssembly. Format validators, patterns, and
-equality were also compared with their previous implementations on random input.
+validators, 700,000 sequences of evaluations that share a context, 1,500,000 documents whose
+references lead to the same schemas in several ways, and 200,000 typed parses. Apart from the
+repeated indices of `contains`, the only differences were in 24 of the sequences, where different
+documents have the same URL. There were none in smaller samples on Linux and 32-bit WebAssembly.
+Format validators, patterns, equality, dates, and key strategies were also compared with their
+previous implementations on random input.
 
 ### Real-world JSONSchema corpus
 
