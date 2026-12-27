@@ -8,6 +8,8 @@ struct NumberTable<Value: Sendable>: Sendable {
   /// A hash table with linear probing, whose size is a power of two.
   private var entries: ContiguousArray<Entry?> = []
   private var count = 0
+  /// Used instead if there are too many collisions, which has to be on purpose.
+  private var dictionary: [UInt64: Value]?
 
   init() {}
 
@@ -21,7 +23,7 @@ struct NumberTable<Value: Sendable>: Sendable {
   subscript(key: UInt64) -> Value? {
     @inline(__always)
     get {
-      guard !entries.isEmpty else { return nil }
+      guard !entries.isEmpty else { return dictionary?[key] }
       var index = firstIndex(of: key)
       while let entry = entries[index] {
         if entry.key == key { return entry.value }
@@ -32,7 +34,7 @@ struct NumberTable<Value: Sendable>: Sendable {
   }
 
   mutating func set(_ value: Value, for key: UInt64) {
-    if count * 4 >= entries.count * 3 { grow() }
+    if count * 4 >= entries.count * 3, dictionary == nil { grow() }
     insert(Entry(key: key, value: value))
   }
 
@@ -53,9 +55,21 @@ struct NumberTable<Value: Sendable>: Sendable {
   }
 
   private mutating func insert(_ entry: Entry) {
+    guard dictionary == nil else {
+      dictionary?[entry.key] = entry.value
+      return
+    }
     var index = firstIndex(of: entry.key)
+    var probes = 0
     while let existing = entries[index], existing.key != entry.key {
       index = (index + 1) & (entries.count - 1)
+      probes += 1
+    }
+    guard probes <= 256 else {
+      let known = entries.lazy.compactMap { $0.map { ($0.key, $0.value) } }
+      dictionary = Dictionary(uniqueKeysWithValues: known)
+      entries = []
+      return insert(entry)
     }
     if entries[index] == nil { count += 1 }
     entries[index] = entry

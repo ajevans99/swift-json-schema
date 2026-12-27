@@ -168,13 +168,13 @@ public struct Schema: ValidatableSchema {
   }
 
   private var hasSelfContainedReferences: Bool {
-    storage.isIdentified
-      && ReferenceSurvey(
-        document: rawSchema,
-        resource: schema.resource,
-        context: schema.context
-      )
-      .isSelfContained
+    guard storage.isIdentified else { return false }
+    var survey = ReferenceSurvey(
+      document: rawSchema,
+      resource: schema.resource,
+      context: schema.context
+    )
+    return survey.isSelfContained()
   }
 
   // MARK: - Evaluation

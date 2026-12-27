@@ -198,6 +198,25 @@ struct ChangingContextTests {
     expectErrors(schema.validate(["name": 1]), ["properties", "$ref", "type", "required"])
   }
 
+  /// Only the first anchor is known before a reference leads to the second one with its name.
+  @Test func anchorsWithTheSameName() throws {
+    let schema = try Schema(
+      rawSchema: [
+        "properties": [
+          "a": ["type": "string"],
+          "b": ["$ref": "#/parts/b"],
+          "c": ["$dynamicRef": "#name"],
+        ],
+        "$defs": ["first": ["$anchor": "name", "type": "integer"]],
+        "parts": ["b": ["$dynamicAnchor": "name", "type": "boolean"]],
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    #expect(!schema.validate(["a": 1]).isValid)
+    #expect(!schema.validate(["a": 1, "b": true]).isValid)
+    expectErrors(schema.validate(["c": 1]), ["properties", "$dynamicRef", "type"])
+  }
+
   @Test func concurrentEvaluationsDescribeTheirOwnOutcome() async throws {
     for _ in 0 ..< 20 {
       let schema = try Schema(

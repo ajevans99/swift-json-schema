@@ -230,6 +230,37 @@ struct AnnotationContainerTests {
     #expect(output?.map { $0.object?["annotation"] } == annotations.map(\.jsonValue))
   }
 
+  /// All references lead to the same `contains`, but the last two match another element.
+  @Test(
+    arguments: [
+      [["$ref": "first"], ["allOf": [["$ref": "second"], ["$ref": "second"]]]],
+      [["$ref": "first"], ["$ref": "second"], ["$ref": "second"]],
+    ] as [JSONValue]
+  )
+  func mergedMatchesAreListedOnce(references: JSONValue) throws {
+    func schema(matching value: JSONValue) -> JSONValue {
+      ["$ref": "list", "$defs": ["item": ["$dynamicAnchor": "item", "const": value]]]
+    }
+    let schema = try Schema(
+      rawSchema: [
+        "$id": "https://example.com/root",
+        "allOf": references,
+        "$defs": [
+          "first": ["$id": "first", "allOf": [schema(matching: 1)]],
+          "second": ["$id": "second", "allOf": [schema(matching: 2)]],
+          "list": [
+            "$id": "list",
+            "contains": ["$dynamicRef": "#item"],
+            "$defs": ["item": ["$dynamicAnchor": "item"]],
+          ],
+        ],
+      ],
+      context: Context(dialect: .draft2020_12)
+    )
+    let annotations = try #require(schema.validate([1, 2, 3]).annotations)
+    #expect(annotations.map(\.jsonValue) == [[0, 1]])
+  }
+
   @Test(arguments: ["allOf", "anyOf"])
   func preservesSourcesAndAggregatesEvaluatedProperties(applicator: String) throws {
     let schema = try Schema(

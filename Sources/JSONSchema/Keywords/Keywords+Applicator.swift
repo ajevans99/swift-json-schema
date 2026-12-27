@@ -201,7 +201,7 @@ extension Keywords {
       package func merged(with other: ContainsAnnotationValue) -> ContainsAnnotationValue {
         switch (self, other) {
         case (.indicies(let lhs), .indicies(let rhs)):
-          .indicies(lhs + rhs)
+          .indicies(OrderedSet(lhs).union(rhs).elements)
         case (.everyIndex, _), (_, .everyIndex):
           .everyIndex
         }
