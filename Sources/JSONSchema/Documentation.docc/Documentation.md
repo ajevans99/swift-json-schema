@@ -70,7 +70,9 @@ once. Validation only finds out whether the instance is valid at first. The erro
 of a ``ValidationResult`` are worked out when you first read them, which evaluates the instance once
 more, so a result keeps its schema and instance in memory. With custom format validators, everything
 is recorded right away instead, because they might not give the same answer twice. The same goes for
-validations that are the first to follow a reference to another document.
+validations that are the first to follow a reference to another document. If you know that you need
+an output format, ask for it with ``ValidatableSchema/validate(_:at:output:)``, which only evaluates
+the instance once.
 
 ## Exact numeric validation
 

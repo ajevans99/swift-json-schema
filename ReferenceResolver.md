@@ -81,12 +81,12 @@ are only worked out once someone reads them. So these rules apply:
   the same version again.
 - Typed parsing only uses a compiled definition again as long as no evaluation has declared
   anything in its context, so a value never affects how another one is parsed.
-
-Evaluations that stop at a failure don't follow the references after it. A document that only
-those lead to is loaded when another evaluation gets to them, or when someone reads the errors.
-This only makes a difference for references to an `$id` inside such a document. They have never
-been able to find it before something else loaded the document. Supply the schema under its own
-URL as well if evaluations can get to it first.
+- An evaluation that stops at a failure doesn't follow the references after it. It only does that
+  if those can't have any effect: either all references of the document are connected, or
+  `ReferenceSurvey` has found out that each of them leads to a place in the same resource that is
+  already known. It looks into that once an instance is invalid. In all other documents, such as
+  ones that refer to other documents or contain an `$id`, evaluations go on after a failure as far
+  as there are references, so an invalid instance takes about as long as a valid one.
 
 ## Measuring changes
 
