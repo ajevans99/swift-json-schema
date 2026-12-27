@@ -60,6 +60,10 @@ package struct Evaluation: ~Copyable {
 
   /// The dynamic scope, outermost first.
   var dynamicScope = DynamicScope()
+  /// Whether it repeats an earlier evaluation, or a part of one. That has already followed all
+  /// references that can add anchors to the context, so any new ones are from somewhere else and
+  /// must not make a difference.
+  var isRepetition = false
   /// Where references lead, including the ones that earlier evaluations have followed.
   var resolvedReferences = ResolvedReferences()
   /// Where references lead that depend on the way of this evaluation through the schema.
@@ -409,6 +413,11 @@ package struct Evaluation: ~Copyable {
 
   /// Ends the evaluation without an outcome.
   mutating func giveUp() { isUndecided = true }
+
+  /// Takes note of the anchors that following a reference may have added to the context.
+  mutating func takeNoteOfAnchors(in context: Context) {
+    if !isRepetition { dynamicScope.refresh(context) }
+  }
 
   /// Where a reference is known to lead.
   @inline(__always)

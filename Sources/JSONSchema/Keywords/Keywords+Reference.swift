@@ -282,11 +282,14 @@ struct ReferenceResolver {
     in evaluation: inout Evaluation
   ) throws -> ResolvedReferences.Target? {
     // Share only the static target; dynamic overrides depend on the current evaluation.
-    guard
-      let resolution = try state.read({ $0.resolution }) ?? resolve(in: &evaluation),
-      evaluation.isRecording || resolution.anchorVersion <= evaluation.dynamicScope.anchorVersion
-    else { return nil }
-    evaluation.dynamicScope.update(to: resolution.anchorVersion, in: context)
+    guard let resolution = try state.read({ $0.resolution }) ?? resolve(in: &evaluation) else {
+      return nil
+    }
+    let anchorVersion = evaluation.isRepetition ? 0 : resolution.anchorVersion
+    guard evaluation.isRecording || anchorVersion <= evaluation.dynamicScope.anchorVersion else {
+      return nil
+    }
+    evaluation.dynamicScope.update(to: anchorVersion, in: context)
 
     // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
     // dynamic-scope traversal if the reference's INITIAL TARGET resource
@@ -296,7 +299,7 @@ struct ReferenceResolver {
     // to a same-named `$anchor`.
     let target = Unmanaged.passUnretained(resolution.target)
     guard isDynamic, let reference = resolution.dynamicAnchor else {
-      return .init(schema: target, scope: .init(anchorVersion: resolution.anchorVersion))
+      return .init(schema: target, scope: .init(anchorVersion: anchorVersion))
     }
     let scope = evaluation.dynamicScope
     guard reference.isBookended(in: context, version: scope.anchorVersion) else {
@@ -316,7 +319,7 @@ struct ReferenceResolver {
       return .init(schema: Unmanaged.passUnretained(cached.schema), scope: dependency)
     }
     guard evaluation.isRecording else { return nil }
-    defer { evaluation.dynamicScope.refresh(context) }
+    defer { evaluation.takeNoteOfAnchors(in: context) }
     guard let schema = try schema(at: anchor.pointer, in: base.url, baseURI: anchor.baseURI) else {
       return .init(schema: target, scope: dependency)
     }
@@ -327,7 +330,7 @@ struct ReferenceResolver {
   private func resolve(in evaluation: inout Evaluation) throws -> Resolution? {
     guard evaluation.isRecording else { return try resolve(changingContext: false) }
     // There may be new anchors even if the reference leads nowhere.
-    defer { evaluation.dynamicScope.refresh(context) }
+    defer { evaluation.takeNoteOfAnchors(in: context) }
     return try resolve(changingContext: true)
   }
 

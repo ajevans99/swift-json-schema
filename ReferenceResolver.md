@@ -78,16 +78,17 @@ are only worked out once someone reads them. So these rules apply:
 - The context counts the versions of its `$dynamicAnchor`s. An evaluation only sees the ones that
   there were when it started, until it resolves a reference itself. Schemas that it is already in
   don't gain anchors, only the ones that it enters after that. Describing an outcome starts with
-  the same version again.
+  the same version again and sticks to it. The evaluation before has followed every reference that
+  could add anchors, so if there are new ones, they are from somewhere else.
 - Typed parsing only uses a compiled definition again as long as no evaluation has declared
   anything in its context, so a value never affects how another one is parsed.
 - An evaluation that stops at a failure doesn't follow the references after it. It only does that
   if those can't have any effect: either all references of the document are connected, or
   `ReferenceSurvey` has found out that each of them leads to a place in the same resource that is
-  already known. It looks into that once an instance is invalid. In all other documents, such as
-  ones that refer to others, have another `$id` inside, or use the name of an anchor twice,
-  evaluations go on after a failure as far as there are references, so an invalid instance takes
-  about as long as a valid one.
+  already known, and that the context knows all of its anchors. It looks into that once an instance
+  is invalid. In all other documents, such as ones that refer to others or have another `$id`
+  inside, evaluations go on after a failure as far as there are references, so an invalid instance
+  takes about as long as a valid one.
 
 ## Measuring changes
 

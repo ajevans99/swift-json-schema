@@ -168,13 +168,13 @@ public struct Schema: ValidatableSchema {
   }
 
   private var hasSelfContainedReferences: Bool {
-    guard storage.isIdentified else { return false }
-    var survey = ReferenceSurvey(
-      document: rawSchema,
-      resource: schema.resource,
-      context: schema.context
-    )
-    return survey.isSelfContained()
+    storage.isIdentified
+      && ReferenceSurvey(
+        document: rawSchema,
+        resource: schema.resource,
+        context: schema.context
+      )
+      .isSelfContained
   }
 
   // MARK: - Evaluation
@@ -282,6 +282,7 @@ public struct Schema: ValidatableSchema {
         return body(&evaluation)
       }
 
+      evaluation.isRepetition = anchorVersion != nil
       evaluation.resolvedReferences = sharedReferences.read { $0 }
       let knownChangeCount = evaluation.resolvedReferences.changeCount
       evaluation.dynamicScope = DynamicScope(

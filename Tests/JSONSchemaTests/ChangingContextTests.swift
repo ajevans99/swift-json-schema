@@ -198,8 +198,12 @@ struct ChangingContextTests {
     expectErrors(schema.validate(["name": 1]), ["properties", "$ref", "type", "required"])
   }
 
-  /// Only the first anchor is known before a reference leads to the second one with its name.
-  @Test func anchorsWithTheSameName() throws {
+  /// The first anchor is already known, but a reference has to lead to the second one with its name
+  /// before that is a dynamic one. Both schemas have the same default URL.
+  @Test(arguments: [true, false])
+  func anchorsWithTheSameName(isInAnotherSchema: Bool) throws {
+    let context = Context(dialect: .draft2020_12)
+    let anchor: JSONValue = ["first": ["$anchor": "name", "type": "integer"]]
     let schema = try Schema(
       rawSchema: [
         "properties": [
@@ -207,14 +211,39 @@ struct ChangingContextTests {
           "b": ["$ref": "#/parts/b"],
           "c": ["$dynamicRef": "#name"],
         ],
-        "$defs": ["first": ["$anchor": "name", "type": "integer"]],
+        "$defs": isInAnotherSchema ? ["first": ["type": "integer"]] : anchor,
         "parts": ["b": ["$dynamicAnchor": "name", "type": "boolean"]],
       ],
-      context: Context(dialect: .draft2020_12)
+      context: context
     )
+    if isInAnotherSchema { _ = try Schema(rawSchema: ["$defs": anchor], context: context) }
     #expect(!schema.validate(["a": 1]).isValid)
     #expect(!schema.validate(["a": 1, "b": true]).isValid)
     expectErrors(schema.validate(["c": 1]), ["properties", "$dynamicRef", "type"])
+  }
+
+  /// The outcome is clear before the references, so that only the errors need them. Following the
+  /// first one must not make the anchor known that came later.
+  @Test func errorsThatNeedAReferenceForTheFirstTime() throws {
+    let context = Context(dialect: .draft2020_12)
+    let schema = try Schema(
+      rawSchema: [
+        "properties": [
+          "a": ["type": "string"],
+          "b": ["$ref": "#/parts/b"],
+          "c": ["$dynamicRef": "#name"],
+        ],
+        "$defs": ["name": ["$anchor": "name", "type": "integer"]],
+        "parts": ["b": ["type": "boolean"]],
+      ],
+      context: context
+    )
+    #expect(!schema.validate(["a": 1]).isValid)
+    let result = schema.validate(["a": 1, "b": 1, "c": "c"])
+    _ = try Schema(rawSchema: ["$dynamicAnchor": "name"], context: context)
+    expectErrors(result, ["properties", "type", "$ref", "type", "$dynamicRef", "type"])
+    // By now, the reference leads to the root.
+    expectErrors(schema.validate(["b": 1, "c": "c"]), ["properties", "$ref", "type"])
   }
 
   @Test func concurrentEvaluationsDescribeTheirOwnOutcome() async throws {
