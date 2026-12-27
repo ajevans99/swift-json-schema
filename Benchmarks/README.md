@@ -388,41 +388,43 @@ are unchanged, apart from [three fixes](#trade-offs).
 | JSON text | Number tokens and repeated keys needed an allocation each | Tokens of up to 32 characters are stored inline, objects with the same keys share them, and text is scanned eight bytes at a time. |
 | Typed parsing | Every value compiled the definition of its type and evaluated all of it | Definitions are remembered. Only the schemas that a composition or reference asks for are evaluated. |
 | Typed parsing | Unspecialized generic code looked up its types for every value, through a table that all threads share | Components return outputs directly instead of wrapped in a generic enumeration, and know the types that they need from the start. |
-| Conversions | Every date and time created a formatter, and every time also a calendar | The usual notation is read directly, and there is one calendar. Everything else still goes through a formatter. |
+| Conversions | Every date and time created a formatter, and every time also a calendar | The usual notation is read directly, unless the platform's formatters are new ones, which take less time but get to slightly different results. Everything else still goes through a formatter. There is one calendar. |
 | Key strategies | Snake case and kebab case looked up each character of a key by its offset | They go through a key once, on its UTF-8 if it's ASCII. |
 
 Measured on an Apple M5 Max, macOS 27.3, Swift 6.4, with the commands from the previous section,
-one run per revision (`b53ceaf` and the last source change of this one). The machine wasn't idle:
-the Foundation-only controls moved by a median of -1%, but individually by -12% to +5%.
+one run per revision (`b53ceaf` and the last source change of this one). The Foundation-only
+controls moved by a median of 0.2%, but individually by -1% to +9%.
 
 | Case (p50) | Before | After | Change |
 |------------|-------:|------:|-------:|
-| parse Twitter | 1.53 ms | 0.65 ms | -57.9% |
-| parse CITM | 2.62 ms | 1.24 ms | -52.7% |
-| parse Canada | 8.20 ms | 2.87 ms | -65.0% |
-| parse users-array | 95 µs | 51 µs | -46.3% |
-| serialize Twitter | 560 µs | 282 µs | -49.6% |
-| serialize Canada | 1.40 ms | 0.84 ms | -39.8% |
-| validate Poll | 54 µs | 375 ns | -99.3% |
-| validate Poll, invalid | 69 µs | 84 ns | -99.9% |
-| validate regex-heavy, valid | 28 µs | 542 ns | -98.1% |
-| validate reference-heavy, valid | 43 µs | 500 ns | -98.8% |
-| validate draft 2020-12 meta-schema | 724 µs | 4.33 µs | -99.4% |
-| validate OpenAPI 3.1 (100 operations), valid | 10.6 ms | 82 µs | -99.2% |
-| validate OpenAPI 3.1 (100 operations), many errors | 10.8 ms | 1.79 µs | -99.98% |
-| validate Overlay 1.0 (100 actions), valid | 781 µs | 8.71 µs | -98.9% |
-| Poll with Basic output | 119 µs | 7.54 µs | -93.7% |
-| Poll with Basic output, invalid | 102 µs | 8.17 µs | -92.0% |
-| OpenAPI 3.1 (100 operations) with Verbose output, many errors | 20.6 ms | 712 µs | -96.5% |
-| construct Poll | 139 µs | 24 µs | -82.7% |
-| construct regex-heavy | 124 µs | 6.88 µs | -94.5% |
-| construct OpenAPI 3.1 | 1.27 ms | 23 µs | -98.2% |
+| parse Twitter | 1.50 ms | 0.63 ms | -57.9% |
+| parse CITM | 2.52 ms | 1.23 ms | -51.1% |
+| parse Canada | 7.99 ms | 2.81 ms | -64.8% |
+| parse users-array | 92 µs | 52 µs | -43.5% |
+| serialize Twitter | 569 µs | 257 µs | -54.8% |
+| serialize Canada | 1.46 ms | 0.82 ms | -43.7% |
+| validate Poll | 53 µs | 375 ns | -99.3% |
+| validate Poll, invalid | 60 µs | 125 ns | -99.8% |
+| validate regex-heavy, valid | 29 µs | 541 ns | -98.1% |
+| validate reference-heavy, valid | 42 µs | 500 ns | -98.8% |
+| validate draft 2020-12 meta-schema | 704 µs | 4.33 µs | -99.4% |
+| validate OpenAPI 3.1 (100 operations), valid | 10.6 ms | 81 µs | -99.2% |
+| validate OpenAPI 3.1 (100 operations), many errors | 10.6 ms | 1.75 µs | -99.98% |
+| validate Overlay 1.0 (100 actions), valid | 760 µs | 8.80 µs | -98.8% |
+| Poll with Basic output | 119 µs | 7.17 µs | -94.0% |
+| Poll with Basic output, invalid | 97 µs | 8.04 µs | -91.7% |
+| OpenAPI 3.1 (100 operations) with Verbose output, many errors | 19.6 ms | 694 µs | -96.5% |
+| construct Poll | 134 µs | 24 µs | -82.1% |
+| construct regex-heavy | 122 µs | 7.00 µs | -94.3% |
+| construct OpenAPI 3.1 | 1.24 ms | 23 µs | -98.2% |
 
 Medians across the suite are -99.2% for validation, -95% for validation with output, -84% for
-construction, and -43% to -48% for OrderedJSON. None of these cases takes longer. Allocations drop
-from thousands to at most 4 per validation. They rise from 0 to 1 for the four enum cases with a
-match, because each result now keeps the schema and the instance, and by 14% for encoding Canada
-with `JSONEncoder`, which needs a string for each long number that isn't stored as one anymore.
+construction, and -42% to -47% for OrderedJSON. None of these cases takes longer. The cases with
+`JSONDecoder` and `JSONEncoder` stay the same, because Foundation takes almost all of their time.
+Allocations drop from thousands to at most 4 per validation. They rise from 0 to 1 for the four enum
+cases with a match, because each result now keeps the schema and the instance, and by 14% for
+encoding Canada with `JSONEncoder`, which needs a string for each long number that isn't stored as
+one anymore.
 
 #### What the suite doesn't show
 
@@ -492,12 +494,12 @@ and on Linux with Swift 6.1, 6.3, and 6.4. In addition, temporary tools rendered
 library returns with both revisions, for 245,292 validations (the JSON Schema test suite, its
 schemas checked against the metaschema, and random schemas and instances), 24,000 JSON texts,
 300,346 inputs around the size limits of data structures, 200,000 evaluations with custom format
-validators, 700,000 sequences of evaluations that share a context, 1,500,000 documents whose
-references lead to the same schemas in several ways, and 200,000 typed parses. Apart from the
-repeated indices of `contains`, the only differences were in 24 of the sequences, where different
-documents have the same URL. There were none in smaller samples on Linux and 32-bit WebAssembly.
-Format validators, patterns, equality, dates, and key strategies were also compared with their
-previous implementations on random input.
+validators, 700,000 sequences of evaluations that share a context, 2,400,000 sequences about
+references to the same schemas in several ways and to anchors that share a name, and 200,000 typed
+parses. Apart from the repeated indices of `contains`, the only differences were in 24 of the
+700,000 sequences, where different documents have the same URL. There were none in smaller samples on
+Linux and 32-bit WebAssembly. Format validators, patterns, equality, dates, and key strategies were
+also compared with their previous implementations on random input.
 
 ### Real-world JSONSchema corpus
 
