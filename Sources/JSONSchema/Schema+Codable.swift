@@ -64,7 +64,7 @@ extension ObjectSchema: Codable {
       try self.init(
         schemaValue: schemaValue,
         location: .init(),
-        context: Context(dialect: .draft2020_12)
+        context: Context(dialect: Self.declaredDialect(in: schemaValue) ?? .draft2020_12)
       )
     } catch {
       throw DecodingError.dataCorrupted(
@@ -81,7 +81,10 @@ extension ObjectSchema: Codable {
 
     var schemaValue = JSONValue.Object()
 
-    let dialect = Dialect.draft2020_12
+    let schemaKey = DynamicCodingKey(stringValue: Keywords.SchemaKeyword.name)!
+    let dialect =
+      (try? container.decodeIfPresent(String.self, forKey: schemaKey)).flatMap(Dialect.init(uri:))
+      ?? .draft2020_12
 
     for keywordType in dialect.keywords {
       let key = keywordType.name
@@ -98,11 +101,14 @@ extension ObjectSchema: Codable {
     return schemaValue
   }
 
+  private static func declaredDialect(in schemaValue: JSONValue.Object) -> Dialect? {
+    schemaValue[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:))
+  }
+
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: DynamicCodingKey.self)
-    for keyword in keywords {
-      let key = DynamicCodingKey(stringValue: type(of: keyword).name)!
-      try container.encode(keyword.value, forKey: key)
+    try forEachSerializedKeyword { name, value in
+      try container.encode(value, forKey: DynamicCodingKey(stringValue: name)!)
     }
   }
 }

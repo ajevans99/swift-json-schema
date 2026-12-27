@@ -35,8 +35,8 @@ git submodule update --init --recursive
 swift test
 ```
 
-`JSONSchemaTestSuite` runs the Draft 2020-12 core fixtures and the optional
-`bignum` and `float-overflow` fixtures using lossless number parsing. To update
+`JSONSchemaTestSuite` runs the Draft 2020-12 and Draft 7 core fixtures and each draft's
+optional `bignum` and `float-overflow` fixtures using lossless number parsing. To update
 only that suite, run `git submodule update --remote Tests/JSONSchemaTests/JSON-Schema-Test-Suite`,
 then `swift test --filter JSONSchemaTests`. Commit the updated submodule revision
 with any required fixes; do not skip newly failing cases.

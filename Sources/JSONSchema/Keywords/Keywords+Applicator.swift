@@ -1078,7 +1078,7 @@ extension Bool: AnnotationValueConvertible {
 }
 
 extension Array where Element == JSONValue {
-  fileprivate func extractSubschemas(using context: KeywordContext) -> [Schema] {
+  func extractSubschemas(using context: KeywordContext) -> [Schema] {
     var subschemas = [Schema]()
     subschemas.reserveCapacity(self.count)
     for (index, rawSchema) in self.enumerated() {
@@ -1097,7 +1097,7 @@ extension Array where Element == JSONValue {
 }
 
 extension JSONValue {
-  fileprivate func extractSubschema(using context: KeywordContext) -> Schema {
+  func extractSubschema(using context: KeywordContext) -> Schema {
     (try? Schema(
       rawSchema: self,
       location: context.location,

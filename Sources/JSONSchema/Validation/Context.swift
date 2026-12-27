@@ -265,9 +265,13 @@ public final class Context: Sendable {
     registry.withLock { $0.dynamicTargets[key] = cached }
   }
 
-  func registerDocument(_ rawSchema: JSONValue, at url: URL) {
+  /// The first registered document is the root, and its `$schema` selects the context's dialect.
+  func registerDocument(_ rawSchema: JSONValue, at url: URL, declaredDialect: Dialect? = nil) {
     registry.withLock {
-      if $0.rootRawSchema == nil { $0.rootRawSchema = rawSchema }
+      if $0.rootRawSchema == nil {
+        $0.rootRawSchema = rawSchema
+        if let declaredDialect { $0.dialect = declaredDialect }
+      }
       if $0.documents[url] == nil {
         $0.documents[url] = SchemaDocument(url: url, rawSchema: rawSchema)
       }

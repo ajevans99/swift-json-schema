@@ -25,9 +25,7 @@ extension ObjectSchema {
   package var jsonValue: JSONValue {
     var dict = JSONValue.Object()
     dict.reserveCapacity(keywords.count)
-    for keyword in keywords {
-      dict[type(of: keyword).name] = keyword.value
-    }
+    forEachSerializedKeyword { name, value in dict[name] = value }
     return .object(dict)
   }
 }

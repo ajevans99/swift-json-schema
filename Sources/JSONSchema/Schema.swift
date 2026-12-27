@@ -19,7 +19,12 @@ public struct Schema: ValidatableSchema {
 
     let documentURL = baseURI.withoutFragment ?? baseURI
     self.documentURL = documentURL
-    context.registerDocument(rawSchema, at: documentURL)
+    context.registerDocument(
+      rawSchema,
+      at: documentURL,
+      declaredDialect: location.isRoot
+        ? rawSchema.object?[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:)) : nil
+    )
 
     let context = context.borrowing()
     switch rawSchema {
@@ -219,6 +224,8 @@ package struct ObjectSchema: ValidatableSchema {
   let context: Context
   let keywords: [any Keyword]
   private let unknownKeywords: [String]
+  /// Whether this schema has a draft 7 `$ref`, which causes its sibling keywords to be ignored.
+  private let referenceOverridesSiblings: Bool
   /// Whether a keyword applies another schema to the same instance, as every step of a
   /// reference loop must.
   let appliesInPlace: Bool
@@ -240,17 +247,28 @@ package struct ObjectSchema: ValidatableSchema {
     self.location = location
     self.context = context
     self.documentURL = documentURL
+    let dialect = context.dialect
+    // Draft 7 ignores every sibling of `$ref`, so they are neither validated nor annotated.
+    let referenceOverridesSiblings =
+      dialect.referenceOverridesSiblings && schemaValue[Keywords.Reference.name] != nil
+    self.referenceOverridesSiblings = referenceOverridesSiblings
     let (processedURI, keywords, dynamicAnchorInfo, cache) = try Self.collectKeywords(
       from: schemaValue,
       location: location,
       context: context,
+      dialect: dialect,
+      referenceOverridesSiblings: referenceOverridesSiblings,
       baseURI: baseURI
     )
     self.keywords = keywords
     let knownKeywords = Set(keywords.map { type(of: $0).name })
-    self.appliesInPlace = !knownKeywords.isDisjoint(with: Self.inPlaceKeywords)
-    self.unknownKeywords = schemaValue.keys
-      .filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
+    self.appliesInPlace = !knownKeywords.isDisjoint(
+      with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords
+    )
+    self.unknownKeywords =
+      referenceOverridesSiblings
+      ? []
+      : schemaValue.keys.filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
     self.uri = processedURI
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
@@ -267,10 +285,17 @@ package struct ObjectSchema: ValidatableSchema {
     Keywords.DependentSchemas.name,
   ]
 
+  /// Draft 2020-12 reserves `dependencies`; draft 7 applies its schemas in place.
+  private static let draft7InPlaceKeywords = inPlaceKeywords.union([
+    Keywords.Draft7.Dependencies.name
+  ])
+
   private static func collectKeywords(
     from schemaValue: JSONValue.Object,
     location: JSONPointer,
     context: Context,
+    dialect: Dialect,
+    referenceOverridesSiblings: Bool,
     baseURI: URL
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
@@ -303,7 +328,9 @@ package struct ObjectSchema: ValidatableSchema {
       )
       keywords.append(schemaKeyword)
 
-      if let vocabulary = schemaKeyword.metaSchemaVocabulary(for: schemaValue) {
+      if dialect.hasVocabularies,
+        let vocabulary = schemaKeyword.metaSchemaVocabulary(for: schemaValue)
+      {
         // Applicators drop a subschema that can't be built, which would accept any instance, so
         // only a whole document is refused. Its error reaches the caller or the `$ref`.
         if location.isRoot { try vocabulary.validateVocabularies() }
@@ -313,13 +340,14 @@ package struct ObjectSchema: ValidatableSchema {
 
     // This schema's own `$vocabulary` has no effect here: it describes schemas that name this one
     // in `$schema`, and is otherwise ignored (JSON Schema Core 2020-12, section 8.1.2).
-    let availableKeywords = context.dialect.keywords(activeVocabularies: activeVocabularies)
+    let availableKeywords = dialect.keywords(activeVocabularies: activeVocabularies)
 
     return context.withActiveVocabularies(activeVocabularies) {
       // Second pass: Process all other keywords using filtered keyword list
       for keywordType in availableKeywords where schemaValue[keywordType.name] != nil {
         // Skip `$schema` as it's already processed
         if keywordType.name == Keywords.SchemaKeyword.name { continue }
+        if referenceOverridesSiblings && keywordType.name != Keywords.Reference.name { continue }
 
         let value = schemaValue[keywordType.name]!
         let keywordLocation = location.appending(.key(keywordType.name))
@@ -337,8 +365,8 @@ package struct ObjectSchema: ValidatableSchema {
         if let identifier = keyword as? (any IdentifierKeyword) {
           identifier.processIdentifier()
 
-          if let id = identifier as? Keywords.Identifier {
-            processedURI = id.processSubschema(baseURI: baseURI)
+          if let resourceURI = identifier.processSubschema(baseURI: baseURI) {
+            processedURI = resourceURI
             didProcessIdentiferKeyword = true
             locations = SchemaCache()
           }
@@ -357,6 +385,18 @@ package struct ObjectSchema: ValidatableSchema {
       }
 
       return (processedURI, keywords, dynamicAnchorInfo, locations)
+    }
+  }
+
+  /// Visits each keyword to serialize, in registration order. This includes the siblings a draft 7
+  /// `$ref` overrides: they are never evaluated, but references can point into them.
+  func forEachSerializedKeyword(_ body: (String, JSONValue) throws -> Void) rethrows {
+    guard referenceOverridesSiblings else {
+      for keyword in keywords { try body(type(of: keyword).name, keyword.value) }
+      return
+    }
+    for keywordType in context.dialect.keywords {
+      if let value = schemaValue[keywordType.name] { try body(keywordType.name, value) }
     }
   }
 

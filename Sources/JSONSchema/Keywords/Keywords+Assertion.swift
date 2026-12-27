@@ -757,26 +757,30 @@ extension Keywords {
 extension Keyword {
   /// Throws a single issue as it is, and several as one `keywordFailure` that the enclosing
   /// schema reports as separate errors.
-  fileprivate func throwMissingProperties(
+  func throwMissingProperties(
     _ issues: [ValidationIssue],
     at location: JSONPointer
   ) throws(ValidationIssue) {
     guard let first = issues.first else { return }
     guard issues.count > 1 else { throw first }
+    throw .keywordFailure(keyword: Self.name, errors: missingPropertyErrors(issues, at: location))
+  }
+
+  func missingPropertyErrors(
+    _ issues: [ValidationIssue],
+    at location: JSONPointer
+  ) -> [ValidationError] {
     let absoluteLocation = context.absoluteKeywordLocation()
     // A schema may list a name twice.
     let messages = OrderedSet(issues.map(\.description))
-    throw .keywordFailure(
-      keyword: Self.name,
-      errors: messages.map {
-        ValidationError(
-          keyword: Self.name,
-          message: $0,
-          keywordLocation: context.location,
-          absoluteKeywordLocation: absoluteLocation,
-          instanceLocation: location
-        )
-      }
-    )
+    return messages.map {
+      ValidationError(
+        keyword: Self.name,
+        message: $0,
+        keywordLocation: context.location,
+        absoluteKeywordLocation: absoluteLocation,
+        instanceLocation: location
+      )
+    }
   }
 }
