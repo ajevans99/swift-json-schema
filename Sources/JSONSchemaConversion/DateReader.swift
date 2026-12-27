@@ -3,8 +3,9 @@ import Foundation
 /// Reads dates and times in the notation that almost all of them have, such as
 /// `2023-05-01T12:34:56.789Z`.
 ///
-/// The results are the same as those of a formatter, but creating one takes more than a thousand
-/// times as long. Formatters accept other notations too. What those mean is up to them.
+/// The results are the same as those of a formatter, but creating one can take more than a thousand
+/// times as long. Formatters accept other notations too. What those mean is up to them, and so are
+/// fractions of a second in newer versions of Foundation.
 struct DateReader {
   private let characters: UnsafeBufferPointer<UInt8>
   private var position = 0

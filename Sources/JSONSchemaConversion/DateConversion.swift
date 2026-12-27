@@ -10,12 +10,22 @@ public struct DateTimeConversion: Schemable {
     JSONString()
       .format("date-time")
       .compactMap { value in
-        if let date = DateReader.dateTime(value) { return date }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value)
+        (agreesWithReader ? DateReader.dateTime(value) : nil) ?? formattedDateTime(value)
       }
   }
+
+  private static func formattedDateTime(_ value: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter.date(from: value)
+  }
+
+  /// Whether formatters read fractions of a second like ``DateReader``. Newer ones round them
+  /// differently and keep more digits, but they also take a lot less time.
+  private static let agreesWithReader: Bool = {
+    let value = "2023-05-01T12:34:56.1239Z"
+    return formattedDateTime(value) == DateReader.dateTime(value)
+  }()
 }
 
 /// A conversion for JSON Schema `date` format to `Foundation.Date`.
@@ -46,7 +56,7 @@ public struct TimeConversion: Schemable {
     JSONString()
       .format("time")
       .compactMap { value in
-        (DateReader.time(value) ?? formattedTime(value))
+        ((agreesWithReader ? DateReader.time(value) : nil) ?? formattedTime(value))
           .map { calendar.dateComponents(components, from: $0) }
       }
   }
@@ -68,4 +78,10 @@ public struct TimeConversion: Schemable {
     ]
     return formatter.date(from: value)
   }
+
+  /// Newer formatters also use another day, which affects how the nanoseconds are rounded.
+  private static let agreesWithReader: Bool = {
+    let value = "12:34:56.1239Z"
+    return formattedTime(value) == DateReader.time(value)
+  }()
 }
