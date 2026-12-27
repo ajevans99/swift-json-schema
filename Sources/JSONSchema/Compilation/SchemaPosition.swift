@@ -7,6 +7,11 @@ enum SchemaPosition: Sendable {
   /// The value of a keyword, or a member or element of its value.
   case inside(KeywordContext, keyword: String, member: JSONPointer.Component? = nil)
 
+  /// Whether it is the root of a document.
+  var isRoot: Bool {
+    if case .root(let pointer) = self { pointer.isRoot } else { false }
+  }
+
   var pointer: JSONPointer {
     if case .root(let pointer) = self { return pointer }
     var path: [JSONPointer.Component] = []

@@ -23,9 +23,7 @@ extension CompiledSchema {
 
     var members = JSONValue.Object()
     members.reserveCapacity(keywords.count)
-    for keyword in keywords {
-      members[type(of: keyword).name] = keyword.value
-    }
+    forEachSerializedKeyword { name, value in members[name] = value }
     return .object(members)
   }
 }

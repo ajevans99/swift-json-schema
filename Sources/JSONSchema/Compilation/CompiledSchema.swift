@@ -45,7 +45,9 @@ final class CompiledSchema: Sendable {
   var documentURL: URL { base.url }
   var uri: URL { resource.uri }
   var isBoolean: Bool { verdict != nil }
-  var definitionCount: Int { rawSchema.object?[Keywords.Defs.name]?.object?.count ?? 0 }
+  var definitionCount: Int {
+    rawSchema.object?[context.dialect.keywordTable.definitions]?.object?.count ?? 0
+  }
 
   /// Compiles a schema and everything inside it.
   convenience init(
@@ -111,7 +113,8 @@ final class CompiledSchema: Sendable {
     linker: ReferenceLinker?
   ) throws(SchemaIssue) {
     // Find out which keywords there are, so that they can be compiled in the order of the table.
-    let table = context.dialect.keywordTable
+    let dialect = context.dialect
+    let table = dialect.keywordTable
     var known = KeywordOrders()
     // Where they are, so that nobody has to look for them again. Few schemas have more keywords.
     var positions = SIMD64<UInt8>()
@@ -127,29 +130,36 @@ final class CompiledSchema: Sendable {
         ? schemaValue.values[Int(positions[order])] : schemaValue[table.names[order]]
     }
 
+    // The ones beside such a reference aren't even annotations.
+    let isOnlyReference = dialect.referenceOverridesSiblings && known.contains(table.reference)
+    if isOnlyReference { known.removeAll(except: table.schema, table.reference) }
+
+    // A schema's own `$vocabulary` has no effect here: it describes schemas that name this one in
+    // `$schema`, and is otherwise ignored (JSON Schema Core 2020-12, section 8.1.2).
     var inactive = inherited
-    if let value = value(table.schema),
-      let vocabularies = Keywords.SchemaKeyword.vocabularies(of: value, in: context)
-    {
-      inactive = table.inactiveKeywords(vocabularies: vocabularies)
-    }
-    if let value = value(table.vocabulary) {
-      inactive = table.inactiveKeywords(
-        vocabularies: try Keywords.Vocabulary.vocabularies(in: value, dialect: context.dialect)
+    if dialect.hasVocabularies, let value = value(table.schema),
+      let vocabulary = Keywords.SchemaKeyword.metaSchemaVocabulary(
+        value,
+        for: schemaValue,
+        at: position,
+        in: base,
+        context: context
       )
+    {
+      // Applicators drop a subschema that can't be built, which would accept any instance, so
+      // only a whole document is refused. Its error reaches the caller or the `$ref`.
+      if position.isRoot { try Keywords.Vocabulary.validate(vocabulary, for: dialect) }
+      if let vocabularies = Keywords.Vocabulary.activeVocabularies(in: vocabulary) {
+        inactive = table.inactiveKeywords(vocabularies: vocabularies)
+      }
     }
     if let inactive { known.subtract(inactive) }
 
-    var resource = base
-    if let id = value(table.identifier)?.string,
-      let uri = URL(string: id, relativeTo: base.uri)?.absoluteURL
-    {
-      context.registerIdentifier(
-        uri,
-        location: .init(document: base.url, pointer: position.pointer)
-      )
-      resource = SchemaResource(uri: uri)
-    }
+    let ownResource = value(table.identifier)
+      .flatMap {
+        table.identifierType.declareResource($0, at: position, in: base, context: context)
+      }
+    let resource = ownResource ?? base
 
     let keywordContext = KeywordContext(
       context: context,
@@ -186,12 +196,15 @@ final class CompiledSchema: Sendable {
       }
     }
 
-    if case .root(let pointer) = position, pointer.isRoot, !known.contains(table.identifier) {
-      context.registerIdentifier(base.uri, location: .init(document: base.url, pointer: pointer))
+    if position.isRoot, ownResource == nil {
+      context.registerIdentifier(
+        base.uri,
+        location: .init(document: base.url, pointer: position.pointer)
+      )
     }
 
     var unknownKeywords: ContiguousArray<UnknownKeyword> = []
-    if known.count < schemaValue.count {
+    if known.count < schemaValue.count, !isOnlyReference {
       let names = schemaValue.keys.filter { table.order(of: $0).map(known.contains) != true }
       for name in names.sorted() {
         unknownKeywords.append(
@@ -297,10 +310,11 @@ final class CompiledSchema: Sendable {
       guard let index = part?.arrayIndex, case .array(let elements) = instance,
         elements.indices.contains(index), elements[index] == value
       else { return .none }
-      return SubschemaApplication(
-        keyword(ofType: Keywords.Items.self)?
-          ._withUnsafeGuaranteedRef { .passUnretained($0.subschema) }
-      )
+      guard let items = keyword(ofType: Keywords.Items.self) else {
+        // Draft 7 has another keyword with that name.
+        return keyword(ofType: Keywords.Draft7.Items.self) == nil ? .none : .unknown
+      }
+      return .schema(items._withUnsafeGuaranteedRef { .passUnretained($0.subschema) })
     }
     if type == Keywords.AdditionalProperties.self,
       keyword(ofType: Keywords.PatternProperties.self) == nil
@@ -358,6 +372,21 @@ final class CompiledSchema: Sendable {
         ._withUnsafeGuaranteedRef { $0.connectedTarget }
     }
     return nil
+  }
+
+  /// Visits each keyword to serialize, in registration order. This includes the siblings a draft 7
+  /// `$ref` overrides: they are never evaluated, but references can point into them.
+  func forEachSerializedKeyword(_ body: (String, JSONValue) throws -> Void) rethrows {
+    let dialect = context.dialect
+    guard dialect.referenceOverridesSiblings, case .object(let members) = rawSchema,
+      members[JSONKey(Keywords.Reference.name)] != nil
+    else {
+      for keyword in keywords { try body(type(of: keyword).name, keyword.value) }
+      return
+    }
+    for name in dialect.keywordTable.names {
+      if let value = members[name] { try body(name.rawValue, value) }
+    }
   }
 
   /// Finds the schema that a reference of the schema leads to.

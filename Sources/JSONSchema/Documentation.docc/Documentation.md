@@ -1,6 +1,6 @@
 # ``JSONSchema``
 
-Validate JSON against Draft 2020-12 schemas and inspect structured diagnostics.
+Validate JSON against Draft 2020-12 and Draft 7 schemas and inspect structured diagnostics.
 
 ## Overview
 
@@ -49,10 +49,10 @@ diagnostic levels.
 by default, retaining source key order and numeric tokens. The overload accepting an explicit
 `JSONDecoder` is deprecated and remains only for compatibility. `Schema` and `JSONValue` also
 conform to `Codable`, but Foundation decoding cannot guarantee original number precision.
-Decoding `Schema` with `JSONDecoder`
-initializes a default Draft 2020-12 context, including local-reference resolution and
-support for `validateAgainstMetaSchema()`. Use `Schema(rawSchema:context:)` when you need
-external schemas or custom format validators.
+Decoding `Schema` with `JSONDecoder` initializes a context for the schema's `$schema` dialect
+(Draft 2020-12 by default), including local-reference resolution and support for
+`validateAgainstMetaSchema()`. Use `Schema(rawSchema:context:)` when you need external
+schemas or custom format validators.
 
 ## Reuse a schema
 
@@ -152,8 +152,8 @@ determines the base URI for relative references and canonical diagnostic locatio
 
 ### Deploy command-line tools
 
-The built-in Draft 2020-12 meta-schema is a SwiftPM resource, used by
-``Dialect/loadMetaSchema()`` and references to the standard meta-schema URI.
+The built-in Draft 2020-12 and Draft 7 meta-schemas are SwiftPM resources, used by
+``Dialect/loadMetaSchema()`` and references to the standard meta-schema URIs.
 When relocating an executable or copying it into a container image, also copy
 `swift-json-schema_JSONSchema.bundle` (or `.resources`, depending on the SwiftPM
 build system) from `swift build -c release --show-bin-path` beside the executable.
@@ -190,7 +190,18 @@ let schemaCheck = try schema.validateAgainstMetaSchema()
 print(schemaCheck.isValid)
 ```
 
-``Dialect`` controls keywords and vocabulary behavior; the built-in dialect is Draft 2020-12.
+``Dialect`` controls keywords and vocabulary behavior. A root schema's `$schema` selects
+``Dialect/draft2020_12`` or ``Dialect/draft7``; otherwise the context's dialect applies. Draft 7
+schemas get Draft 7 semantics, such as array-form `items` with `additionalItems`, `dependencies`,
+and `$ref` overriding its sibling keywords. Every schema in a context shares the root's dialect,
+so a `$ref` into a document written for another draft is evaluated with the root's rules, except
+references to a bundled meta-schema, which always use that meta-schema's own dialect.
+
+In Draft 2020-12, to use a custom meta-schema's `$vocabulary`, supply that meta-schema as a remote
+schema and name it in `$schema`. Constructing a `Schema` throws if the meta-schema requires an
+unsupported vocabulary. A schema's own `$vocabulary` doesn't affect how that schema validates
+instances, unless it names itself in `$schema`. Draft 7 has no vocabularies.
+
 The repository includes the official JSON Schema Test Suite, and the README's Bowtie badge
 links to the published compliance report.
 

@@ -1074,7 +1074,7 @@ extension Bool: AnnotationValueConvertible {
 
 extension CompiledSchema {
   /// The schema itself, unless it stands in for a value that isn't a valid schema.
-  fileprivate func unlessInvalid(_ value: JSONValue) -> Unmanaged<CompiledSchema>? {
+  func unlessInvalid(_ value: JSONValue) -> Unmanaged<CompiledSchema>? {
     switch value {
     case .boolean: .passUnretained(self)
     case .object: isBoolean ? nil : .passUnretained(self)
@@ -1086,7 +1086,7 @@ extension CompiledSchema {
 extension [CompiledSchema] {
   /// The schema that an element of `value` was compiled to. If any of them wasn't valid, the
   /// positions don't match.
-  fileprivate func element(
+  func element(
     at member: JSONPointer.Component?,
     of value: JSONValue
   ) -> Unmanaged<CompiledSchema>? {

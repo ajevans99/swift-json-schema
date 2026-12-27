@@ -503,11 +503,43 @@ struct JSONCompositionParsingTests {
       JSONString().minLength(5).map { UnionValue.long($0) }
       JSONString().maxLength(3).map { UnionValue.short($0) }
     }
-    schema.schemaValue["$vocabulary"] = [
-      "https://json-schema.org/draft/2020-12/vocab/core": true,
-      "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-    ]
-    #expect(try schema.parseAndValidate("hi") == .long("hi"))
+    schema.schemaValue["$schema"] = "https://example.com/no-validation"
+    let context = Context(
+      dialect: .draft2020_12,
+      remoteSchema: [
+        "https://example.com/no-validation": [
+          "$vocabulary": [
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+          ]
+        ]
+      ]
+    )
+    #expect(try schema.parseAndValidate("hi", validationContext: context) == .long("hi"))
+  }
+
+  /// `items` is another keyword in draft 7, but it applies to the same values.
+  @Test func unionInsideOfADraft7Array() throws {
+    var schema = JSONArray {
+      JSONComposition.AnyOf(into: UnionValue.self) {
+        JSONString().minLength(5).map { UnionValue.long($0) }
+        JSONString().maxLength(3).map { UnionValue.short($0) }
+      }
+    }
+    schema.schemaValue["$schema"] = "http://json-schema.org/draft-07/schema#"
+    #expect(try schema.parseAndValidate(["hi", "hello"]) == [.short("hi"), .long("hello")])
+  }
+
+  /// The same definition means something else in each of the contexts.
+  @Test func validationContextsWithDifferentDialects() throws {
+    var schema = JSONObject { JSONProperty(key: "a") { JSONInteger() } }
+    schema.schemaValue["dependencies"] = ["a": ["b"]]
+    for _ in 0 ..< 2 {
+      #expect(try schema.parseAndValidate(["a": 1]) == 1)
+      #expect(throws: ParseAndValidateIssue.self) {
+        try schema.parseAndValidate(["a": 1], validationContext: Context(dialect: .draft7))
+      }
+    }
   }
 
   @Test func allOfProjectionPreservesNestedUnionParsingAndOriginalValidation() throws {

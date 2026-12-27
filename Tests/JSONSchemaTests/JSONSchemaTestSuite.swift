@@ -8,15 +8,21 @@ struct JSONSchemaTestSuite {
 
   /// Test cases known to fail today, skipped from the official suite to keep
   /// CI green while the underlying gaps are tracked. Each entry must include
-  /// a `reason` linking to the issue or PR that will resolve it. Filter
-  /// applies at the `(group, case)` granularity — a `nil` `testCase` skips
-  /// every case in the group; a non-nil value skips just that one.
+  /// a `reason` linking to the issue or PR that will resolve it. `path` is the
+  /// file's path below `tests/`, such as `draft7/ref.json`. Filter applies at
+  /// the `(group, case)` granularity — a `nil` `testCase` skips every case in
+  /// the group; a non-nil value skips just that one.
   static let unsupportedTests:
     [(path: String, description: String, testCase: String?, reason: String)] = []
 
-  static let flattenedArguments: [(schemaTest: JSONSchemaTest, path: URL)] = requiredFixtures {
+  static let flattenedArguments = requiredFixtures { try fixtures(for: "draft2020-12") }
+  static let draft7Arguments = requiredFixtures { try fixtures(for: "draft7") }
+
+  private static func fixtures(
+    for draft: String
+  ) throws -> [(schemaTest: JSONSchemaTest, path: URL)] {
     let loader = try FileLoader<[JSONSchemaTest]>(
-      subdirectory: "JSON-Schema-Test-Suite/tests/draft2020-12",
+      subdirectory: "JSON-Schema-Test-Suite/tests/\(draft)",
       decode: JSONSchemaTest.parseFixtures
     )
     var files = try loader.loadNonEmptyFiles()
@@ -59,11 +65,20 @@ struct JSONSchemaTestSuite {
 
   @Test(arguments: flattenedArguments)
   func schemaTest(_ schemaTest: JSONSchemaTest, path: URL) throws {
+    try run(schemaTest, path: path, dialect: .draft2020_12)
+  }
+
+  @Test(arguments: draft7Arguments)
+  func draft7SchemaTest(_ schemaTest: JSONSchemaTest, path: URL) throws {
+    try run(schemaTest, path: path, dialect: .draft7)
+  }
+
+  private func run(_ schemaTest: JSONSchemaTest, path: URL, dialect: Dialect) throws {
     try #require(
       !schemaTest.tests.isEmpty,
       "No test cases in \(schemaTest.description) at \(path.path)"
     )
-    let pathFile = path.lastPathComponent
+    let pathFile = path.pathComponents.drop { $0 != "tests" }.dropFirst().joined(separator: "/")
     let groupSkipped = Self.unsupportedTests.contains { entry in
       entry.path == pathFile
         && entry.description == schemaTest.description
@@ -73,7 +88,7 @@ struct JSONSchemaTestSuite {
 
     let schema = try Schema(
       rawSchema: schemaTest.schema,
-      context: .init(dialect: .draft2020_12, remoteSchema: Self.remotes.get())
+      context: .init(dialect: dialect, remoteSchema: Self.remotes.get())
     )
 
     for testCase in schemaTest.tests {

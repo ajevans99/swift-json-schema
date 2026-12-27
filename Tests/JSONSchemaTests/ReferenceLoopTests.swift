@@ -19,6 +19,7 @@ struct ReferenceLoopTests {
     ##"{"if":{"$ref":"#"},"then":false,"else":true}"##,
     ##"{"if":true,"then":{"$ref":"#"}}"##,
     ##"{"dependentSchemas":{"next":{"$ref":"#"}}}"##,
+    ##"{"$schema":"http://json-schema.org/draft-07/schema#","dependencies":{"next":{"$ref":"#"}}}"##,
   ])
   func loopsAreReportedAsIncompleteEvaluation(source: String) throws {
     let schema = try Schema(instance: source)

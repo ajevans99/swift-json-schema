@@ -145,13 +145,20 @@ public final class Context: Sendable {
     storageIdentifier == other.storageIdentifier
   }
 
+  /// The dialect whose bundled metaschema references to a URL lead to. That is loaded separately,
+  /// even for references inside a copy of it, unless it refers to itself.
+  func bundledMetaSchema(at url: URL) -> Dialect? {
+    guard let dialect = Dialect(uri: url.absoluteString) else { return nil }
+    let isLocal = dialect.metaSchemaReferencesItself && identifierRegistry[url] != nil
+    return isLocal ? nil : dialect
+  }
+
   /// Whether references inside a compiled document that are only pointers lead into it. They don't
   /// if something else had its URL first.
   func identifies(_ root: CompiledSchema, in document: SchemaDocument) -> Bool {
     let url = root.resource.url
     let address = url.absoluteString
-    // Metaschemas are loaded separately, even for references inside them.
-    guard address.hasPrefix("http"), address != dialect.rawValue else { return false }
+    guard address.hasPrefix("http"), bundledMetaSchema(at: url) == nil else { return false }
     return registry.read {
       guard let location = $0.identifiers[url] else { return false }
       return location.pointer.isRoot && $0.documents[location.document] === document
@@ -196,9 +203,18 @@ public final class Context: Sendable {
   }
 
   /// Registers a document and returns it, or `nil` if there already is one with its URL.
-  func registerDocument(_ rawSchema: JSONValue, at url: URL) -> SchemaDocument? {
+  ///
+  /// The first registered document is the root, and its `$schema` selects the context's dialect.
+  func registerDocument(
+    _ rawSchema: JSONValue,
+    at url: URL,
+    declaredDialect: Dialect? = nil
+  ) -> SchemaDocument? {
     registry.withLock {
-      if $0.rootRawSchema == nil { $0.rootRawSchema = rawSchema }
+      if $0.rootRawSchema == nil {
+        $0.rootRawSchema = rawSchema
+        if let declaredDialect { $0.dialect = declaredDialect }
+      }
       guard $0.documents[url] == nil else { return nil }
       let document = SchemaDocument(rawSchema: rawSchema)
       $0.documents[url] = document
@@ -259,9 +275,10 @@ public final class Context: Sendable {
     self.retainedStorage = storage
   }
 
-  /// Whether there are no remote schemas or format validators.
+  /// Whether there are no remote schemas or format validators, and the dialect is the usual one.
   package var isDefault: Bool {
     formatValidators.isEmpty && lockedRemoteSchemaStorage.read { $0.isEmpty }
+      && dialect == .draft2020_12
   }
 
   package func independentContext() -> Context {

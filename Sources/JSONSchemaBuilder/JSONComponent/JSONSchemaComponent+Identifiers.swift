@@ -16,6 +16,9 @@ extension JSONSchemaComponent {
 
   /// Sets the schema vocabulary mapping.
   ///
+  /// This describes schemas that name this one in `$schema`. It doesn't change which of this
+  /// schema's own keywords are validated.
+  ///
   /// - Parameter mapping: Vocabulary URIs to enable/disable. Pass a
   ///   dictionary literal (e.g.
   ///   `[Vocabularies.Core: true, Vocabularies.Applicator: true]`); the

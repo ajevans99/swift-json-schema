@@ -359,8 +359,9 @@ struct ReferenceResolver {
   private func compiledLocalTarget() -> CompiledSchema? {
     guard referenceURI.isPlainPointerFragment, !context.hasPointerLikeAnchors else { return nil }
     let url = resource.url.absoluteString
-    // Metaschemas are loaded separately, even for references inside them.
-    guard url.hasPrefix("http"), url != context.dialect.rawValue else { return nil }
+    guard url.hasPrefix("http"), context.bundledMetaSchema(at: resource.url) == nil else {
+      return nil
+    }
 
     var root = context.schemaCache[url]?.schema
     if root == nil, let location = context.identifierRegistry[resource.url] {
@@ -442,9 +443,9 @@ struct ReferenceResolver {
   }
 
   private func loadMetaSchemaIfNeeded(_ referenceURL: URL) throws -> Schema? {
-    guard context.dialect.rawValue == referenceURL.absoluteString else { return nil }
+    guard let dialect = context.bundledMetaSchema(at: referenceURL) else { return nil }
     do {
-      return try context.dialect.loadMetaSchema()
+      return try dialect.loadMetaSchema()
     } catch {
       throw ReferenceResolverError.metaSchemaLoadFailed(error)
     }
@@ -517,7 +518,8 @@ struct ReferenceResolver {
     fragment: String?,
     in baseSchema: Schema
   ) throws -> Schema? {
-    if let anchorLocation = context.anchors[referenceURL] {
+    let anchors = targetContext(for: baseSchema).anchors
+    if let anchorLocation = anchors[referenceURL] {
       return try resolveSchemaFragment(for: referenceURL, pointer: anchorLocation, in: baseSchema)
     }
     if let fragment, !fragment.isEmpty {
@@ -526,7 +528,7 @@ struct ReferenceResolver {
           var components = URLComponents(url: baseSchema.schema.uri, resolvingAgainstBaseURL: true)
         {
           components.fragment = fragment
-          if let canonicalURL = components.url, let anchorLocation = context.anchors[canonicalURL] {
+          if let canonicalURL = components.url, let anchorLocation = anchors[canonicalURL] {
             return try resolveSchemaFragment(
               for: canonicalURL,
               pointer: anchorLocation,
@@ -576,9 +578,15 @@ struct ReferenceResolver {
     return try Schema(
       rawSchema: subRawSchema,
       location: pointer,
-      context: context,
+      context: targetContext(for: schema),
       baseURI: targetBaseURI
     )
+  }
+
+  /// The context that holds `schema`'s anchors. A bundled meta-schema has its own context, so
+  /// targets inside it keep the meta-schema's dialect and registries.
+  private func targetContext(for schema: Schema) -> Context {
+    schema.context.sharesStorage(with: context) ? context : schema.context
   }
 }
 

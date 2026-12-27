@@ -54,7 +54,12 @@ public struct Schema: ValidatableSchema {
     baseURI: URL = Schema.inMemoryURI
   ) throws(SchemaIssue) {
     let resource = SchemaResource(uri: baseURI)
-    let document = context.registerDocument(rawSchema, at: resource.url)
+    let document = context.registerDocument(
+      rawSchema,
+      at: resource.url,
+      declaredDialect: location.isRoot
+        ? rawSchema.object?[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:)) : nil
+    )
     let linker = document != nil && location.isRoot ? ReferenceLinker() : nil
     let schema = try CompiledSchema(
       rawSchema,

@@ -11,7 +11,8 @@ Evaluations follow references all the time, so `ReferenceLinker` connects the on
 anywhere else with their targets while a document is compiled. Evaluations never ask the resolver
 about them. This applies to:
 
-- `$ref` with only a pointer, such as `#/$defs/name`, that leads into the resource around it.
+- `$ref` with only a pointer, such as `#/$defs/name`, that leads into the resource around it. In
+  Draft 7, nothing beside a `$ref` is compiled, so references to there aren't connected.
 - `$dynamicRef` with the name of a `$dynamicAnchor` in the root resource, as in the schemas of
   recursive `@Schemable` types. The outermost anchor wins, so nothing overrides it in evaluations
   that start in that resource. All others that get to the reference still ask the resolver.
@@ -30,7 +31,7 @@ to a part of the compiled schema, and none of these steps are needed. Otherwise:
 
 1. **Convert the reference** – The reference string is resolved relative to the base URI to form an absolute `URL`. If the reference cannot be parsed, a `ReferenceResolverError.invalidReferenceURI` is thrown.
 2. **Load the base schema** – `fetchSchema(for:)` retrieves the schema referenced by the URL. The lookup order is:
-   - If the URL matches the current dialect's identifier, the dialect's meta‑schema is loaded. This allows schemas to refer to their own meta‑schema (for example when validating other schemas).
+   - If the URL is that of a bundled meta‑schema, that is loaded with its own dialect and context. This allows schemas to refer to their own meta‑schema (for example when validating other schemas). The Draft 7 meta‑schema refers to itself, so inside of it this doesn't apply.
    - A cached schema for the URL, if one exists.
    - A schema registered via `$id` in the identifier registry.
    - A schema stored in the remote schema storage.

@@ -8,11 +8,67 @@ extension CoreKeyword {
   }
 }
 
+/// Declares what a schema object is called. The object processes it before all other keywords,
+/// because references are relative to it.
+protocol IdentifierKeyword: CoreKeyword {
+  /// Registers what the value declares, and returns the resource that the schema is the root of.
+  /// If there is none, the schema belongs to the resource around it, which is `base`.
+  static func declareResource(
+    _ value: JSONValue,
+    at position: SchemaPosition,
+    in base: SchemaResource,
+    context: Context
+  ) -> SchemaResource?
+}
+
+/// A keyword whose members are schemas that only references apply.
+protocol DefinitionsKeyword: CoreKeyword, SubschemaContainer {
+  /// The definitions that have been compiled so far.
+  var definitions: LockIsolated<[JSONKey: CompiledSchema]> { get }
+}
+
+extension DefinitionsKeyword {
+  /// Compiles definitions with identifiers, which have to be known before the first reference
+  /// is resolved. All others are only compiled if a reference leads to them.
+  package func register() {
+    guard !context.isFreeOfIdentifiers, case .object(let members) = value else { return }
+    for (name, definition) in members where definition.declaresIdentifiers {
+      _ = compile(definition, named: name, isFreeOfIdentifiers: false)
+    }
+  }
+
+  func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
+    guard let name = member?.key else { return nil }
+    if let definition = definitions.read({ $0[name] }) { return .passUnretained(definition) }
+    guard let definition = value.object?[name] else { return nil }
+    return compile(definition, named: name, isFreeOfIdentifiers: true)
+      .map(Unmanaged.passUnretained)
+  }
+
+  /// Racing evaluations may each compile a definition. All of them use the first one.
+  private func compile(
+    _ definition: JSONValue,
+    named name: JSONKey,
+    isFreeOfIdentifiers: Bool
+  ) -> CompiledSchema? {
+    let schema = try? context.compileSeparately(
+      definition,
+      in: Self.name,
+      at: .key(name),
+      isFreeOfIdentifiers: isFreeOfIdentifiers
+    )
+    guard let schema else { return nil }
+    return definitions.withLock { definitions in
+      if let existing = definitions[name] { return existing }
+      definitions[name] = schema
+      return schema
+    }
+  }
+}
+
 extension Keywords {
   /// https://json-schema.org/draft/2020-12/json-schema-core#name-the-id-keyword
-  ///
-  /// The schema object processes it, because it affects all other keywords.
-  package final class Identifier: CoreKeyword {
+  package final class Identifier: IdentifierKeyword {
     package static let name = "$id"
 
     package let value: JSONValue
@@ -22,57 +78,34 @@ extension Keywords {
       self.value = value
       self.context = context
     }
+
+    static func declareResource(
+      _ value: JSONValue,
+      at position: SchemaPosition,
+      in base: SchemaResource,
+      context: Context
+    ) -> SchemaResource? {
+      guard let string = value.string,
+        let uri = URL(string: string, relativeTo: base.uri)?.absoluteURL
+      else { return base }
+      context.registerIdentifier(
+        uri,
+        location: .init(document: base.url, pointer: position.pointer)
+      )
+      return SchemaResource(uri: uri)
+    }
   }
 
-  package final class Defs: CoreKeyword, SubschemaContainer {
+  package final class Defs: DefinitionsKeyword {
     package static let name = "$defs"
 
     package let value: JSONValue
     package let context: KeywordContext
-
-    /// The definitions that have been compiled so far.
-    private let definitions = LockIsolated<[JSONKey: CompiledSchema]>([:])
+    let definitions = LockIsolated<[JSONKey: CompiledSchema]>([:])
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-    }
-
-    /// Compiles definitions with identifiers, which have to be known before the first reference
-    /// is resolved. All others are only compiled if a reference leads to them.
-    package func register() {
-      guard !context.isFreeOfIdentifiers, case .object(let members) = value else { return }
-      for (name, definition) in members where definition.declaresIdentifiers {
-        _ = compile(definition, named: name, isFreeOfIdentifiers: false)
-      }
-    }
-
-    func subschema(at member: JSONPointer.Component?) -> Unmanaged<CompiledSchema>? {
-      guard let name = member?.key else { return nil }
-      if let definition = definitions.read({ $0[name] }) { return .passUnretained(definition) }
-      guard let definition = value.object?[name] else { return nil }
-      return compile(definition, named: name, isFreeOfIdentifiers: true)
-        .map(Unmanaged.passUnretained)
-    }
-
-    /// Racing evaluations may each compile a definition. All of them use the first one.
-    private func compile(
-      _ definition: JSONValue,
-      named name: JSONKey,
-      isFreeOfIdentifiers: Bool
-    ) -> CompiledSchema? {
-      let schema = try? context.compileSeparately(
-        definition,
-        in: Self.name,
-        at: .key(name),
-        isFreeOfIdentifiers: isFreeOfIdentifiers
-      )
-      guard let schema else { return nil }
-      return definitions.withLock { definitions in
-        if let existing = definitions[name] { return existing }
-        definitions[name] = schema
-        return schema
-      }
     }
   }
 

@@ -562,7 +562,8 @@ package struct SiblingResults {
   var hasMediaType = false
   /// Whether `if` succeeded.
   var condition: Bool?
-  /// How many elements `prefixItems` applied to, if it succeeded.
+  /// How many elements `prefixItems` applied to, if it succeeded, or the schemas in an array of
+  /// draft 7's `items`, whether or not they did.
   var prefixItemCount = 0
   /// How many elements `contains` matched, if it succeeded.
   var matchCount: Int?

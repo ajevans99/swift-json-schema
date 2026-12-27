@@ -27,9 +27,8 @@ extension Schema: Codable {
       return
     }
     var container = encoder.container(keyedBy: DynamicCodingKey.self)
-    for keyword in schema.keywords {
-      let key = DynamicCodingKey(stringValue: type(of: keyword).name)!
-      try container.encode(keyword.value, forKey: key)
+    try schema.forEachSerializedKeyword { name, value in
+      try container.encode(value, forKey: DynamicCodingKey(stringValue: name)!)
     }
   }
 
@@ -38,7 +37,10 @@ extension Schema: Codable {
 
     var schemaValue = JSONValue.Object()
 
-    let dialect = Dialect.draft2020_12
+    let schemaKey = DynamicCodingKey(stringValue: Keywords.SchemaKeyword.name)!
+    let dialect =
+      (try? container.decodeIfPresent(String.self, forKey: schemaKey)).flatMap(Dialect.init(uri:))
+      ?? .draft2020_12
 
     for keywordType in dialect.keywordTable.types {
       let key = keywordType.name
