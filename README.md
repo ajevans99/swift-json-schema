@@ -180,3 +180,24 @@ Have a project to share? Open a PR to add it here.
 ## License
 
 Released under the MIT license. See [LICENSE](LICENSE) for details.
+
+### Reusable validators
+
+For repeated validation, prepare an isolated validator from the schema and its
+explicitly supplied reference documents. Share the value across tasks, use
+`isValid` for the boolean decision, and request diagnostics only when needed.
+
+```swift
+let validator = try Validator.compile(schemaText: #"{"type":"integer"}"#)
+validator.isValid(42) // true
+let result = validator.validate("text")
+print(result.errors ?? [])
+```
+
+Preparation does not implicitly fetch remote references. A missing reference
+that is never reached does not prevent validation. If reached, its error is
+reported in the existing diagnostic result. `ValidationResult.isEvaluationComplete`
+continues to identify operational evaluation failures under the current semantics.
+The existing `Schema` API remains available
+for callers that intentionally share a context. Future asynchronous retrieval
+belongs in an explicit preparation API, not in the synchronous validation loop.

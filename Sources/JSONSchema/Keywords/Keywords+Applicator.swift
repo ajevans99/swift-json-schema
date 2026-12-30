@@ -1158,3 +1158,61 @@ struct ValidationResultBuilder {
     }
   }
 }
+
+// MARK: - Prepared decision instructions
+
+// These projections share the already-prepared child plan storage. A malformed
+// child that the legacy evaluator substitutes or discards must remain on the
+// full evaluator path.
+extension Keywords.Properties {
+  var decisionPlans: [JSONKey: DecisionPlan]? {
+    guard let values = value.object, values.count == schemaMap.count else { return nil }
+    var result: [JSONKey: DecisionPlan] = [:]
+    for (key, schema) in schemaMap {
+      guard schema.rawSchema == values[key], let plan = schema.preparedDecisionPlan
+      else { return nil }
+      result[key] = plan
+    }
+    return result
+  }
+}
+
+extension Keywords.Items {
+  var decisionPlan: DecisionPlan? {
+    subschema.rawSchema == value ? subschema.preparedDecisionPlan : nil
+  }
+}
+
+extension Keywords.AdditionalProperties {
+  var decisionPlan: DecisionPlan? {
+    subschema.rawSchema == value ? subschema.preparedDecisionPlan : nil
+  }
+}
+
+extension Keywords.Not {
+  var decisionPlan: DecisionPlan? {
+    subschema.rawSchema == value ? subschema.preparedDecisionPlan : nil
+  }
+}
+
+extension Keywords.AllOf {
+  var decisionPlans: [DecisionPlan]? { preparedPlans(from: subschemas, values: value.array) }
+}
+
+extension Keywords.AnyOf {
+  var decisionPlans: [DecisionPlan]? { preparedPlans(from: subschemas, values: value.array) }
+}
+
+extension Keywords.OneOf {
+  var decisionPlans: [DecisionPlan]? { preparedPlans(from: subschemas, values: value.array) }
+}
+
+private func preparedPlans(from schemas: [Schema], values: [JSONValue]?) -> [DecisionPlan]? {
+  guard let values, values.count == schemas.count else { return nil }
+  var plans: [DecisionPlan] = []
+  for (schema, value) in zip(schemas, values) {
+    guard schema.rawSchema == value, let plan = schema.preparedDecisionPlan else { return nil }
+    plans.append(plan)
+  }
+  return plans
+}

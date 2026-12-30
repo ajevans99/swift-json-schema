@@ -58,3 +58,10 @@ struct KeyEncodingStrategyTests {
     #expect(strategy.encode("postalCode") == "postal_code")
   }
 }
+
+@Test func linearKeyEncodingPreservesGraphemeClusters() {
+  #expect(KeyEncodingStrategies.SnakeCase.encode("é👩🏽‍💻URLRequest") == "é👩🏽‍💻_url_request")
+  #expect(KeyEncodingStrategies.KebabCase.encode("é👩🏽‍💻URLRequest") == "é👩🏽‍💻-url-request")
+  #expect(KeyEncodingStrategies.SnakeCase.encode("some_Key") == "some__key")
+  #expect(KeyEncodingStrategies.KebabCase.encode("some_Key") == "some--key")
+}

@@ -216,8 +216,15 @@ public final class Context: Sendable {
     let registry: LockIsolated<Registry>
     let remotes: LockIsolated<[String: JSONValue]>
     let formats: LockIsolated<[String: any FormatValidator]>
+    let preparesDecisionPlan: Bool
 
-    init(dialect: Dialect, remotes: [String: JSONValue], formats: [any FormatValidator]) {
+    init(
+      dialect: Dialect,
+      remotes: [String: JSONValue],
+      formats: [any FormatValidator],
+      preparesDecisionPlan: Bool
+    ) {
+      self.preparesDecisionPlan = preparesDecisionPlan
       self.registry = LockIsolated(Registry(dialect: dialect))
       self.remotes = LockIsolated(remotes)
       self.formats = LockIsolated(
@@ -313,15 +320,36 @@ public final class Context: Sendable {
     registry.withLock { $0.schemas[uri] = cached }
   }
 
-  public init(
+  public convenience init(
     dialect: Dialect,
     remoteSchema: [String: JSONValue] = [:],
     formatValidators: [any FormatValidator] = []
   ) {
-    let storage = Storage(dialect: dialect, remotes: remoteSchema, formats: formatValidators)
+    self.init(
+      dialect: dialect,
+      remoteSchema: remoteSchema,
+      formatValidators: formatValidators,
+      preparesDecisionPlan: false
+    )
+  }
+
+  init(
+    dialect: Dialect,
+    remoteSchema: [String: JSONValue],
+    formatValidators: [any FormatValidator],
+    preparesDecisionPlan: Bool
+  ) {
+    let storage = Storage(
+      dialect: dialect,
+      remotes: remoteSchema,
+      formats: formatValidators,
+      preparesDecisionPlan: preparesDecisionPlan
+    )
     self.storage = storage
     self.retainedStorage = storage
   }
+
+  var preparesDecisionPlan: Bool { storage.preparesDecisionPlan }
 
   package func independentContext() -> Context {
     Context(
