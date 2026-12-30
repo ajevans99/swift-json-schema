@@ -1,5 +1,6 @@
-@testable import JSONSchema
 import Testing
+
+@testable import JSONSchema
 
 struct RFC3339ReaderTests {
   @Test(arguments: ["0000-02-29", "2000-02-29", "2024-12-31"])
