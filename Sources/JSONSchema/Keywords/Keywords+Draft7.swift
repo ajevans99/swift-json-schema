@@ -36,7 +36,7 @@ extension Keywords.Draft7 {
         let documentURL = context.uri.withoutFragment ?? context.uri
         context.context.registerIdentifier(
           resourceURL,
-          location: .init(document: documentURL, pointer: pointer)
+          location: .init(document: documentURL, pointer: pointer, dialect: context.context.dialect)
         )
         resource = resourceURL
       }

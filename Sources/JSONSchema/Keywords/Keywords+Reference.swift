@@ -180,6 +180,7 @@ enum ReferenceResolverError: Error, CustomStringConvertible {
   case invalidReferenceURI(String)
   case metaSchemaLoadFailed(Error)
   case unresolvedReference(URL)
+  case ambiguousResource(URL)
 
   var description: String {
     switch self {
@@ -189,6 +190,8 @@ enum ReferenceResolverError: Error, CustomStringConvertible {
       return "Failed to load metaschema: \(error)"
     case .unresolvedReference(let url):
       return "Unable to resolve $ref '\(url.absoluteString)'"
+    case .ambiguousResource(let url):
+      return "Ambiguous schema resource ID '\(url.absoluteString)'"
     }
   }
 }
@@ -265,7 +268,7 @@ struct ReferenceResolver {
             let target = try Schema(
               rawSchema: raw,
               location: entry.pointer,
-              context: context,
+              context: context.scoped(to: .draft2020_12),
               baseURI: entry.baseURI
             )
             context.cacheDynamicTarget(target, for: key)
@@ -339,6 +342,9 @@ struct ReferenceResolver {
 
   private func fetchSchema(for referenceURL: URL) throws -> Schema {
     if let meta = try loadMetaSchemaIfNeeded(referenceURL) { return meta }
+    guard !context.isAmbiguousResource(referenceURL) else {
+      throw ReferenceResolverError.ambiguousResource(referenceURL)
+    }
     if let cached = cachedSchema(for: referenceURL) { return cached }
     if let identified = try resolveIdentifier(for: referenceURL) { return identified }
     if let remote = try loadRemoteSchema(for: referenceURL) { return remote }
@@ -372,7 +378,7 @@ struct ReferenceResolver {
     let schema = try Schema(
       rawSchema: value,
       location: identifierLocation.pointer,
-      context: context,
+      context: context.scoped(to: identifierLocation.dialect),
       baseURI: identifierLocation.document
     )
     context.cacheSchema(schema, at: referenceURL.absoluteString)
@@ -386,7 +392,7 @@ struct ReferenceResolver {
     let schema = try Schema(
       rawSchema: rawSchema,
       location: .init(),
-      context: context,
+      context: context.independentDocumentScope(),
       baseURI: referenceURL
     )
     let uri = (schema.schema as? ObjectSchema)?.uri?.absoluteString ?? referenceURL.absoluteString
@@ -408,7 +414,7 @@ struct ReferenceResolver {
     let schema = try Schema(
       rawSchema: value,
       location: identifierLocation.pointer,
-      context: context,
+      context: context.scoped(to: identifierLocation.dialect),
       baseURI: identifierLocation.document
     )
     context.cacheSchema(schema, at: referenceURL.absoluteString)
@@ -461,6 +467,7 @@ struct ReferenceResolver {
       )
     )
     var targetBaseURI = objectSchema.uri ?? referenceURL
+    var targetContext = targetContext(for: schema)
     for (index, component) in adjustedPointer.path.enumerated() {
       guard let child = subRawSchema.value(at: JSONPointer(path: [component])) else { return nil }
       subRawSchema = child
@@ -470,13 +477,20 @@ struct ReferenceResolver {
         let identifier = child.object?["$id"]?.string,
         let resource = URL(string: identifier, relativeTo: targetBaseURI)?.absoluteURL
       {
+        if let dialect = Schema.declaredResourceDialect(
+          in: child,
+          isDocumentRoot: false,
+          baseURI: targetBaseURI
+        ) {
+          targetContext = targetContext.scoped(to: dialect)
+        }
         targetBaseURI = resource
       }
     }
     return try Schema(
       rawSchema: subRawSchema,
       location: pointer,
-      context: targetContext(for: schema),
+      context: targetContext,
       baseURI: targetBaseURI
     )
   }
@@ -484,6 +498,9 @@ struct ReferenceResolver {
   /// The context that holds `schema`'s anchors. A bundled meta-schema has its own context, so
   /// targets inside it keep the meta-schema's dialect and registries.
   private func targetContext(for schema: Schema) -> Context {
-    schema.context.sharesStorage(with: context) ? context : schema.context
+    // A cached schema may share this registry while having a different
+    // resource dialect. Reconstructing its fragments must inherit that dialect.
+    schema.context.sharesStorage(with: context)
+      ? context.scoped(to: schema.context.dialect) : schema.context
   }
 }

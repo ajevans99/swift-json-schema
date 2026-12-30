@@ -521,7 +521,8 @@ extension Keywords {
     ) throws(ValidationIssue) {
       var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
 
-      for subschema in subschemas {
+      _ = try BranchOperator.all.evaluate(subschemas, mode: .complete) {
+        (subschema: Schema) throws(ValidationIssue) -> Bool in
         var subAnnotations = AnnotationContainer()
         let result =
           try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
@@ -535,6 +536,7 @@ extension Keywords {
           annotations.merge(subAnnotations)
         }
         builder.merging(result)
+        return result.isValid
       }
 
       try builder.throwIfErrors()
@@ -563,10 +565,10 @@ extension Keywords {
       at instanceLocation: JSONPointer,
       using annotations: inout AnnotationContainer
     ) throws(ValidationIssue) {
-      var isValid = false
       var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
 
-      for subschema in subschemas {
+      let isValid = try BranchOperator.any.evaluate(subschemas, mode: .complete) {
+        (subschema: Schema) throws(ValidationIssue) -> Bool in
         var subAnnotations = AnnotationContainer()
         let result =
           try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
@@ -576,10 +578,10 @@ extension Keywords {
         // sibling `unevaluatedProperties`/`unevaluatedItems` to treat
         // properties/indices "matched" by a non-applicable branch as evaluated.
         if result.isValid {
-          isValid = true
           annotations.merge(subAnnotations)
         }
         builder.merging(result)
+        return result.isValid
       }
 
       if !isValid {
@@ -610,29 +612,29 @@ extension Keywords {
       at instanceLocation: JSONPointer,
       using annotations: inout AnnotationContainer
     ) throws(ValidationIssue) {
-      var validCount = 0
       var builder = ValidationResultBuilder(keyword: self, instanceLocation: instanceLocation)
 
-      for subschema in subschemas {
+      let isValid = try BranchOperator.one.evaluate(subschemas, mode: .complete) {
+        (subschema: Schema) throws(ValidationIssue) -> Bool in
         var subAnnotations = AnnotationContainer()
         let result =
           try subschema.validate(input, at: instanceLocation, annotations: &subAnnotations)
           .requiringComplete()
         if result.isValid {
-          validCount += 1
           annotations.merge(subAnnotations)
         }
         builder.merging(result)
+        return result.isValid
       }
 
-      if validCount != 1 {
+      if !isValid {
         // Surface the per-subschema failures so consumers walking the
         // `errors:` tree (UIs, error renderers, debuggers) can see *why*
         // each branch failed instead of getting an opaque "did not match
         // exactly one schema" with no children.
         //
         // Note this naturally produces an empty `errors:` array in the
-        // multi-match case (validCount > 1, all matching subschemas
+        // multi-match case (all matching subschemas
         // contribute zero errors), which matches the prior behavior for
         // that branch — the failure is the keyword-level "exactly one"
         // rule, not any individual subschema's verdict.
