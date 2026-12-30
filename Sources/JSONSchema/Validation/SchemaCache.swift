@@ -15,6 +15,17 @@ enum KeywordInvocation: Sendable {
   case content(any ContentKeyword, annotates: Bool)
   case ignored(any Keyword)
 
+  var diagnosticChildren: [Schema] {
+    switch self {
+    case .condition(let value): value.diagnosticChildren
+    case .then(let value): value.diagnosticChildren
+    case .otherwise(let value): value.diagnosticChildren
+    case .contains(let value): value.diagnosticChildren
+    case .applicator(let value): value.diagnosticChildren
+    case .reference, .format, .assertion, .metadata, .content, .ignored: []
+    }
+  }
+
   var keyword: any Keyword {
     switch self {
     case .condition(let value): value

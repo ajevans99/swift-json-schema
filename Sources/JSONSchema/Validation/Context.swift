@@ -597,7 +597,15 @@ public final class Context: Sendable {
     finishCollectingResourceIdentities()
   }
 
-  private func finishCollectingResourceIdentities() {
+  /// Transfer the already discovered documents and identities without
+  /// retaining the source context, or compiling every supplied document twice.
+  /// The isolated recipient continues collision checking during edge binding.
+  func importPreparedResourceCatalog(from source: Context) {
+    let discovered = source.registry.read { $0.catalog }
+    registry.withLock { $0.catalog.merge(discovered) }
+  }
+
+  func finishCollectingResourceIdentities() {
     registry.withLock { $0.catalog.finishCollectingResourceIdentities() }
   }
 

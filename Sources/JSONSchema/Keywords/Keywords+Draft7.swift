@@ -304,6 +304,28 @@ extension ApplicatorKeyword {
 }
 
 extension Keywords.Draft7.Items {
+  package var diagnosticChildren: [Schema] {
+    switch subschemas {
+    case .every(let schema): [schema]
+    case .positional(let schemas): schemas
+    }
+  }
+}
+
+extension Keywords.Draft7.AdditionalItems {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.Draft7.Dependencies {
+  package var diagnosticChildren: [Schema] {
+    dependencies.values.compactMap {
+      if case .schema(let schema) = $0 { return schema }
+      return nil
+    }
+  }
+}
+
+extension Keywords.Draft7.Items {
   func everyDecisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
     guard case .every(let schema) = subschemas, schema.rawSchema == value else { return nil }
     return prepare(schema)

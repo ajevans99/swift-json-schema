@@ -26,8 +26,14 @@ func parse(_ filename: String) throws -> JSONValue {
     String(contentsOf: fixtureDir.appendingPathComponent(filename), encoding: .utf8)
   )
 }
-func test(name: String, schema: JSONValue, valid: JSONValue, invalid: JSONValue) throws {
-  let v = try Validator.compile(schema)
+func test(
+  name: String,
+  schema: JSONValue,
+  valid: JSONValue,
+  invalid: JSONValue,
+  remoteSchemas: [String: JSONValue] = [:]
+) throws {
+  let v = try Validator.compile(schema, remoteSchemas: remoteSchemas)
   let inputs = [valid, invalid]
   precondition(v.isValid(valid) && !v.isValid(invalid))
   var proof = 0
@@ -48,7 +54,7 @@ func test(name: String, schema: JSONValue, valid: JSONValue, invalid: JSONValue)
     decision.append(milliseconds(flags))
     let compilation = try clock.measure {
       for _ in 0 ..< max(10, count / 10) {
-        let compiled = try Validator.compile(schema)
+        let compiled = try Validator.compile(schema, remoteSchemas: remoteSchemas)
         proof += compiled.isValid(valid) ? 1 : 0
       }
     }
@@ -88,3 +94,22 @@ try test(
   valid: chain(invalid: false),
   invalid: chain(invalid: true)
 )
+
+let external = try JSONValue.parse(
+  ##"{"items":{"$ref":"https://benchmarks.example/record#/$defs/value"}}"##
+)
+let record = try JSONValue.parse(
+  ##"{"$id":"https://benchmarks.example/record","$defs":{"value":{"properties":{"x":{"type":"integer","minimum":1,"title":"Value"}},"required":["x"]}}}"##
+)
+try test(
+  name: "external-reference-12",
+  schema: external,
+  valid: valid,
+  invalid: invalid,
+  remoteSchemas: ["https://benchmarks.example/record": record]
+)
+
+let embedded = try JSONValue.parse(
+  ##"{"$id":"https://benchmarks.example/embedded","$defs":{"old":{"$id":"https://benchmarks.example/old","$schema":"http://json-schema.org/draft-07/schema#","properties":{"x":{"type":"integer","minimum":1,"title":"Value"}},"required":["x"]}},"items":{"$ref":"https://benchmarks.example/old"}}"##
+)
+try test(name: "embedded-resource-12", schema: embedded, valid: valid, invalid: invalid)

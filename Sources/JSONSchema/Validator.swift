@@ -75,6 +75,14 @@ public struct Validator: Sendable {
       let localGraph = PreparedLocalReferenceGraph.prepare(schema: schema, baseURI: baseURI)
     {
       diagnosticGraph = localGraph
+    } else if formatValidators.isEmpty,
+      let resourceGraph = PreparedResourceReferenceGraph.prepare(
+        schema: schema,
+        baseURI: baseURI,
+        remoteSchemas: remoteSchemas
+      )
+    {
+      diagnosticGraph = resourceGraph
     } else {
       diagnosticGraph = nil
       schema.context.discardDiagnosticLocationRequests()
