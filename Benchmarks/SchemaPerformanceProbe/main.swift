@@ -5,7 +5,7 @@ import JSONSchemaBuilder
 // A separate process per workload makes peak memory meaningful and avoids
 // changing the package-benchmark allocation baselines just to add coverage.
 enum Workload: String, Sendable {
-  case flag, details, retained, typed
+  case flag, details, retained, typed, decision
 }
 
 struct Measurement: Encodable {
@@ -42,7 +42,9 @@ guard arguments.count == 3, let workload = Workload(rawValue: arguments[0]),
   let iterations = Int(arguments[1]), iterations > 0,
   let workers = Int(arguments[2]), (1 ... 32).contains(workers)
 else {
-  fatalError("Usage: SchemaPerformanceProbe flag|details|retained|typed ITERATIONS WORKERS")
+  fatalError(
+    "Usage: SchemaPerformanceProbe flag|details|retained|typed|decision ITERATIONS WORKERS"
+  )
 }
 let raw = try JSONValue.parse(
   #"""
@@ -53,13 +55,25 @@ let good = try JSONValue.parse(#"{"name":"Ada","items":[1,2,3]}"#)
 let bad = try JSONValue.parse(#"{"name":"x","items":[1,"bad",3]}"#)
 let clock = ContinuousClock()
 let prepare = clock.now
-let schema = try Schema(rawSchema: raw, context: .init(dialect: .draft2020_12))
+let schema =
+  workload == .decision
+  ? nil
+  : try Schema(
+    rawSchema: raw,
+    context: .init(dialect: .draft2020_12)
+  )
+let validator = workload == .decision ? try Validator.compile(raw) : nil
 let preparation = seconds(prepare.duration(to: clock.now))
 
 // Warm once and assert both valid and invalid cases before timing. The details
 // workload mirrors editors that always consume errors and annotations.
-precondition(schema.validate(good).isValid)
-precondition(!schema.validate(bad).isValid)
+if let validator {
+  precondition(validator.isValid(good))
+  precondition(!validator.isValid(bad))
+} else if let schema {
+  precondition(schema.validate(good).isValid)
+  precondition(!schema.validate(bad).isValid)
+}
 let before = residentBytes()
 let start = clock.now
 
@@ -76,7 +90,9 @@ var aggregate = try await withThrowingTaskGroup(of: Batch.self) { group in
         if workload == .typed {
           let parsed = try JSONString().minLength(2).parseAndValidate(.string("Ada"))
           precondition(parsed == "Ada")
-        } else {
+        } else if let validator {
+          precondition(validator.isValid(valid ? good : bad) == valid)
+        } else if let schema {
           let result = schema.validate(valid ? good : bad)
           precondition(result.isValid == valid)
           if workload == .details {

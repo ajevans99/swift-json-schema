@@ -91,6 +91,8 @@ struct JSONSchemaTestSuite {
       context: .init(dialect: dialect, remoteSchema: Self.remotes.get())
     )
 
+    let plan = dialect == .draft2020_12 ? DecisionPlan(schemaTest.schema) : nil
+
     for testCase in schemaTest.tests {
       let caseSkipped = Self.unsupportedTests.contains { entry in
         entry.path == pathFile
@@ -100,6 +102,9 @@ struct JSONSchemaTestSuite {
       guard !caseSkipped else { continue }
 
       let validationResult = schema.validate(testCase.data)
+      if let plan {
+        #expect(plan.accepts(testCase.data) == validationResult.isValid)
+      }
 
       let comment: () -> Testing.Comment = {
         """

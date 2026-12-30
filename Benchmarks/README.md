@@ -852,7 +852,7 @@ revision. Build once, then invoke the executable in a fresh process per case:
 ```sh
 swift build --package-path Benchmarks -c release --product SchemaPerformanceProbe
 probe="$(swift build --package-path Benchmarks -c release --show-bin-path)/SchemaPerformanceProbe"
-for mode in flag details retained typed; do
+for mode in flag details retained typed decision; do
   for workers in 1 6 32; do
     "$probe" "$mode" 10000 "$workers"
   done
@@ -864,7 +864,8 @@ settings. On Linux wrap each invocation in `/usr/bin/time -v`, on macOS use
 `/usr/bin/time -l` or Instruments to capture peak resident footprint. Linux
 also reports current RSS before, while retained results are live, and after
 discard; allocator caching means RSS after discard is not a leak measurement.
-The retained case isolates result lifetime from diagnostics; the details case
+The decision case exercises the new prepared validator and compares directly
+with the flag case on the same fixtures. The retained case isolates result lifetime from diagnostics; the details case
 forces verbose rendering and accesses annotations. The typed case covers a
 small builder conversion; supplement with real Bracket editor fixtures and
 typed MCP tools before attributing end-to-end speedups. These measurements do

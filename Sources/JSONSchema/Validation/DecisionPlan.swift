@@ -1,0 +1,175 @@
+import Foundation
+
+/// An immutable, compiler-checked decision tree. It intentionally covers only
+/// schemas whose validity is independent of annotations, reference resolution,
+/// custom formats, and operational errors. Anything else uses the established
+/// evaluator. No unsafe buffers, unchecked Sendable, or shared state.
+enum DecisionPlan: Sendable {
+  case boolean(Bool)
+  case constraints([Constraint])
+
+  indirect enum Constraint: Sendable {
+    case types(Set<JSONType>)
+    case constant(JSONValue)
+    case enumeration([JSONValue], index: Set<JSONValue>?)
+    case minimum(JSONNumberLiteral, exclusive: Bool)
+    case maximum(JSONNumberLiteral, exclusive: Bool)
+    case length(Int, minimum: Bool)
+    case itemCount(Int, minimum: Bool)
+    case propertyCount(Int, minimum: Bool)
+    case required([JSONKey])
+    case object([JSONKey: DecisionPlan], additional: DecisionPlan?)
+    case items(DecisionPlan)
+    case all([DecisionPlan])
+    case any([DecisionPlan])
+    case one([DecisionPlan])
+    case not(DecisionPlan)
+
+    func accepts(_ instance: JSONValue) -> Bool {
+      switch self {
+      case .types(let types):
+        return types.contains { type in
+          type.matches(instanceType: instance.primitive)
+            || (type == .integer && instance.isMathematicalInteger)
+        }
+      case .constant(let expected):
+        return instance == expected
+      case .enumeration(let values, let index):
+        return index?.contains(instance) ?? values.contains(instance)
+      case .minimum(let bound, let exclusive):
+        guard let number = instance.numberLiteral else { return true }
+        return exclusive ? number > bound : number >= bound
+      case .maximum(let bound, let exclusive):
+        guard let number = instance.numberLiteral else { return true }
+        return exclusive ? number < bound : number <= bound
+      case .length(let bound, let minimum):
+        guard let string = instance.string else { return true }
+        return minimum ? string.unicodeScalars.count >= bound : string.unicodeScalars.count <= bound
+      case .itemCount(let bound, let minimum):
+        guard let items = instance.array else { return true }
+        return minimum ? items.count >= bound : items.count <= bound
+      case .propertyCount(let bound, let minimum):
+        guard let object = instance.object else { return true }
+        return minimum ? object.count >= bound : object.count <= bound
+      case .required(let keys):
+        guard let object = instance.object else { return true }
+        return keys.allSatisfy { object[$0] != nil }
+      case .object(let properties, let additional):
+        guard let object = instance.object else { return true }
+        return object.allSatisfy { key, value in
+          (properties[key] ?? additional)?.accepts(value) ?? true
+        }
+      case .items(let item):
+        return instance.array?.allSatisfy { item.accepts($0) } ?? true
+      case .all(let plans):
+        return plans.allSatisfy { $0.accepts(instance) }
+      case .any(let plans):
+        return plans.contains { $0.accepts(instance) }
+      case .one(let plans):
+        var matched = false
+        for plan in plans where plan.accepts(instance) {
+          if matched { return false }
+          matched = true
+        }
+        return matched
+      case .not(let plan):
+        return !plan.accepts(instance)
+      }
+    }
+  }
+
+  func accepts(_ instance: JSONValue) -> Bool {
+    switch self {
+    case .boolean(let value): value
+    case .constraints(let constraints): constraints.allSatisfy { $0.accepts(instance) }
+    }
+  }
+
+  /// Declines unsupported or malformed keyword shapes instead of silently
+  /// changing the semantics of the complete evaluator.
+  init?(_ raw: JSONValue) {
+    if case .boolean(let value) = raw {
+      self = .boolean(value)
+      return
+    }
+    guard let object = raw.object else { return nil }
+    var constraints: [Constraint] = []
+    var properties: [JSONKey: DecisionPlan] = [:]
+    var additional: DecisionPlan?
+    var hasObjectApplicator = false
+
+    for (key, value) in object {
+      switch key.rawValue {
+      case "type":
+        let types: [JSONValue] = value.array ?? [value]
+        let parsed = types.compactMap { $0.string.flatMap(JSONType.init(rawValue:)) }
+        guard !types.isEmpty, parsed.count == types.count else { return nil }
+        constraints.append(.types(Set(parsed)))
+      case "const":
+        constraints.append(.constant(value))
+      case "enum":
+        guard let values = value.array, !values.isEmpty else { return nil }
+        constraints.append(.enumeration(values, index: values.count >= 32 ? Set(values) : nil))
+      case "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum":
+        guard let bound = value.numberLiteral else { return nil }
+        switch key.rawValue {
+        case "minimum": constraints.append(.minimum(bound, exclusive: false))
+        case "exclusiveMinimum": constraints.append(.minimum(bound, exclusive: true))
+        case "maximum": constraints.append(.maximum(bound, exclusive: false))
+        default: constraints.append(.maximum(bound, exclusive: true))
+        }
+      case "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties":
+        guard let number = value.numberLiteral, let bound = try? number.integerValue(),
+          bound >= 0
+        else { return nil }
+        switch key.rawValue {
+        case "minLength": constraints.append(.length(bound, minimum: true))
+        case "maxLength": constraints.append(.length(bound, minimum: false))
+        case "minItems": constraints.append(.itemCount(bound, minimum: true))
+        case "maxItems": constraints.append(.itemCount(bound, minimum: false))
+        case "minProperties": constraints.append(.propertyCount(bound, minimum: true))
+        default: constraints.append(.propertyCount(bound, minimum: false))
+        }
+      case "required":
+        guard let required = value.array else { return nil }
+        let keys = required.compactMap { $0.string.map(JSONKey.init(_:)) }
+        guard keys.count == required.count else { return nil }
+        constraints.append(.required(keys))
+      case "properties":
+        guard let values = value.object else { return nil }
+        hasObjectApplicator = true
+        for (name, child) in values {
+          guard let plan = Self(child) else { return nil }
+          properties[name] = plan
+        }
+      case "additionalProperties":
+        guard let plan = Self(value) else { return nil }
+        hasObjectApplicator = true
+        additional = plan
+      case "items":
+        guard let child = Self(value) else { return nil }
+        constraints.append(.items(child))
+      case "allOf", "anyOf", "oneOf":
+        guard let values = value.array, !values.isEmpty else { return nil }
+        let plans = values.compactMap(Self.init)
+        guard plans.count == values.count else { return nil }
+        switch key.rawValue {
+        case "allOf": constraints.append(.all(plans))
+        case "anyOf": constraints.append(.any(plans))
+        default: constraints.append(.one(plans))
+        }
+      case "not":
+        guard let child = Self(value) else { return nil }
+        constraints.append(.not(child))
+      default:
+        // In particular: $schema, $ref, $id, dynamic anchors, format,
+        // patterns, multipleOf, unevaluated*, and third-party vocabularies.
+        return nil
+      }
+    }
+    if hasObjectApplicator {
+      constraints.append(.object(properties, additional: additional))
+    }
+    self = .constraints(constraints)
+  }
+}

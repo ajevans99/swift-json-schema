@@ -12,6 +12,7 @@ import Foundation
 /// from an ordinary constraint mismatch.
 public struct Validator: Sendable {
   private let schema: Schema
+  private let decisionPlan: DecisionPlan?
 
   /// Prepares a reusable validator without borrowing a caller's mutable context.
   public static func compile(
@@ -30,7 +31,8 @@ public struct Validator: Sendable {
       ),
       baseURI: baseURI
     )
-    return Self(schema: schema)
+    let decisionPlan = dialect == .draft2020_12 ? DecisionPlan(rawSchema) : nil
+    return Self(schema: schema, decisionPlan: decisionPlan)
   }
 
   /// Parses lossless JSON text and prepares a reusable validator.
@@ -53,7 +55,7 @@ public struct Validator: Sendable {
   /// Returns false for both constraint mismatches and incomplete evaluations.
   /// Use `validate(_:at:)` when you need to distinguish them or read diagnostics.
   public func isValid(_ instance: JSONValue) -> Bool {
-    validate(instance).isValid
+    decisionPlan?.accepts(instance) ?? validate(instance).isValid
   }
 
   /// Computes a result containing the errors and annotations for this evaluation.
