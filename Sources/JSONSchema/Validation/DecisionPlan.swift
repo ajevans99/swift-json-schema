@@ -10,10 +10,6 @@ enum DecisionPlan: Sendable {
 
   indirect enum Constraint: Sendable {
     case assertion(PreparedAssertion)
-    case length(Int, minimum: Bool)
-    case itemCount(Int, minimum: Bool)
-    case propertyCount(Int, minimum: Bool)
-    case required([JSONKey])
     case object([JSONKey: DecisionPlan], additional: DecisionPlan?)
     case items(DecisionPlan)
     case all([DecisionPlan])
@@ -26,18 +22,6 @@ enum DecisionPlan: Sendable {
       switch self {
       case .assertion(let assertion):
         return assertion.accepts(instance)
-      case .length(let bound, let minimum):
-        guard let string = instance.string else { return true }
-        return minimum ? string.unicodeScalars.count >= bound : string.unicodeScalars.count <= bound
-      case .itemCount(let bound, let minimum):
-        guard let items = instance.array else { return true }
-        return minimum ? items.count >= bound : items.count <= bound
-      case .propertyCount(let bound, let minimum):
-        guard let object = instance.object else { return true }
-        return minimum ? object.count >= bound : object.count <= bound
-      case .required(let keys):
-        guard let object = instance.object else { return true }
-        return keys.allSatisfy { object[$0] != nil }
       case .object(let properties, let additional):
         guard let object = instance.object else { return true }
         return object.allSatisfy { key, value in
@@ -99,30 +83,15 @@ enum DecisionPlan: Sendable {
 
     for (key, value) in object {
       switch key.rawValue {
-      case "type", "const", "enum", "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum":
+      case "type", "const", "enum", "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum",
+        "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties",
+        "required":
         guard
           let keyword = steps.first(where: { $0.name == key.rawValue })?.invocation.keyword
             as? any PreparedAssertionKeyword,
           let assertion = keyword.decisionAssertion
         else { return nil }
         constraints.append(.assertion(assertion))
-      case "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties":
-        guard let number = value.numberLiteral, let bound = try? number.integerValue(),
-          bound >= 0
-        else { return nil }
-        switch key.rawValue {
-        case "minLength": constraints.append(.length(bound, minimum: true))
-        case "maxLength": constraints.append(.length(bound, minimum: false))
-        case "minItems": constraints.append(.itemCount(bound, minimum: true))
-        case "maxItems": constraints.append(.itemCount(bound, minimum: false))
-        case "minProperties": constraints.append(.propertyCount(bound, minimum: true))
-        default: constraints.append(.propertyCount(bound, minimum: false))
-        }
-      case "required":
-        guard let required = value.array else { return nil }
-        let keys = required.compactMap { $0.string.map(JSONKey.init(_:)) }
-        guard keys.count == required.count else { return nil }
-        constraints.append(.required(keys))
       case "properties":
         guard let values = value.object else { return nil }
         hasObjectApplicator = true
