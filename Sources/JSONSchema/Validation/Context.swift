@@ -49,10 +49,9 @@ public final class Context: Sendable {
     registry.read { $0.dynamicAnchors }
   }
 
-  private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
   var remoteSchemaStorage: [String: JSONValue] {
-    get { lockedRemoteSchemaStorage.read { $0 } }
-    set { lockedRemoteSchemaStorage.withLock { $0 = newValue } }
+    get { storage.remotes.value }
+    set { storage.remotes.replaceLegacyValue(newValue) }
   }
 
   var schemaCache: [String: Schema] {
@@ -180,12 +179,9 @@ public final class Context: Sendable {
   }
 
   /// Validators used when the ``Keywords.Format`` keyword is present.
-  private var lockedFormatValidators: LockIsolated<[String: any FormatValidator]> {
-    storage.formats
-  }
   var formatValidators: [String: any FormatValidator] {
-    get { lockedFormatValidators.read { $0 } }
-    set { lockedFormatValidators.withLock { $0 = newValue } }
+    get { storage.formats.value }
+    set { storage.formats.replaceLegacyValue(newValue) }
   }
 
   /// Set of active vocabularies that should be applied when creating schemas.
@@ -228,13 +224,46 @@ public final class Context: Sendable {
     var anchors: [URL: JSONPointer] = [:]
   }
 
+  /// Explicitly prepared validators own a frozen copy-on-write configuration.
+  /// The legacy Context API retains its internal mutable registry semantics.
+  /// Neither reading a prepared configuration nor constructing it needs locks.
+  private enum ConfigurationCell<Value: Sendable>: Sendable {
+    case frozen(Value)
+    case legacy(LockIsolated<Value>)
+
+    init(_ value: Value, frozen: Bool) {
+      self = frozen ? .frozen(value) : .legacy(LockIsolated(value))
+    }
+
+    var value: Value {
+      switch self {
+      case .frozen(let value): value
+      case .legacy(let cell): cell.read { $0 }
+      }
+    }
+
+    func replaceLegacyValue(_ newValue: Value) {
+      // Only internal legacy Context operations can mutate configuration.
+      // A public Validator never exposes its underlying Context.
+      guard case .legacy(let cell) = self else {
+        preconditionFailure("Prepared validator configuration is immutable")
+      }
+      cell.withLock { $0 = newValue }
+    }
+
+    var isFrozen: Bool {
+      if case .frozen = self { return true }
+      return false
+    }
+  }
+
   /// Public schemas retain storage. Cached compiled graphs borrow it, so storage
   /// can own those graphs without a back edge. Every escaping reference target
   /// is promoted to an owning context before it is returned.
   private final class Storage: Sendable {
     let registry: LockIsolated<Registry>
-    let remotes: LockIsolated<[String: JSONValue]>
-    let formats: LockIsolated<[String: any FormatValidator]>
+    let remotes: ConfigurationCell<[String: JSONValue]>
+    let formats: ConfigurationCell<[String: any FormatValidator]>
     let preparesDecisionPlan: Bool
 
     init(
@@ -247,9 +276,11 @@ public final class Context: Sendable {
       self.registry = LockIsolated(
         Registry(isCollectingResourceIdentities: collectsResourceIdentities)
       )
-      self.remotes = LockIsolated(remotes)
-      self.formats = LockIsolated(
-        Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
+      let frozen = preparesDecisionPlan || collectsResourceIdentities
+      self.remotes = ConfigurationCell(remotes, frozen: frozen)
+      self.formats = ConfigurationCell(
+        Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) }),
+        frozen: frozen
       )
     }
   }
@@ -540,6 +571,7 @@ public final class Context: Sendable {
   }
 
   var preparesDecisionPlan: Bool { storage.preparesDecisionPlan }
+  var hasFrozenConfiguration: Bool { storage.remotes.isFrozen && storage.formats.isFrozen }
 
   package func independentContext() -> Context {
     Context(

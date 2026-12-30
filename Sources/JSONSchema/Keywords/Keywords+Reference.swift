@@ -209,20 +209,27 @@ struct ReferenceResolver {
   }
 
   private struct State: Sendable {
-    var referenceURL: URL?
     var target: InitialTarget?
   }
 
   private let state = LockIsolated(State())
+  private let resolvedReferenceURL: URL?
 
-  /// Resolves the reference URI against the base URI once; it cannot change.
+  init(context: Context, referenceURI: String, location: JSONPointer, baseURI: URL) {
+    self.context = context
+    self.referenceURI = referenceURI
+    self.location = location
+    self.baseURI = baseURI
+    // URI resolution is an immutable property of this keyword. Invalid URIs
+    // are still diagnosed only if evaluation reaches the reference.
+    self.resolvedReferenceURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL
+  }
+
   private func referenceURL() throws -> URL {
-    if let cached = state.read({ $0.referenceURL }) { return cached }
-    guard let refURL = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
+    guard let resolvedReferenceURL else {
       throw ReferenceResolverError.invalidReferenceURI(referenceURI)
     }
-    state.withLock { $0.referenceURL = refURL }
-    return refURL
+    return resolvedReferenceURL
   }
 
   // `escaping: false` is for targets used only during the current evaluation. The
