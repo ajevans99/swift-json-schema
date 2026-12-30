@@ -71,6 +71,7 @@ struct PreparedDiagnosticGraph: Sendable {
   /// Immutable reference storage keeps the task-local handle one word even
   /// for large plans. It has no mutation API or unchecked Sendable conformance.
   private final class Storage: Sendable {
+    let root: Schema
     let catalogs: [PreparedResourceIdentity: ResourceCatalog]
     let targets: [Int: Schema]
     let referenceIDs: [URL: Int]
@@ -78,12 +79,14 @@ struct PreparedDiagnosticGraph: Sendable {
     let locations: [PreparedLocationIdentity: PreparedLocations]
 
     init(
+      root: Schema,
       catalogs: [PreparedResourceIdentity: ResourceCatalog],
       targets: [Int: Schema],
       referenceIDs: [URL: Int],
       failures: [URL: ValidationIssue],
       locations: [PreparedLocationIdentity: PreparedLocations]
     ) {
+      self.root = root
       self.catalogs = catalogs
       self.targets = targets
       self.referenceIDs = referenceIDs
@@ -120,6 +123,7 @@ struct PreparedDiagnosticGraph: Sendable {
       }
     }
     self.storage = Storage(
+      root: root,
       catalogs: catalogs,
       targets: targets,
       referenceIDs: referenceIDs,
@@ -127,6 +131,10 @@ struct PreparedDiagnosticGraph: Sendable {
       locations: locations
     )
   }
+
+  /// The root and statically bound targets share the same prepared compiler
+  /// context whenever possible. The caller need not retain a second root.
+  var rootSchema: Schema { storage.root }
 
   func catalog(for id: PreparedResourceIdentity) -> ResourceCatalog? { storage.catalogs[id] }
 

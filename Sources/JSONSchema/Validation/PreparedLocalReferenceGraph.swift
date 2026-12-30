@@ -52,7 +52,9 @@ enum PreparedLocalReferenceGraph {
       resource.document?.rawSchema == schema.rawSchema
     else { return nil }
 
-    isolated.context.resetDiagnosticLocationRequests()
+    // The independently compiled root already has the exact resource
+    // identity the resolver would fetch. Avoid rebuilding that graph.
+    isolated.context.cacheSchema(isolated, at: resourceURI.absoluteString)
     var targets: [Int: Schema] = [:]
     var referenceIDs: [URL: Int] = [:]
     var failures: [URL: ValidationIssue] = [:]
@@ -94,7 +96,7 @@ enum PreparedLocalReferenceGraph {
     }
 
     return PreparedDiagnosticGraph(
-      root: schema,
+      root: isolated,
       targets: targets,
       referenceIDs: referenceIDs,
       failures: failures

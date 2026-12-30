@@ -217,6 +217,30 @@ struct PreparedDiagnosticGraphTests {
     #expect(Set(scalarFragments) == Set([[47, 233], [47, 101, 769]]))
   }
 
+  @Test(arguments: [
+    ##"{"$defs":{"value":{"type":"integer"}},"items":{"$ref":"#/$defs/value"}}"##,
+    ##"{"$defs":{"node":{"properties":{"next":{"$ref":"#/$defs/node"}}}},"$ref":"#/$defs/node"}"##,
+  ])
+  func retainedResultsDoNotKeepThePreparedResourceGraphAlive(source: String) throws {
+    #if DEBUG
+      weak var identity: PreparedResourceIdentity?
+      func makeResults() throws -> [ValidationResult] {
+        let validator = try Validator.compile(schemaText: source)
+        #expect(validator.hasBoundReferenceDiagnostics)
+        identity = validator.preparedRootIdentityForTests
+        #expect(identity != nil)
+        let inputs: [JSONValue] = [[1], ["next": [:]]]
+        return withoutPackageLocks {
+          (0 ..< 32).map { validator.validate(inputs[$0 % inputs.count]) }
+        }
+      }
+
+      let results = try makeResults()
+      #expect(results.count == 32)
+      #expect(identity == nil)
+    #endif
+  }
+
   @Test func boundReferenceFailuresAndLoopsPreserveOperationalSemantics() throws {
     let loop = try Validator.compile(schemaText: ##"{"$ref":"#"}"##)
     let unresolved = try Validator.compile(schemaText: ##"{"$ref":"#/$defs/unknown"}"##)

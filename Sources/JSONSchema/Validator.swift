@@ -23,6 +23,12 @@ public struct Validator: Sendable {
 
   var hasBoundReferenceDiagnostics: Bool { diagnosticGraph?.hasBoundReferences == true }
 
+  #if DEBUG
+    var preparedRootIdentityForTests: PreparedResourceIdentity? {
+      schema.context.preparedResourceIdentity
+    }
+  #endif
+
   var hasPreparedDecisionPlan: Bool {
     schema.preparedDecisionPlan != nil || referenceDecisionPlan != nil
   }
@@ -73,7 +79,11 @@ public struct Validator: Sendable {
       diagnosticGraph = nil
       schema.context.discardDiagnosticLocationRequests()
     }
-    return Self(schema: schema, referenceDecisionPlan: graph, diagnosticGraph: diagnosticGraph)
+    return Self(
+      schema: diagnosticGraph?.rootSchema ?? schema,
+      referenceDecisionPlan: graph,
+      diagnosticGraph: diagnosticGraph
+    )
   }
 
   /// Parses lossless JSON text and prepares a reusable validator.

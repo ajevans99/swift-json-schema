@@ -141,11 +141,6 @@ public final class Context: Sendable {
     return Self.$indexingDefinitions.withValue(true, operation: operation)
   }
 
-  func resetDiagnosticLocationRequests() {
-    guard preparesDiagnosticLocations else { return }
-    registry.withLock { $0.diagnosticLocationRequests = [] }
-  }
-
   func registerDiagnosticLocations(
     cache: SchemaCache,
     location: JSONPointer,

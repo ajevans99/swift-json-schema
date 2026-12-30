@@ -71,9 +71,10 @@ struct StaticReferenceDecisionPlan: Sendable {
         resource.identifier.pointer.isRoot, resource.identifier.dialect == dialect,
         resource.document?.rawSchema == schema.rawSchema
       else { return nil }
-      // The indexing root is not a runtime target. Only the separately bound
-      // definitions need frozen diagnostic locations.
-      isolated.context.resetDiagnosticLocationRequests()
+      // The verified resource is already compiled. Seed the isolated
+      // resolver's base lookup rather than recompiling the root to bind each
+      // local pointer. This is also the retained diagnostic evaluation root.
+      isolated.context.cacheSchema(isolated, at: resourceURI.absoluteString)
       isolatedRoot = isolated
       return isolated
     }
@@ -167,8 +168,9 @@ struct StaticReferenceDecisionPlan: Sendable {
     for index in rootEdges where prepareDefinition(index) == nil { return nil }
 
     guard
+      let isolatedRoot,
       let diagnostics = PreparedDiagnosticGraph(
-        root: schema,
+        root: isolatedRoot,
         targets: targets,
         referenceIDs: resolvedURLs
       )
