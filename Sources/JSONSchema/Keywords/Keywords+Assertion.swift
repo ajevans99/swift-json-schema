@@ -48,13 +48,20 @@ extension FormatKeyword {
 }
 
 extension Keywords {
-  package struct TypeKeyword: ValidationKeyword {
+  package struct TypeKeyword: PreparedAssertionKeyword {
     package static let name = "type"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     private let allowedPrimitives: [JSONType]
+
+    private var assertion: PreparedAssertion { .types(allowedPrimitives) }
+
+    var decisionAssertion: PreparedAssertion? {
+      let expected = value.array?.count ?? 1
+      return expected > 0 && allowedPrimitives.count == expected ? assertion : nil
+    }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -83,18 +90,13 @@ extension Keywords {
       at location: JSONPointer,
       using annotations: AnnotationContainer
     ) throws(ValidationIssue) {
-      let instanceType = input.primitive
-      let isValid = allowedPrimitives.contains { allowedType in
-        allowedType.matches(instanceType: instanceType)
-          || (allowedType == .integer && input.isMathematicalInteger)
-      }
-      if !isValid {
-        throw ValidationIssue.typeMismatch(expected: allowedPrimitives, actual: instanceType)
+      if !assertion.accepts(input) {
+        throw ValidationIssue.typeMismatch(expected: allowedPrimitives, actual: input.primitive)
       }
     }
   }
 
-  package struct Enum: ValidationKeyword {
+  package struct Enum: PreparedAssertionKeyword {
     package static let name = "enum"
 
     package let value: JSONValue
@@ -102,6 +104,10 @@ extension Keywords {
 
     private let enumCases: [JSONValue]
     private let indexedCases: Set<JSONValue>?
+
+    private var assertion: PreparedAssertion { .enumeration(enumCases, index: indexedCases) }
+
+    var decisionAssertion: PreparedAssertion? { enumCases.isEmpty ? nil : assertion }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -116,23 +122,19 @@ extension Keywords {
       at location: JSONPointer,
       using annotations: AnnotationContainer
     ) throws(ValidationIssue) {
-      let isValid: Bool
-      if let indexedCases {
-        isValid = enumCases.first == input || indexedCases.contains(input)
-      } else {
-        isValid = enumCases.contains(input)
-      }
-      if !isValid {
+      if !assertion.accepts(input) {
         throw ValidationIssue.notEnumCase(value: input, allowedValues: enumCases)
       }
     }
   }
 
-  package struct Constant: ValidationKeyword {
+  package struct Constant: PreparedAssertionKeyword {
     package static let name = "const"
 
     package let value: JSONValue
     package let context: KeywordContext
+
+    var decisionAssertion: PreparedAssertion? { .constant(value) }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -144,7 +146,7 @@ extension Keywords {
       at location: JSONPointer,
       using annotations: AnnotationContainer
     ) throws(ValidationIssue) {
-      if input != value {
+      if !PreparedAssertion.constant(value).accepts(input) {
         throw ValidationIssue.constantMismatch(expected: value, actual: input)
       }
     }
@@ -192,13 +194,17 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-maximum
-  package struct Maximum: ValidationKeyword {
+  package struct Maximum: PreparedAssertionKeyword {
     package static let name = "maximum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     private let maxValue: NumberBound?
+
+    var decisionAssertion: PreparedAssertion? {
+      maxValue.map { .maximum($0, exclusive: false) }
+    }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -214,19 +220,25 @@ extension Keywords {
       guard let maxValue else {
         throw .numericValidationFailure(reason: "'maximum' must be a number")
       }
-      if let number = input.numberLiteral, maxValue.order(of: number) == .orderedDescending {
+      if !PreparedAssertion.maximum(maxValue, exclusive: false).accepts(input),
+        let number = input.numberLiteral
+      {
         throw ValidationIssue.exceedsMaximum(number: number, maximum: maxValue.literal)
       }
     }
   }
 
-  package struct ExclusiveMaximum: ValidationKeyword {
+  package struct ExclusiveMaximum: PreparedAssertionKeyword {
     package static let name = "exclusiveMaximum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     private let exclusiveMaxValue: NumberBound?
+
+    var decisionAssertion: PreparedAssertion? {
+      exclusiveMaxValue.map { .maximum($0, exclusive: true) }
+    }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -242,7 +254,8 @@ extension Keywords {
       guard let exclusiveMaxValue else {
         throw .numericValidationFailure(reason: "'exclusiveMaximum' must be a number")
       }
-      if let number = input.numberLiteral, exclusiveMaxValue.order(of: number) != .orderedAscending
+      if !PreparedAssertion.maximum(exclusiveMaxValue, exclusive: true).accepts(input),
+        let number = input.numberLiteral
       {
         throw ValidationIssue.exceedsExclusiveMaximum(
           number: number,
@@ -253,13 +266,17 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-minimum
-  package struct Minimum: ValidationKeyword {
+  package struct Minimum: PreparedAssertionKeyword {
     package static let name = "minimum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     private let minValue: NumberBound?
+
+    var decisionAssertion: PreparedAssertion? {
+      minValue.map { .minimum($0, exclusive: false) }
+    }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -275,19 +292,25 @@ extension Keywords {
       guard let minValue else {
         throw .numericValidationFailure(reason: "'minimum' must be a number")
       }
-      if let number = input.numberLiteral, minValue.order(of: number) == .orderedAscending {
+      if !PreparedAssertion.minimum(minValue, exclusive: false).accepts(input),
+        let number = input.numberLiteral
+      {
         throw ValidationIssue.belowMinimum(number: number, minimum: minValue.literal)
       }
     }
   }
 
-  package struct ExclusiveMinimum: ValidationKeyword {
+  package struct ExclusiveMinimum: PreparedAssertionKeyword {
     package static let name = "exclusiveMinimum"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     private let exclusiveMinValue: NumberBound?
+
+    var decisionAssertion: PreparedAssertion? {
+      exclusiveMinValue.map { .minimum($0, exclusive: true) }
+    }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -303,7 +326,8 @@ extension Keywords {
       guard let exclusiveMinValue else {
         throw .numericValidationFailure(reason: "'exclusiveMinimum' must be a number")
       }
-      if let number = input.numberLiteral, exclusiveMinValue.order(of: number) != .orderedDescending
+      if !PreparedAssertion.minimum(exclusiveMinValue, exclusive: true).accepts(input),
+        let number = input.numberLiteral
       {
         throw ValidationIssue.belowExclusiveMinimum(
           number: number,

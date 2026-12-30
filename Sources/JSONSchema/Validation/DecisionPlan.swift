@@ -9,11 +9,7 @@ enum DecisionPlan: Sendable {
   case constraints([Constraint])
 
   indirect enum Constraint: Sendable {
-    case types(Set<JSONType>)
-    case constant(JSONValue)
-    case enumeration([JSONValue], index: Set<JSONValue>?)
-    case minimum(NumberBound, exclusive: Bool)
-    case maximum(NumberBound, exclusive: Bool)
+    case assertion(PreparedAssertion)
     case length(Int, minimum: Bool)
     case itemCount(Int, minimum: Bool)
     case propertyCount(Int, minimum: Bool)
@@ -28,23 +24,8 @@ enum DecisionPlan: Sendable {
 
     func accepts(_ instance: JSONValue, definitions: [DecisionPlan]) -> Bool {
       switch self {
-      case .types(let types):
-        return types.contains { type in
-          type.matches(instanceType: instance.primitive)
-            || (type == .integer && instance.isMathematicalInteger)
-        }
-      case .constant(let expected):
-        return instance == expected
-      case .enumeration(let values, let index):
-        return index?.contains(instance) ?? values.contains(instance)
-      case .minimum(let bound, let exclusive):
-        guard let number = instance.numberLiteral else { return true }
-        let order = bound.order(of: number)
-        return exclusive ? order == .orderedDescending : order != .orderedAscending
-      case .maximum(let bound, let exclusive):
-        guard let number = instance.numberLiteral else { return true }
-        let order = bound.order(of: number)
-        return exclusive ? order == .orderedAscending : order != .orderedDescending
+      case .assertion(let assertion):
+        return assertion.accepts(instance)
       case .length(let bound, let minimum):
         guard let string = instance.string else { return true }
         return minimum ? string.unicodeScalars.count >= bound : string.unicodeScalars.count <= bound
@@ -118,25 +99,13 @@ enum DecisionPlan: Sendable {
 
     for (key, value) in object {
       switch key.rawValue {
-      case "type":
-        let types: [JSONValue] = value.array ?? [value]
-        let parsed = types.compactMap { $0.string.flatMap(JSONType.init(rawValue:)) }
-        guard !types.isEmpty, parsed.count == types.count else { return nil }
-        constraints.append(.types(Set(parsed)))
-      case "const":
-        constraints.append(.constant(value))
-      case "enum":
-        guard let values = value.array, !values.isEmpty else { return nil }
-        constraints.append(.enumeration(values, index: values.count >= 32 ? Set(values) : nil))
-      case "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum":
-        guard let literal = value.numberLiteral else { return nil }
-        let bound = NumberBound(literal)
-        switch key.rawValue {
-        case "minimum": constraints.append(.minimum(bound, exclusive: false))
-        case "exclusiveMinimum": constraints.append(.minimum(bound, exclusive: true))
-        case "maximum": constraints.append(.maximum(bound, exclusive: false))
-        default: constraints.append(.maximum(bound, exclusive: true))
-        }
+      case "type", "const", "enum", "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum":
+        guard
+          let keyword = steps.first(where: { $0.name == key.rawValue })?.invocation.keyword
+            as? any PreparedAssertionKeyword,
+          let assertion = keyword.decisionAssertion
+        else { return nil }
+        constraints.append(.assertion(assertion))
       case "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties":
         guard let number = value.numberLiteral, let bound = try? number.integerValue(),
           bound >= 0
