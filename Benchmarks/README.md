@@ -844,14 +844,15 @@ changes too, so it does not isolate or quantify the cost of #195 alone.
 
 ### Reproducible concurrency and retained-result probe
 
+The separate Probe package is intentionally outside package-benchmark discovery.
 The microbenchmark allocation gate does not measure peak or retained resident
 memory, and validity-only timings do not describe editor diagnostics. Use the
 separate release-mode probe on the same machine and Swift toolchain for each
 revision. Build once, then invoke the executable in a fresh process per case:
 
 ```sh
-swift build --package-path Benchmarks -c release --product SchemaPerformanceProbe
-probe="$(swift build --package-path Benchmarks -c release --show-bin-path)/SchemaPerformanceProbe"
+swift build --package-path Benchmarks/Probe -c release --product SchemaPerformanceProbe
+probe="$(swift build --package-path Benchmarks/Probe -c release --show-bin-path)/SchemaPerformanceProbe"
 for mode in flag details retained typed decision compiledTyped; do
   for workers in 1 6 32; do
     "$probe" "$mode" 10000 "$workers"
