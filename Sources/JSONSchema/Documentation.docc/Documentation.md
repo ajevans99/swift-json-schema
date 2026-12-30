@@ -28,12 +28,9 @@ let schemaJSON = """
 }
 """
 
-let schema = try Schema(
-  rawSchema: JSONValue.parse(schemaJSON),
-  context: Context(dialect: .draft2020_12)
-)
+let validator = try Validator.compile(schemaText: schemaJSON)
 let payload: JSONValue = ["name": "Ada", "age": -1]
-let result = schema.validate(payload)
+let result = validator.validate(payload)
 print(result.isValid) // false
 
 let diagnostics = try result.renderedOutput(level: .basic)
@@ -45,7 +42,12 @@ locations. Basic output flattens errors to help locate the failing value; in thi
 the `minimum` error points to `/age`. See <doc:Validation-output-formats> for the available
 diagnostic levels.
 
-`Schema(instance:)` is a convenience initializer for JSON strings that uses `JSONValue.parse`
+For repeated validation, prefer ``Validator``, which owns its reference documents.
+Use `isValid(_:) ہ` for a synchronous boolean decision, or `validate(_:)`
+for errors and annotations. See <doc:Reusable-validation> for the complete API
+contract, asynchronous preparation, and migration examples.
+
+The existing `Schema(instance:)` is a convenience initializer for JSON strings that uses `JSONValue.parse`
 by default, retaining source key order and numeric tokens. The overload accepting an explicit
 `JSONDecoder` is deprecated and remains only for compatibility. `Schema` and `JSONValue` also
 conform to `Codable`, but Foundation decoding cannot guarantee original number precision.
@@ -56,7 +58,12 @@ schemas or custom format validators.
 
 ## Reuse a schema
 
-A `Schema` is `Sendable` and can be cached and validated concurrently. Each public validation
+A prepared `Validator` is `Sendable`; it can be shared across tasks without
+actor isolation. Validation does not fetch external documents, and each call
+starts with independent evaluation state. Compilation does not borrow a
+caller's mutable `Context`.
+
+The legacy `Schema` is also `Sendable` and can be cached and validated concurrently. Each public validation
 call has independent conditional results and dynamic-reference scopes, including a reentrant
 call from a custom format validator. Nested applicators and references retain the scope of their
 own evaluation. Reference definitions and caches are shared, with synchronized updates.
@@ -71,10 +78,10 @@ Numeric bounds and `multipleOf` compare exact `JSONNumberLiteral` values, withou
 the instance or schema constraint to `Double`:
 
 ```swift
-let priceSchema = try Schema(
-  instance: #"{"type":"number","multipleOf":0.01,"maximum":9.27}"#
+let priceValidator = try Validator.compile(
+  schemaText: #"{"type":"number","multipleOf":0.01,"maximum":9.27}"#
 )
-print(try priceSchema.validate(instance: "9.270").isValid) // true
+print(try priceValidator.isValid(instanceText: "9.270")) // true
 ```
 
 JSON Schema's `integer` type is mathematical: `1.0` and `1e2` are integers regardless of
@@ -115,27 +122,24 @@ and `\d` no longer matches non-ASCII digits.
 ## References and external schemas
 
 Schemas can use `$defs`, `$ref`, `$anchor`, and dynamic references. Register external documents
-by URI when constructing the validation context:
+by URI when compiling the validator:
 
 ```swift
-let context = Context(
-  dialect: .draft2020_12,
-  remoteSchema: [
+let referenced = try Validator.compile(
+  ["$ref": "https://example.com/nonempty-string"],
+  remoteSchemas: [
     "https://example.com/nonempty-string": [
       "type": "string",
       "minLength": 1,
     ]
   ]
 )
-let referenced = try Schema(
-  rawSchema: ["$ref": "https://example.com/nonempty-string"],
-  context: context
-)
-print(referenced.validate(.string("Ada")).isValid) // true
+print(referenced.isValid(.string("Ada"))) // true
 ```
 
 The registry supplies the documents; validation does not automatically fetch them over the
-network. Load external resources in your application and pass their parsed JSON values here.
+network. Load external resources in your application and pass their parsed JSON values here,
+or use the explicit asynchronous compilation overload described in <doc:Reusable-validation>.
 An external document's registration URI may differ from its `$id`. Once loaded, the compiled
 document is cached under both URIs in the shared context. Keep the original `$id`: it still
 determines the base URI for relative references and canonical diagnostic locations.
@@ -157,14 +161,11 @@ The default context has no format validators. To enforce supported string format
 ``DefaultFormatValidators/all``:
 
 ```swift
-let emailSchema = try Schema(
-  rawSchema: ["type": "string", "format": "email"],
-  context: Context(
-    dialect: .draft2020_12,
-    formatValidators: DefaultFormatValidators.all
-  )
+let emailValidator = try Validator.compile(
+  ["type": "string", "format": "email"],
+  formatValidators: DefaultFormatValidators.all
 )
-print(emailSchema.validate(.string("not-an-email")).isValid) // false
+print(emailValidator.isValid(.string("not-an-email"))) // false
 ```
 
 The registry includes date/time, email, hostname, IP address, UUID, URI, and URI-reference
@@ -174,23 +175,23 @@ registered format name must be unique. A format without a registered validator i
 
 ## Check a schema itself
 
-Constructing a `Schema` is different from checking it against the dialect's meta-schema:
+Preparing a `Validator` (or constructing a legacy `Schema`) is different from checking
+it against the dialect's bundled meta-schema:
 
 ```swift
-let schemaCheck = try schema.validateAgainstMetaSchema()
+let schemaCheck = try validator.validateAgainstMetaSchema()
 print(schemaCheck.isValid)
 ```
 
 ``Dialect`` controls keywords and vocabulary behavior. A root schema's `$schema` selects
 ``Dialect/draft2020_12`` or ``Dialect/draft7``; otherwise the context's dialect applies. Draft 7
 schemas get Draft 7 semantics, such as array-form `items` with `additionalItems`, `dependencies`,
-and `$ref` overriding its sibling keywords. Every schema in a context shares the root's dialect,
-so a `$ref` into a document written for another draft is evaluated with the root's rules, except
-references to a bundled meta-schema, which always use that meta-schema's own dialect.
+and `$ref` overriding its sibling keywords. References to a bundled meta-schema use
+that meta-schema's own dialect.
 
 In Draft 2020-12, to use a custom meta-schema's `$vocabulary`, supply that meta-schema as a remote
-schema and name it in `$schema`. Constructing a `Schema` throws if the meta-schema requires an
-unsupported vocabulary. A schema's own `$vocabulary` doesn't affect how that schema validates
+schema and name it in `$schema`. Compiling a `Validator` (or constructing a
+legacy `Schema`) throws if the root's meta-schema requires an unsupported vocabulary. A schema's own `$vocabulary` doesn't affect how that schema validates
 instances, unless it names itself in `$schema`. Draft 7 has no vocabularies.
 
 The repository includes the official JSON Schema Test Suite, and the README's Bowtie badge
@@ -200,11 +201,13 @@ links to the published compliance report.
 
 ### Guides
 
+- <doc:Reusable-validation>
 - <doc:Validation-output-formats>
 - <doc:Deterministic-schema-output>
 
 ### Core types
 
+- ``Validator``
 - ``Schema``
 - ``JSONPointer``
 - ``ValidationResult``

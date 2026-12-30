@@ -70,24 +70,67 @@ The output is a tuple in property declaration order. `parseAndValidate` returns 
 
 Builders also support arrays, schema compositions, references, and conditional rules. [Explore the DSL](https://swiftpackageindex.com/ajevans99/swift-json-schema/main/documentation/jsonschemabuilder).
 
+Typed schema builders can also prepare a caller-owned definition once:
+
+```swift
+let names = try JSONString().minLength(2).compile()
+let first = try names.parseAndValidate("Ada")
+let second = try names.parseAndValidate("Grace")
+```
+
+The compiled component retains its component and reference context for its own
+lifetime, not in a global cache. It is `Sendable` only when the underlying
+component is `Sendable`; compiler checks still apply to captured custom parser
+state. Do not mutate a reference-type component's schema after compiling it.
+
 ### Validate an existing schema
 
-No Swift model or macro is required when your schema already exists:
+No Swift model or macro is required when your schema already exists. Compile the
+schema once, then validate parsed JSON values as often as needed:
 
 ```swift
 import JSONSchema
 
-let externalSchema = try Schema(
-  instance: #"{"type": "string", "minLength": 3}"#
+let validator = try Validator.compile(
+  schemaText: #"{"type": "string", "minLength": 3}"#
 )
-let validation = try externalSchema.validate(instance: #""hi""#)
+validator.isValid("Ada") // true
+let validation = try validator.validate(instanceText: #""hi""#)
 print(validation.isValid) // false
 
 let diagnostics = try validation.renderedOutput(level: .basic)
 print(try diagnostics.serialized(options: .pretty))
 ```
 
-The diagnostics identify the failing keyword and input location. [Learn about validation output](https://swiftpackageindex.com/ajevans99/swift-json-schema/main/documentation/jsonschema/validation-output-formats).
+Use `isValid(_:)` for a boolean decision and `validate(_:)` for errors and
+annotations. Both are synchronous and safe to call from multiple tasks. Pass a
+`JSONValue` directly, or use the explicitly labeled `instanceText:` overloads
+to parse JSON text without losing number precision. A malformed JSON document
+throws; an instance constraint failure is returned as a validation result.
+
+If reference documents come from an asynchronous source, supply their URLs and
+a retrieval closure during preparation:
+
+```swift
+import Foundation
+
+let uri = URL(string: "https://example.test/definition.json")!
+let documents: [URL: JSONValue] = [uri: ["type": "integer"]]
+let validator = try await Validator.compile(
+  ["$ref": .string(uri.absoluteString)],
+  retrieving: [uri]
+) { url in
+  // Replace with your application's own document retrieval policy.
+  guard let document = documents[url] else { throw URLError(.fileDoesNotExist) }
+  return document
+}
+```
+
+The library does not fetch references implicitly. Compilation is separate from
+checking the schema against its dialect's meta-schema, and the existing
+`Schema` and `Context` APIs remain available for compatibility.
+[Learn about preparation, migration and error handling](Sources/JSONSchema/Documentation.docc/Articles/Reusable-validation.md)
+or [validation output formats](https://swiftpackageindex.com/ajevans99/swift-json-schema/main/documentation/jsonschema/validation-output-formats).
 
 ## Installation
 
@@ -180,53 +223,3 @@ Have a project to share? Open a PR to add it here.
 ## License
 
 Released under the MIT license. See [LICENSE](LICENSE) for details.
-
-### Reusable validators
-
-For repeated validation, prepare an isolated validator from the schema and its
-explicitly supplied reference documents. Share the value across tasks, use
-`isValid` for the boolean decision, and request diagnostics only when needed.
-
-```swift
-let validator = try Validator.compile(schemaText: #"{"type":"integer"}"#)
-validator.isValid(42) // true
-let result = validator.validate("text")
-print(result.errors ?? [])
-```
-
-Preparation does not implicitly fetch remote references. A missing reference
-that is never reached does not prevent validation. If reached, its error is
-reported in the existing diagnostic result. `ValidationResult.isEvaluationComplete`
-continues to identify operational evaluation failures under the current semantics.
-The existing `Schema` API remains available
-for callers that intentionally share a context. Future asynchronous retrieval
-belongs in an explicit preparation API, not in the synchronous validation loop.
-
-If reference documents must come from an asynchronous source, supply their URLs
-and a retrieval closure explicitly. Preparation bounds concurrent retrieval,
-deduplicates documents and preserves supplied inputs. It then returns the same
-synchronous, reusable validator. The resolver is never called by validation.
-
-```swift
-let uri = URL(string: "https://example.com/definition.json")!
-let validator = try await Validator.compile(
-  ["$ref": .string(uri.absoluteString)],
-  retrieving: [uri]
-) { url in
-  // The application controls retrieval, trust, cancellation and caching.
-  try await myDocumentStore.load(url)
-}
-```
-
-Typed schema builders can also prepare a caller-owned definition once:
-
-```swift
-let names = try JSONString().minLength(2).compile()
-let first = try names.parseAndValidate("Ada")
-let second = try names.parseAndValidate("Grace")
-```
-
-The compiled component retains its component and reference context for its own
-lifetime, not in a global cache. It is `Sendable` only when the underlying
-component is `Sendable`; compiler checks still apply to captured custom parser
-state. Do not mutate a reference-type component's schema after compiling it.
