@@ -108,6 +108,11 @@ struct JSONSchemaTestSuite {
       let validationResult = schema.validate(testCase.data)
       if validator.hasPreparedDecisionPlan {
         #expect(validator.isValid(testCase.data) == validationResult.isValid)
+        let preparedResult = validator.validate(testCase.data)
+        #expect(
+          try preparedResult.renderedOutput(level: .verbose)
+            == validationResult.renderedOutput(level: .verbose)
+        )
       }
 
       let comment: () -> Testing.Comment = {

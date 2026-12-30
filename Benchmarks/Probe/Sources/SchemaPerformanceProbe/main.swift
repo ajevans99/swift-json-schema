@@ -5,7 +5,7 @@ import JSONSchemaBuilder
 // A separate process per workload makes peak memory meaningful and avoids
 // changing the package-benchmark allocation baselines just to add coverage.
 enum Workload: String, Sendable {
-  case flag, details, retained, typed, decision
+  case flag, details, retained, typed, decision, compiledTyped, compiledDetails
 }
 
 struct Measurement: Encodable {
@@ -43,7 +43,7 @@ guard arguments.count == 3, let workload = Workload(rawValue: arguments[0]),
   let workers = Int(arguments[2]), (1 ... 32).contains(workers)
 else {
   fatalError(
-    "Usage: SchemaPerformanceProbe flag|details|retained|typed|decision ITERATIONS WORKERS"
+    "Usage: SchemaPerformanceProbe flag|details|retained|typed|decision|compiledTyped|compiledDetails ITERATIONS WORKERS"
   )
 }
 let raw = try JSONValue.parse(
@@ -56,13 +56,15 @@ let bad = try JSONValue.parse(#"{"name":"x","items":[1,"bad",3]}"#)
 let clock = ContinuousClock()
 let prepare = clock.now
 let schema =
-  workload == .decision
+  workload == .decision || workload == .compiledTyped || workload == .compiledDetails
   ? nil
   : try Schema(
     rawSchema: raw,
     context: .init(dialect: .draft2020_12)
   )
-let validator = workload == .decision ? try Validator.compile(raw) : nil
+let validator =
+  workload == .decision || workload == .compiledDetails ? try Validator.compile(raw) : nil
+let compiled = workload == .compiledTyped ? try JSONString().minLength(2).compile() : nil
 let preparation = seconds(prepare.duration(to: clock.now))
 
 // Warm once and assert both valid and invalid cases before timing. The details
@@ -90,8 +92,19 @@ var aggregate = try await withThrowingTaskGroup(of: Batch.self) { group in
         if workload == .typed {
           let parsed = try JSONString().minLength(2).parseAndValidate(.string("Ada"))
           precondition(parsed == "Ada")
+        } else if let compiled {
+          let parsed = try compiled.parseAndValidate(.string("Ada"))
+          precondition(parsed == "Ada")
         } else if let validator {
-          precondition(validator.isValid(valid ? good : bad) == valid)
+          if workload == .compiledDetails {
+            let result = validator.validate(valid ? good : bad)
+            let output = try result.renderedOutput(level: .verbose)
+            precondition(output.object?["valid"] == .boolean(valid))
+            precondition(valid || !(result.errors ?? []).isEmpty)
+            _ = result.annotations?.count
+          } else {
+            precondition(validator.isValid(valid ? good : bad) == valid)
+          }
         } else if let schema {
           let result = schema.validate(valid ? good : bad)
           precondition(result.isValid == valid)

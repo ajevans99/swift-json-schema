@@ -198,12 +198,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let maxValue: JSONNumberLiteral?
+    private let maxValue: NumberBound?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.maxValue = value.numberLiteral
+      self.maxValue = value.numberLiteral.map(NumberBound.init)
     }
 
     package func validate(
@@ -214,8 +214,8 @@ extension Keywords {
       guard let maxValue else {
         throw .numericValidationFailure(reason: "'maximum' must be a number")
       }
-      if let number = input.numberLiteral, number > maxValue {
-        throw ValidationIssue.exceedsMaximum(number: number, maximum: maxValue)
+      if let number = input.numberLiteral, maxValue.order(of: number) == .orderedDescending {
+        throw ValidationIssue.exceedsMaximum(number: number, maximum: maxValue.literal)
       }
     }
   }
@@ -226,12 +226,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let exclusiveMaxValue: JSONNumberLiteral?
+    private let exclusiveMaxValue: NumberBound?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.exclusiveMaxValue = value.numberLiteral
+      self.exclusiveMaxValue = value.numberLiteral.map(NumberBound.init)
     }
 
     package func validate(
@@ -242,8 +242,12 @@ extension Keywords {
       guard let exclusiveMaxValue else {
         throw .numericValidationFailure(reason: "'exclusiveMaximum' must be a number")
       }
-      if let number = input.numberLiteral, number >= exclusiveMaxValue {
-        throw ValidationIssue.exceedsExclusiveMaximum(number: number, maximum: exclusiveMaxValue)
+      if let number = input.numberLiteral, exclusiveMaxValue.order(of: number) != .orderedAscending
+      {
+        throw ValidationIssue.exceedsExclusiveMaximum(
+          number: number,
+          maximum: exclusiveMaxValue.literal
+        )
       }
     }
   }
@@ -255,12 +259,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let minValue: JSONNumberLiteral?
+    private let minValue: NumberBound?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.minValue = value.numberLiteral
+      self.minValue = value.numberLiteral.map(NumberBound.init)
     }
 
     package func validate(
@@ -271,8 +275,8 @@ extension Keywords {
       guard let minValue else {
         throw .numericValidationFailure(reason: "'minimum' must be a number")
       }
-      if let number = input.numberLiteral, number < minValue {
-        throw ValidationIssue.belowMinimum(number: number, minimum: minValue)
+      if let number = input.numberLiteral, minValue.order(of: number) == .orderedAscending {
+        throw ValidationIssue.belowMinimum(number: number, minimum: minValue.literal)
       }
     }
   }
@@ -283,12 +287,12 @@ extension Keywords {
     package let value: JSONValue
     package let context: KeywordContext
 
-    private let exclusiveMinValue: JSONNumberLiteral?
+    private let exclusiveMinValue: NumberBound?
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
       self.context = context
-      self.exclusiveMinValue = value.numberLiteral
+      self.exclusiveMinValue = value.numberLiteral.map(NumberBound.init)
     }
 
     package func validate(
@@ -299,8 +303,12 @@ extension Keywords {
       guard let exclusiveMinValue else {
         throw .numericValidationFailure(reason: "'exclusiveMinimum' must be a number")
       }
-      if let number = input.numberLiteral, number <= exclusiveMinValue {
-        throw ValidationIssue.belowExclusiveMinimum(number: number, minimum: exclusiveMinValue)
+      if let number = input.numberLiteral, exclusiveMinValue.order(of: number) != .orderedDescending
+      {
+        throw ValidationIssue.belowExclusiveMinimum(
+          number: number,
+          minimum: exclusiveMinValue.literal
+        )
       }
     }
   }

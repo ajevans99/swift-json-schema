@@ -88,6 +88,14 @@ extension JSONSchemaComponent {
   ) throws(ParseAndValidateIssue) -> Output {
     let context = validationContext.independentContext()
     let evaluation = definition(context: context).evaluate(value)
+    return try finishParsing(value, evaluation: evaluation, context: context)
+  }
+
+  fileprivate func finishParsing(
+    _ value: JSONValue,
+    evaluation: SchemaEvaluation,
+    context: Context
+  ) throws(ParseAndValidateIssue) -> Output {
     let parsingResult = ParsingScope.$current.withValue(
       .init(evaluation: evaluation, context: context)
     ) {
@@ -105,6 +113,61 @@ extension JSONSchemaComponent {
       // Custom parsers can reject values accepted by the JSON schema.
       throw .parsingFailed(errors)
     }
+  }
+}
+
+/// A caller-owned compiled definition for repeated typed parsing.
+///
+/// Unlike an implicit global cache, this value has the lifetime chosen by its
+/// caller. It retains its component and isolated preparation context. The
+/// component's definition must remain stable while the compiled value is used.
+/// Value-type components naturally satisfy this when copied into the value;
+/// reference-type components must not mutate their definition after compilation.
+public struct CompiledComponent<Component: JSONSchemaComponent> {
+  private let component: Component
+  private let definition: Schema
+  private let context: Context
+
+  fileprivate init(
+    component: Component,
+    validationContext: Context
+  ) throws(SchemaIssue) {
+    let context = validationContext.independentContext()
+    self.component = component
+    self.context = context
+    self.definition = try Schema(rawSchema: component.schemaValue.value, context: context)
+  }
+
+  /// Performs a fresh evaluation and typed parse using the prepared definition.
+  /// Errors retain the same parsing and validation distinction as the component.
+  public func parseAndValidate(_ value: JSONValue) throws(ParseAndValidateIssue) -> Component.Output
+  {
+    try component.finishParsing(value, evaluation: definition.evaluate(value), context: context)
+  }
+
+  /// Parses lossless JSON text before validating against the prepared definition.
+  public func parseAndValidate(instance: String) throws(ParseAndValidateIssue) -> Component.Output {
+    let value: JSONValue
+    do {
+      value = try JSONValue.parse(instance)
+    } catch {
+      throw .decodingFailed(error)
+    }
+    return try parseAndValidate(value)
+  }
+}
+
+// A component that captures non-Sendable state cannot be shared merely because
+// its definition was compiled. Let the compiler check the component itself.
+extension CompiledComponent: Sendable where Component: Sendable {}
+
+extension JSONSchemaComponent {
+  /// Prepares this component once, rather than building a fresh definition on
+  /// every parse. Invalid schema construction is reported at this boundary.
+  public func compile(
+    validationContext: Context = .init(dialect: .draft2020_12)
+  ) throws(SchemaIssue) -> CompiledComponent<Self> {
+    try CompiledComponent(component: self, validationContext: validationContext)
   }
 }
 

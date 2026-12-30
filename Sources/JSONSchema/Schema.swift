@@ -242,6 +242,7 @@ package struct ObjectSchema: ValidatableSchema {
   private let cache: SchemaCache
   private let plan: KeywordPlan
   let decisionPlan: DecisionPlan?
+  private let preparedAbsoluteLocation: URL?
 
   package init(
     schemaValue: JSONValue.Object,
@@ -281,6 +282,10 @@ package struct ObjectSchema: ValidatableSchema {
       ? []
       : schemaValue.keys.filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
     self.uri = processedURI
+    self.preparedAbsoluteLocation =
+      context.preparesDecisionPlan
+      ? location.absoluteLocation(relativeTo: processedURI ?? documentURL)
+      : nil
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
   }
@@ -421,6 +426,13 @@ package struct ObjectSchema: ValidatableSchema {
     at location: JSONPointer,
     annotations: inout AnnotationContainer
   ) -> ValidationResult {
+    // A prepared decision plan certifies that every descendant is independent
+    // of dynamic scope and custom format callbacks. The full diagnostic path
+    // still runs all keywords, but need not consult the mutable anchor cache.
+    if decisionPlan != nil {
+      return validateKeywords(instance, at: location, annotations: &annotations)
+    }
+
     // Push the dynamic anchors registered for THIS schema's resource (the
     // resource it lives in, identified by its `$id`-resolved `uri`, falling
     // back to the document URL when the schema has no `$id`). This makes the
@@ -566,9 +578,11 @@ package struct ObjectSchema: ValidatableSchema {
     return ValidationResult(
       valid: errors.isEmpty,
       keywordLocation: self.location,
-      absoluteKeywordLocation: cache.selfLocation {
-        self.location.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
-      },
+      absoluteKeywordLocation: context.preparesDecisionPlan
+        ? preparedAbsoluteLocation
+        : cache.selfLocation {
+          self.location.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
+        },
       instanceLocation: location,
       errors: errors.isEmpty ? nil : errors,
       evaluationErrors: evaluationErrors.isEmpty ? nil : evaluationErrors,

@@ -45,17 +45,6 @@ public enum JSONValue: Hashable, Equatable, Sendable {
     }
   }
 
-  private static func hasEqualUTF8(_ lhs: String, _ rhs: String) -> Bool {
-    var lhs = lhs
-    var rhs = rhs
-    return lhs.withUTF8 { lhs in
-      rhs.withUTF8 { rhs in
-        lhs.count == rhs.count
-          && (lhs.count == 0 || memcmp(lhs.baseAddress!, rhs.baseAddress!, lhs.count) == 0)
-      }
-    }
-  }
-
   public var primitive: JSONType {
     switch self {
     case .string: return .string
@@ -103,32 +92,37 @@ public enum JSONValue: Hashable, Equatable, Sendable {
   }
 
   public static func == (lhs: JSONValue, rhs: JSONValue) -> Bool {
-    switch (lhs, rhs) {
-    case (.string(let lhsValue), .string(let rhsValue)):
-      // Swift uses canonical equality for strings, but JSON string equality is based on Unicode scalar equality.
-      // For example, "ä" (U+00E4) and "ä" (U+0061 U+0308) are canonically equal in Swift, but not in JSON.
-      // See `const.json` test cases in JSON Schema Test Suite for more details.
-      // Equal scalar sequences are exactly the strings with equal UTF-8 bytes.
-      return JSONValue.hasEqualUTF8(lhsValue, rhsValue)
-    case (.numberLiteral(let lhsValue), .numberLiteral(let rhsValue)):
-      return lhsValue == rhsValue
-    case (.object(let lhsValue), .object(let rhsValue)):
-      // JSON objects compare on key membership, not insertion order, even
-      // though we store keys in an OrderedDictionary for deterministic
-      // emission. See issue #149.
-      guard lhsValue.count == rhsValue.count else { return false }
-      for (key, value) in lhsValue {
-        guard rhsValue[key] == value else { return false }
+    switch lhs {
+    case .string(let value):
+      guard case .string(let other) = rhs else { return false }
+      // JSON equality uses exact Unicode scalars, not Swift canonical equivalence.
+      return JSONKey(value) == JSONKey(other)
+    case .numberLiteral(let value):
+      guard case .numberLiteral(let other) = rhs else { return false }
+      return value == other
+    case .object(let members):
+      guard case .object(let others) = rhs, members.count == others.count else {
+        return false
+      }
+      // Equal objects commonly have the same insertion order. Avoid hash
+      // lookups in that case, but preserve order-independent JSON equality.
+      for (index, member) in members.enumerated() {
+        if member.key == others.keys[index] {
+          guard member.value == others.values[index] else { return false }
+        } else {
+          guard others[member.key] == member.value else { return false }
+        }
       }
       return true
-    case (.array(let lhsValue), .array(let rhsValue)):
-      return lhsValue == rhsValue
-    case (.boolean(let lhsValue), .boolean(let rhsValue)):
-      return lhsValue == rhsValue
-    case (.null, .null):
+    case .array(let values):
+      guard case .array(let others) = rhs else { return false }
+      return values == others
+    case .boolean(let value):
+      guard case .boolean(let other) = rhs else { return false }
+      return value == other
+    case .null:
+      guard case .null = rhs else { return false }
       return true
-    default:
-      return false
     }
   }
 }
@@ -202,20 +196,43 @@ extension JSONValue {
 
 extension JSONValue: CustomStringConvertible {
   public var description: String {
+    var result = ""
+    appendDescription(to: &result)
+    return result
+  }
+
+  /// Builds the existing human-readable description without allocating an
+  /// array of strings for every object and array. This is not serialization:
+  /// escaping and compact JSON remain the responsibility of serialized().
+  private func appendDescription(to result: inout String) {
     switch self {
     case .string(let value):
-      return "\"\(value)\""
+      result.append("\"")
+      result.append(value)
+      result.append("\"")
     case .numberLiteral(let value):
-      return value.rawValue
-    case .object(let value):
-      let pairs = value.map { "\"\($0.key)\": \($0.value.description)" }
-      return "{\(pairs.joined(separator: ", "))}"
-    case .array(let value):
-      return "[\(value.map { $0.description }.joined(separator: ", "))]"
+      result.append(value.rawValue)
+    case .object(let members):
+      result.append("{")
+      for (index, member) in members.enumerated() {
+        if index != 0 { result.append(", ") }
+        result.append("\"")
+        result.append(member.key.rawValue)
+        result.append("\": ")
+        member.value.appendDescription(to: &result)
+      }
+      result.append("}")
+    case .array(let values):
+      result.append("[")
+      for (index, value) in values.enumerated() {
+        if index != 0 { result.append(", ") }
+        value.appendDescription(to: &result)
+      }
+      result.append("]")
     case .boolean(let value):
-      return value ? "true" : "false"
+      result.append(value ? "true" : "false")
     case .null:
-      return "null"
+      result.append("null")
     }
   }
 }
