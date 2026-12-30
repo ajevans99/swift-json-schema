@@ -124,3 +124,24 @@ try test(
   invalid: chain(invalid: true),
   remoteSchemas: ["https://benchmarks.example/dynamic-tree": dynamicSchema]
 )
+
+let validSchema: JSONValue = ["properties": ["x": ["type": "integer"]]]
+let invalidSchema: JSONValue = ["properties": ["x": ["type": 1]]]
+let draft7Meta = try JSONValue.parse(
+  ##"{"$ref":"http://json-schema.org/draft-07/schema"}"##
+)
+let draft2020Meta = try JSONValue.parse(
+  ##"{"$ref":"https://json-schema.org/draft/2020-12/schema"}"##
+)
+try test(
+  name: "bundled-meta-draft7",
+  schema: draft7Meta,
+  valid: validSchema,
+  invalid: invalidSchema
+)
+try test(
+  name: "bundled-meta-2020",
+  schema: draft2020Meta,
+  valid: validSchema,
+  invalid: invalidSchema
+)

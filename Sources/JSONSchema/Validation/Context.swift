@@ -134,24 +134,32 @@ public final class Context: Sendable {
   }
 
   func frozenDynamicBookend(for url: URL) -> String? {
-    Self.preparedDiagnostics?.dynamicBookend(for: url)
+    guard let identity = preparedResourceIdentity else { return nil }
+    return Self.preparedDiagnostics?.dynamicBookend(for: url, in: identity)
   }
 
   func frozenDynamicTarget(for key: DynamicTargetKey) -> Schema? {
-    Self.preparedDiagnostics?.dynamicTarget(for: key)
+    guard let identity = preparedResourceIdentity else { return nil }
+    return Self.preparedDiagnostics?.dynamicTarget(for: key, in: identity)
   }
 
   func frozenReference(for url: URL) throws(ValidationIssue) -> Schema {
-    guard let graph = Self.preparedDiagnostics else {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity else {
       throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description)
     }
-    return try graph.target(for: url)
+    return try graph.target(for: url, in: identity)
   }
 
   @TaskLocal private static var indexingDefinitions = false
 
   var preparesDiagnosticLocations: Bool {
     storage.preparesDiagnosticLocations && !Self.indexingDefinitions
+  }
+
+  /// An isolated binder's schemas never escape unless the immutable graph
+  /// is admitted. They need no per-node legacy memoization storage.
+  var isIsolatedDiagnosticPreparation: Bool {
+    storage.preparesDiagnosticLocations && !storage.preparesDecisionPlan
   }
 
   /// Indexing a definition constructs a temporary schema just to discover its

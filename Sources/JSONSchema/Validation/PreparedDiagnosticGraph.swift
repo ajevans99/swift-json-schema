@@ -65,6 +65,15 @@ struct PreparedLocations: Sendable {
   }
 }
 
+/// Preparation binds edges within the source catalog that resolved them.
+/// The same URI or dynamic key in a different context can denote another
+/// target (notably an independently loaded bundled meta-schema).
+struct PreparedDiagnosticBindings: Sendable {
+  var referenceIDs: [URL: Int] = [:]
+  var failures: [URL: ValidationIssue] = [:]
+  var dynamicTargets: [Context.DynamicTargetKey: Schema] = [:]
+}
+
 /// Post-preparation resource metadata and statically bound references used
 /// by the complete diagnostic evaluator. This is intentionally an admission
 /// boundary: uncertified resource and reference graphs still use the legacy
@@ -76,38 +85,74 @@ struct PreparedDiagnosticGraph: Sendable {
     let document: URL
   }
 
+  private struct BoundContext: Sendable {
+    let edges: PreparedDiagnosticBindings
+    let bookends: [URL: String]
+
+    var hasReferences: Bool { !edges.referenceIDs.isEmpty || !edges.failures.isEmpty }
+  }
+
+  /// Most validators have one context. Preserve their simple hot-path
+  /// binding lookup rather than paying for a nested context dictionary.
+  private enum BoundContexts: Sendable {
+    case single(PreparedResourceIdentity, BoundContext)
+    case multiple([PreparedResourceIdentity: BoundContext])
+
+    func value(for identity: PreparedResourceIdentity) -> BoundContext? {
+      switch self {
+      case .single(let id, let value): id == identity ? value : nil
+      case .multiple(let values): values[identity]
+      }
+    }
+
+    var hasReferences: Bool {
+      switch self {
+      case .single(_, let value): value.hasReferences
+      case .multiple(let values): values.values.contains(where: \.hasReferences)
+      }
+    }
+  }
+
   /// Immutable reference storage keeps the task-local handle one word even
   /// for large plans. It has no mutation API or unchecked Sendable conformance.
   private final class Storage: Sendable {
     let root: Schema
     let catalogs: [PreparedResourceIdentity: ResourceCatalog]
     let targets: [Int: Schema]
-    let referenceIDs: [URL: Int]
-    let failures: [URL: ValidationIssue]
-    let dynamicTargets: [Context.DynamicTargetKey: Schema]
+    let bindings: BoundContexts
     let dynamicScopes: [PreparedLocationIdentity: [Context.DynamicScope]]
-    let dynamicBookends: [URL: String]
     let locations: [PreparedLocationIdentity: PreparedLocations]
 
     init(
       root: Schema,
       catalogs: [PreparedResourceIdentity: ResourceCatalog],
       targets: [Int: Schema],
-      referenceIDs: [URL: Int],
-      failures: [URL: ValidationIssue],
-      dynamicTargets: [Context.DynamicTargetKey: Schema],
+      bindings: [PreparedResourceIdentity: PreparedDiagnosticBindings],
       dynamicScopes: [PreparedLocationIdentity: [Context.DynamicScope]],
-      dynamicBookends: [URL: String],
+      dynamicBookends: [PreparedResourceIdentity: [URL: String]],
       locations: [PreparedLocationIdentity: PreparedLocations]
     ) {
       self.root = root
       self.catalogs = catalogs
       self.targets = targets
-      self.referenceIDs = referenceIDs
-      self.failures = failures
-      self.dynamicTargets = dynamicTargets
+      if bindings.count == 1, let entry = bindings.first {
+        self.bindings = .single(
+          entry.key,
+          .init(
+            edges: entry.value,
+            bookends: dynamicBookends[entry.key] ?? [:]
+          )
+        )
+      } else {
+        self.bindings = .multiple(
+          Dictionary(
+            uniqueKeysWithValues: bindings.map { key, value in
+              (key, .init(edges: value, bookends: dynamicBookends[key] ?? [:]))
+            }
+          )
+        )
+      }
       self.dynamicScopes = dynamicScopes
-      self.dynamicBookends = dynamicBookends
       self.locations = locations
     }
   }
@@ -122,9 +167,31 @@ struct PreparedDiagnosticGraph: Sendable {
     dynamicTargets: [Context.DynamicTargetKey: Schema] = [:],
     usesDynamicScopes: Bool = false
   ) {
+    guard let identity = root.context.preparedResourceIdentity else { return nil }
+    self.init(
+      root: root,
+      targets: targets,
+      bindings: [
+        identity: .init(
+          referenceIDs: referenceIDs,
+          failures: failures,
+          dynamicTargets: dynamicTargets
+        )
+      ],
+      usesDynamicScopes: usesDynamicScopes
+    )
+  }
+
+  init?(
+    root: Schema,
+    targets: [Int: Schema],
+    bindings: [PreparedResourceIdentity: PreparedDiagnosticBindings],
+    usesDynamicScopes: Bool
+  ) {
+    let dynamicTargets = bindings.values.flatMap { $0.dynamicTargets.values }
     guard let rootID = root.context.preparedResourceIdentity,
       targets.values.allSatisfy({ $0.context.preparedResourceIdentity != nil }),
-      dynamicTargets.values.allSatisfy({ $0.context.preparedResourceIdentity != nil })
+      dynamicTargets.allSatisfy({ $0.context.preparedResourceIdentity != nil })
     else { return nil }
     var catalogs: [PreparedResourceIdentity: ResourceCatalog] = [:]
     var locations: [PreparedLocationIdentity: PreparedLocations] = [:]
@@ -156,29 +223,33 @@ struct PreparedDiagnosticGraph: Sendable {
               )
             ])
           }
-          dynamicScopes[request.identity] = scopes
+          if !scopes.isEmpty { dynamicScopes[request.identity] = scopes }
         }
       }
     }
     capture(root.context, id: rootID)
-    for target in Array(targets.values) + dynamicTargets.values {
+    for target in Array(targets.values) + dynamicTargets {
       guard let id = target.context.preparedResourceIdentity else { return nil }
       if catalogs[id] == nil {
         capture(target.context, id: id)
       }
     }
-    var dynamicBookends: [URL: String] = [:]
+    guard bindings.keys.allSatisfy({ catalogs[$0] != nil }) else { return nil }
+    var dynamicBookends: [PreparedResourceIdentity: [URL: String]] = [:]
     if usesDynamicScopes {
-      for (url, id) in referenceIDs {
-        guard let fragment = url.fragment, !fragment.isEmpty, let target = targets[id],
-          let identity = target.context.preparedResourceIdentity,
-          let catalog = catalogs[identity]
-        else { continue }
-        let resource =
-          (target.schema as? ObjectSchema)?.uri?.withoutFragment
-          ?? url.withoutFragment ?? url
-        if catalog.dynamicAnchors[resource]?[fragment] != nil {
-          dynamicBookends[url] = fragment
+      for (identity, binding) in bindings {
+        guard let catalog = catalogs[identity] else { return nil }
+        for (url, id) in binding.referenceIDs {
+          guard let fragment = url.fragment, !fragment.isEmpty, let target = targets[id]
+          else { continue }
+          let resource =
+            (target.schema as? ObjectSchema)?.uri?.withoutFragment
+            ?? url.withoutFragment ?? url
+          // The legacy resolver checks the SOURCE catalog's dynamic anchors,
+          // even if its initial target belongs to another context.
+          if catalog.dynamicAnchors[resource]?[fragment] != nil {
+            dynamicBookends[identity, default: [:]][url] = fragment
+          }
         }
       }
     }
@@ -186,9 +257,7 @@ struct PreparedDiagnosticGraph: Sendable {
       root: root,
       catalogs: catalogs,
       targets: targets,
-      referenceIDs: referenceIDs,
-      failures: failures,
-      dynamicTargets: dynamicTargets,
+      bindings: bindings,
       dynamicScopes: dynamicScopes,
       dynamicBookends: dynamicBookends,
       locations: locations
@@ -218,28 +287,32 @@ struct PreparedDiagnosticGraph: Sendable {
   var usesDynamicScopes: Bool { !storage.dynamicScopes.isEmpty }
 
   func dynamicScopes(for id: PreparedLocationIdentity) -> [Context.DynamicScope]? {
-    if !usesDynamicScopes {
-      // An empty scope is a certified no-op only for this graph's own node.
-      return storage.locations[id] != nil ? [] : nil
-    }
-    return storage.dynamicScopes[id]
+    if let scopes = storage.dynamicScopes[id] { return scopes }
+    // A known node with no projected scope is a certified no-op.
+    return storage.locations[id] != nil ? [] : nil
   }
 
-  func dynamicBookend(for url: URL) -> String? { storage.dynamicBookends[url] }
+  func dynamicBookend(for url: URL, in identity: PreparedResourceIdentity) -> String? {
+    storage.bindings.value(for: identity)?.bookends[url]
+  }
 
-  func dynamicTarget(for key: Context.DynamicTargetKey) -> Schema? {
-    storage.dynamicTargets[key]
+  func dynamicTarget(
+    for key: Context.DynamicTargetKey,
+    in identity: PreparedResourceIdentity
+  ) -> Schema? {
+    storage.bindings.value(for: identity)?.edges.dynamicTargets[key]
   }
 
   var hasBoundReferences: Bool {
-    !storage.referenceIDs.isEmpty || !storage.failures.isEmpty
+    storage.bindings.hasReferences
   }
 
-  func target(for url: URL) throws(ValidationIssue) -> Schema {
-    if let failure = storage.failures[url] { throw failure }
-    guard let id = storage.referenceIDs[url], let target = storage.targets[id] else {
-      throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description)
-    }
+  func target(for url: URL, in identity: PreparedResourceIdentity) throws(ValidationIssue) -> Schema
+  {
+    let binding = storage.bindings.value(for: identity)
+    if let failure = binding?.edges.failures[url] { throw failure }
+    guard let id = binding?.edges.referenceIDs[url], let target = storage.targets[id]
+    else { throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description) }
     return target
   }
 

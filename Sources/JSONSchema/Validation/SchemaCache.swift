@@ -107,10 +107,11 @@ struct SchemaCache: Sendable {
     var anchorScope: (version: Int, scope: Context.DynamicScope)?
   }
 
-  private let state = LockIsolated(State())
+  private let state: LockIsolated<State>?
   let preparedLocationIdentity: PreparedLocationIdentity?
 
-  init(preparesLocations: Bool = false) {
+  init(preparesLocations: Bool = false, retainsLegacyCache: Bool = true) {
+    state = retainsLegacyCache ? LockIsolated(State()) : nil
     preparedLocationIdentity = preparesLocations ? PreparedLocationIdentity() : nil
   }
 
@@ -135,6 +136,7 @@ struct SchemaCache: Sendable {
   }
 
   func keywordLocation(named name: String, compute: () -> URL?) -> URL? {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.keywordLocations[name] }) { return cached }
 
     let location = compute()
@@ -147,6 +149,7 @@ struct SchemaCache: Sendable {
 
   /// Locations attached to errors are derived from the full pointer, not the resource root.
   func errorLocation(named name: String, compute: () -> URL?) -> URL? {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.errorLocations[name] }) { return cached }
 
     let location = compute()
@@ -158,6 +161,7 @@ struct SchemaCache: Sendable {
   }
 
   func selfLocation(compute: () -> URL?) -> URL? {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.selfLocation }) { return cached }
 
     let location = compute()
@@ -173,6 +177,7 @@ struct SchemaCache: Sendable {
     version: Int,
     compute: () -> Context.DynamicScope
   ) -> Context.DynamicScope {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.anchorScope }), cached.version == version {
       return cached.scope
     }

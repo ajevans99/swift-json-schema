@@ -197,6 +197,45 @@ struct PreparedResourceReferenceGraphTests {
     }
   }
 
+  @Test(arguments: [Dialect.draft7, .draft2020_12])
+  func bundledMetaSchemaUsesIndependentFrozenCatalog(dialect: Dialect) async throws {
+    let raw: JSONValue = ["$ref": .string(dialect.metaSchemaURI)]
+    let validator = try Validator.compile(raw, dialect: dialect)
+    try #require(validator.hasLockFreeDiagnostics)
+    try #require(validator.hasBoundReferenceDiagnostics)
+    let legacy = try Schema(rawSchema: raw, context: .init(dialect: dialect))
+    let inputs: [JSONValue] = [
+      ["type": "integer"],
+      ["type": "unknown"],
+      ["properties": ["a": ["type": "integer", "minimum": 1]]],
+      ["properties": ["a": ["type": 1]]],
+      [dialect == .draft7 ? "definitions" : "$defs": ["a": ["type": "integer"]]],
+      [dialect == .draft7 ? "definitions" : "$defs": ["a": ["type": 1]]],
+      true,
+    ]
+    let expected = inputs.map { legacy.validate($0) }
+    #expect(expected.map(\.isValid) == [true, false, true, false, true, false, true])
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for worker in 0 ..< 4 {
+        group.addTask { () throws -> Void in
+          for index in inputs.indices {
+            let sample = (index + worker) % inputs.count
+            let actual = withoutPackageLocks { validator.validate(inputs[sample]) }
+            #expect(actual == expected[sample])
+            #expect(
+              try actual.renderedOutput(level: .verbose)
+                == expected[sample].renderedOutput(level: .verbose)
+            )
+            #expect(
+              withoutPackageLocks { validator.isValid(inputs[sample]) } == expected[sample].isValid
+            )
+          }
+        }
+      }
+      try await group.waitForAll()
+    }
+  }
+
   @Test func unresolvedAndRebasingDynamicTargetsRemainFallback() throws {
     let missing = try Validator.compile(schemaText: ##"{"$ref":"https://example.test/missing"}"##)
     #expect(!missing.hasLockFreeDiagnostics)

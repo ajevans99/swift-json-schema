@@ -60,9 +60,11 @@ within an admitted resource. Bounded reference graphs can also bind supplied
 external documents and embedded resource identities with standard dialects,
 including certified cross-resource dynamic scopes and URN/file resource
 identifiers resolved from the supplied documents (not network or filesystem
-retrieval). Compilation, ordinary legacy contexts, and uncertified graphs (including unresolved multi-resource
-targets, detached relative identifiers that rebase, and bundled meta-schemas)
-still use synchronized preparation and reference machinery.
+retrieval). Trusted bundled dialect meta-schemas can also be prepared as
+independent resource snapshots. Compilation, ordinary legacy contexts, and
+uncertified graphs (including unresolved multi-resource targets and detached
+relative identifiers that rebase) can still use synchronized preparation and
+reference machinery.
 This is a step toward a fully immutable compiled evaluator, not a guarantee
 about locks used by the Swift runtime, Foundation, or application-provided format
 validators.

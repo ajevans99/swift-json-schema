@@ -215,7 +215,10 @@ package struct BooleanSchema: ValidatableSchema {
     self.location = location
     self.context = context
     self.documentURL = documentURL
-    cache = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)
+    cache = SchemaCache(
+      preparesLocations: context.preparesDiagnosticLocations,
+      retainsLegacyCache: !context.isIsolatedDiagnosticPreparation
+    )
     context.registerDiagnosticLocations(
       cache: cache,
       location: location,
@@ -409,7 +412,10 @@ package struct ObjectSchema: ValidatableSchema {
 
     var didProcessIdentiferKeyword = false
     // Keywords created under the same base URI share memoized absolute locations.
-    var locations = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)
+    var locations = SchemaCache(
+      preparesLocations: context.preparesDiagnosticLocations,
+      retainsLegacyCache: !context.isIsolatedDiagnosticPreparation
+    )
 
     var activeVocabularies = dialect.hasVocabularies ? context.activeVocabularies : nil
 
@@ -492,7 +498,10 @@ package struct ObjectSchema: ValidatableSchema {
             }
             processedURI = resourceURI
             didProcessIdentiferKeyword = true
-            locations = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)
+            locations = SchemaCache(
+              preparesLocations: context.preparesDiagnosticLocations,
+              retainsLegacyCache: !context.isIsolatedDiagnosticPreparation
+            )
           }
           if let dynamic = identifier as? Keywords.DynamicAnchor, let name = dynamic.value.string {
             dynamicAnchorInfo = (name, processedURI)
@@ -514,7 +523,12 @@ package struct ObjectSchema: ValidatableSchema {
         baseURI: processedURI,
         documentURL: documentURL,
         dynamicAnchorInfo: dynamicAnchorInfo,
-        keywordNames: diagnosticLocationNames(schemaValue, dialect: dialect)
+        keywordNames: diagnosticLocationNames(
+          schemaValue,
+          plan: plan,
+          dialect: dialect,
+          referenceOverridesSiblings: referenceOverridesSiblings
+        )
       )
       return (processedURI, plan, dynamicAnchorInfo, locations)
     }
@@ -524,9 +538,18 @@ package struct ObjectSchema: ValidatableSchema {
   /// the producer keyword is absent. Prepare those common misses as well.
   private static func diagnosticLocationNames(
     _ schema: JSONValue.Object,
-    dialect: Dialect
+    plan: KeywordPlan,
+    dialect: Dialect,
+    referenceOverridesSiblings: Bool
   ) -> [String] {
-    var names = schema.keys.map(\.rawValue)
+    if referenceOverridesSiblings { return [Keywords.Reference.name] }
+    let ignored = Set(
+      plan.steps.compactMap { step -> JSONKey? in
+        if case .ignored = step.invocation { return JSONKey(step.name) }
+        return nil
+      }
+    )
+    var names = schema.keys.filter { !ignored.contains($0) }.map(\.rawValue)
     func include(_ name: String) {
       if schema[name] == nil { names.append(name) }
     }
