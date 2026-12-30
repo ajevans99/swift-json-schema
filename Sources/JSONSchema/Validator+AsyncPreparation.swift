@@ -11,6 +11,10 @@ extension Validator {
   /// References not in the supplied or retrieved documents retain the normal
   /// deferred-resolution behavior. Once preparation completes, validation is
   /// synchronous and does not call the resolver again.
+  /// Cancellation is cooperative: the resolver must respect task cancellation
+  /// and supply appropriate transport deadlines. Preparation waits for its
+  /// structured child tasks to finish; it cannot interrupt a resolver that
+  /// ignores cancellation.
   public static func compile(
     _ rawSchema: JSONValue,
     dialect: Dialect = .draft2020_12,
