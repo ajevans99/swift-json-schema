@@ -853,7 +853,7 @@ revision. Build once, then invoke the executable in a fresh process per case:
 ```sh
 swift build --package-path Benchmarks/Probe -c release --product SchemaPerformanceProbe
 probe="$(swift build --package-path Benchmarks/Probe -c release --show-bin-path)/SchemaPerformanceProbe"
-for mode in flag details retained typed decision compiledTyped; do
+for mode in flag details retained typed decision compiledTyped compiledDetails; do
   for workers in 1 6 32; do
     "$probe" "$mode" 10000 "$workers"
   done
@@ -866,7 +866,8 @@ settings. On Linux wrap each invocation in `/usr/bin/time -v`, on macOS use
 also reports current RSS before, while retained results are live, and after
 discard; allocator caching means RSS after discard is not a leak measurement.
 The decision case exercises the new prepared validator and compares directly
-with the flag case on the same fixtures. The retained case isolates result lifetime from diagnostics; the details case
+with the flag case on the same fixtures. The compiledDetails case exercises
+full diagnostic rendering through Validator instead of the legacy Schema API. The retained case isolates result lifetime from diagnostics; the details case
 forces verbose rendering and accesses annotations. The typed case covers a
 small builder conversion; compiledTyped repeats the same conversion using a
 caller-owned compiled component. Supplement with real Bracket editor fixtures and
