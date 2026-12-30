@@ -234,7 +234,7 @@ package struct ObjectSchema: ValidatableSchema {
   /// Name and base URI for any `$dynamicAnchor` declared on this schema.
   let dynamicAnchorInfo: (name: String, baseURI: URL)?
   private let cache: SchemaCache
-  private let planCache = KeywordPlanCache()
+  private let plan: KeywordPlan
 
   package init(
     schemaValue: JSONValue.Object,
@@ -261,6 +261,7 @@ package struct ObjectSchema: ValidatableSchema {
       baseURI: baseURI
     )
     self.keywords = keywords
+    self.plan = KeywordPlan(keywords: keywords, schemaValue: schemaValue)
     let knownKeywords = Set(keywords.map { type(of: $0).name })
     self.appliesInPlace = !knownKeywords.isDisjoint(
       with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords
@@ -464,7 +465,6 @@ package struct ObjectSchema: ValidatableSchema {
     var errors: [ValidationError] = []
     var evaluationErrors: [ValidationError] = []
     var ifResult: Bool?
-    let plan = planCache.keywordPlan { KeywordPlan(keywords: keywords, schemaValue: schemaValue) }
     for step in plan.steps {
       do throws(ValidationIssue) {
         switch step.invocation {

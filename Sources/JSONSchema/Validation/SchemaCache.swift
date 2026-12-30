@@ -57,26 +57,6 @@ struct KeywordPlan: Sendable {
   }
 }
 
-/// The lazily computed ``KeywordPlan`` of one schema object.
-///
-/// The plan strongly references the schema's keywords, and every keyword references its
-/// ``SchemaCache``. Keeping the plan in a separate object owned only by the schema avoids a
-/// retain cycle through that cache.
-struct KeywordPlanCache: Sendable {
-  private let plan = LockIsolated<KeywordPlan?>(nil)
-
-  /// Racing callers may each compute a plan; the first one stored wins.
-  func keywordPlan(compute: () -> KeywordPlan) -> KeywordPlan {
-    if let stored = plan.read({ $0 }) { return stored }
-    let computed = compute()
-    return plan.withLock { stored in
-      if let stored { return stored }
-      stored = computed
-      return computed
-    }
-  }
-}
-
 /// Lazily memoized, immutable-once-computed facts about one schema object.
 ///
 /// Absolute locations are built through `URLComponents`, which would dominate validation if
