@@ -220,6 +220,7 @@ package struct BooleanSchema: ValidatableSchema {
       cache: cache,
       location: location,
       baseURI: documentURL,
+      documentURL: documentURL,
       keywordNames: []
     )
   }
@@ -303,7 +304,8 @@ package struct ObjectSchema: ValidatableSchema {
       context: context,
       dialect: dialect,
       referenceOverridesSiblings: referenceOverridesSiblings,
-      baseURI: baseURI
+      baseURI: baseURI,
+      documentURL: documentURL
     )
     self.plan = plan
     self.decisionPlan =
@@ -389,7 +391,8 @@ package struct ObjectSchema: ValidatableSchema {
     context: Context,
     dialect: Dialect,
     referenceOverridesSiblings: Bool,
-    baseURI: URL
+    baseURI: URL,
+    documentURL: URL
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
     plan: KeywordPlan,
@@ -472,6 +475,7 @@ package struct ObjectSchema: ValidatableSchema {
               cache: locations,
               location: location,
               baseURI: processedURI,
+              documentURL: documentURL,
               keywordNames: schemaValue.keys.map(\.rawValue)
             )
             processedURI = resourceURI
@@ -496,6 +500,8 @@ package struct ObjectSchema: ValidatableSchema {
         cache: locations,
         location: location,
         baseURI: processedURI,
+        documentURL: documentURL,
+        dynamicAnchorInfo: dynamicAnchorInfo,
         keywordNames: diagnosticLocationNames(schemaValue, dialect: dialect)
       )
       return (processedURI, plan, dynamicAnchorInfo, locations)
@@ -552,9 +558,18 @@ package struct ObjectSchema: ValidatableSchema {
     // A prepared decision plan certifies that every descendant is independent
     // of dynamic scope and custom format callbacks. The full diagnostic path
     // still runs all keywords, but need not consult the mutable anchor cache.
-    if decisionPlan != nil
-      || (context.isFrozenDiagnosticEvaluation && !context.frozenGraphUsesDynamicScopes)
-    {
+    if decisionPlan != nil {
+      return validateKeywords(instance, at: location, annotations: &annotations)
+    }
+    if let scopes = cache.frozenDynamicScopes() {
+      if scopes.isEmpty {
+        return validateKeywords(instance, at: location, annotations: &annotations)
+      }
+      return context.withFrozenDynamicScopes(scopes) {
+        validateKeywords(instance, at: location, annotations: &annotations)
+      }
+    }
+    if context.isFrozenDiagnosticEvaluation && !context.frozenGraphUsesDynamicScopes {
       return validateKeywords(instance, at: location, annotations: &annotations)
     }
 
@@ -576,9 +591,7 @@ package struct ObjectSchema: ValidatableSchema {
     let resourceScope: Context.DynamicScope
     if let catalog = context.frozenDiagnosticCatalog {
       let resourceURL = uri?.withoutFragment ?? documentURL
-      resourceScope =
-        context.frozenDynamicScope(resource: resourceURL, document: documentURL)
-        ?? (catalog.dynamicAnchors[resourceURL] ?? [:])
+      resourceScope = (catalog.dynamicAnchors[resourceURL] ?? [:])
         .mapValues {
           (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
         }

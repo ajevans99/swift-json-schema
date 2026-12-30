@@ -25,6 +25,8 @@ struct PreparedLocationRequest: Sendable {
   let identity: PreparedLocationIdentity
   let location: JSONPointer
   let baseURI: URL
+  let documentURL: URL
+  let dynamicAnchorInfo: (name: String, baseURI: URL)?
   let keywordNames: [String]
 }
 
@@ -68,8 +70,8 @@ struct PreparedLocations: Sendable {
 /// boundary: uncertified resource and reference graphs still use the legacy
 /// evaluator until their identities and scopes can be frozen.
 struct PreparedDiagnosticGraph: Sendable {
-  private struct DynamicScopeKey: Hashable, Sendable {
-    let identity: PreparedResourceIdentity
+  /// Preparation-only key; runtime lookup uses the compact node identity.
+  private struct ScopeKey: Hashable {
     let resource: URL
     let document: URL
   }
@@ -83,8 +85,8 @@ struct PreparedDiagnosticGraph: Sendable {
     let referenceIDs: [URL: Int]
     let failures: [URL: ValidationIssue]
     let dynamicTargets: [Context.DynamicTargetKey: Schema]
-    let usesDynamicScopes: Bool
-    let dynamicScopes: [DynamicScopeKey: Context.DynamicScope]
+    let dynamicScopes: [PreparedLocationIdentity: [Context.DynamicScope]]
+    let dynamicBookends: [URL: String]
     let locations: [PreparedLocationIdentity: PreparedLocations]
 
     init(
@@ -94,8 +96,8 @@ struct PreparedDiagnosticGraph: Sendable {
       referenceIDs: [URL: Int],
       failures: [URL: ValidationIssue],
       dynamicTargets: [Context.DynamicTargetKey: Schema],
-      usesDynamicScopes: Bool,
-      dynamicScopes: [DynamicScopeKey: Context.DynamicScope],
+      dynamicScopes: [PreparedLocationIdentity: [Context.DynamicScope]],
+      dynamicBookends: [URL: String],
       locations: [PreparedLocationIdentity: PreparedLocations]
     ) {
       self.root = root
@@ -104,8 +106,8 @@ struct PreparedDiagnosticGraph: Sendable {
       self.referenceIDs = referenceIDs
       self.failures = failures
       self.dynamicTargets = dynamicTargets
-      self.usesDynamicScopes = usesDynamicScopes
       self.dynamicScopes = dynamicScopes
+      self.dynamicBookends = dynamicBookends
       self.locations = locations
     }
   }
@@ -126,11 +128,36 @@ struct PreparedDiagnosticGraph: Sendable {
     else { return nil }
     var catalogs: [PreparedResourceIdentity: ResourceCatalog] = [:]
     var locations: [PreparedLocationIdentity: PreparedLocations] = [:]
+    var dynamicScopes: [PreparedLocationIdentity: [Context.DynamicScope]] = [:]
     func capture(_ context: Context, id: PreparedResourceIdentity) {
       let (catalog, requests) = context.takeDiagnosticSnapshot()
       catalogs[id] = catalog
+      var projected: [ScopeKey: [Context.DynamicScope]] = [:]
       for request in requests {
         locations[request.identity] = PreparedLocations(request: request, catalog: catalog)
+        if usesDynamicScopes {
+          let resource = request.baseURI.withoutFragment ?? request.documentURL
+          let key = ScopeKey(resource: resource, document: request.documentURL)
+          var scopes: [Context.DynamicScope]
+          if let prior = projected[key] {
+            scopes = prior
+          } else {
+            let resourceScope: Context.DynamicScope = (catalog.dynamicAnchors[resource] ?? [:])
+              .mapValues {
+                (document: request.documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
+              }
+            scopes = resourceScope.isEmpty ? [] : [resourceScope]
+            projected[key] = scopes
+          }
+          if let anchor = request.dynamicAnchorInfo {
+            scopes.append([
+              anchor.name: (
+                document: request.documentURL, pointer: request.location, baseURI: anchor.baseURI
+              )
+            ])
+          }
+          dynamicScopes[request.identity] = scopes
+        }
       }
     }
     capture(root.context, id: rootID)
@@ -140,18 +167,18 @@ struct PreparedDiagnosticGraph: Sendable {
         capture(target.context, id: id)
       }
     }
-    var dynamicScopes: [DynamicScopeKey: Context.DynamicScope] = [:]
+    var dynamicBookends: [URL: String] = [:]
     if usesDynamicScopes {
-      for (identity, catalog) in catalogs {
-        for (resource, anchors) in catalog.dynamicAnchors {
-          // Current admission permits a single resource and its document
-          // aliases; all lookups reuse this immutable projection.
-          for document in catalog.documents.keys {
-            let key = DynamicScopeKey(identity: identity, resource: resource, document: document)
-            dynamicScopes[key] = anchors.mapValues {
-              (document: document, pointer: $0.pointer, baseURI: $0.baseURI)
-            }
-          }
+      for (url, id) in referenceIDs {
+        guard let fragment = url.fragment, !fragment.isEmpty, let target = targets[id],
+          let identity = target.context.preparedResourceIdentity,
+          let catalog = catalogs[identity]
+        else { continue }
+        let resource =
+          (target.schema as? ObjectSchema)?.uri?.withoutFragment
+          ?? url.withoutFragment ?? url
+        if catalog.dynamicAnchors[resource]?[fragment] != nil {
+          dynamicBookends[url] = fragment
         }
       }
     }
@@ -162,8 +189,8 @@ struct PreparedDiagnosticGraph: Sendable {
       referenceIDs: referenceIDs,
       failures: failures,
       dynamicTargets: dynamicTargets,
-      usesDynamicScopes: usesDynamicScopes,
       dynamicScopes: dynamicScopes,
+      dynamicBookends: dynamicBookends,
       locations: locations
     )
   }
@@ -188,15 +215,17 @@ struct PreparedDiagnosticGraph: Sendable {
     return .some(locations.selfLocation)
   }
 
-  var usesDynamicScopes: Bool { storage.usesDynamicScopes }
+  var usesDynamicScopes: Bool { !storage.dynamicScopes.isEmpty }
 
-  func dynamicScope(
-    for identity: PreparedResourceIdentity,
-    resource: URL,
-    document: URL
-  ) -> Context.DynamicScope? {
-    storage.dynamicScopes[.init(identity: identity, resource: resource, document: document)]
+  func dynamicScopes(for id: PreparedLocationIdentity) -> [Context.DynamicScope]? {
+    if !usesDynamicScopes {
+      // An empty scope is a certified no-op only for this graph's own node.
+      return storage.locations[id] != nil ? [] : nil
+    }
+    return storage.dynamicScopes[id]
   }
+
+  func dynamicBookend(for url: URL) -> String? { storage.dynamicBookends[url] }
 
   func dynamicTarget(for key: Context.DynamicTargetKey) -> Schema? {
     storage.dynamicTargets[key]

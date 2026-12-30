@@ -68,11 +68,20 @@ public final class Context: Sendable {
     let context: ObjectIdentifier
     let scopes: [DynamicScope]
     let parent: DynamicScopeFrame?
+    /// Present only for admitted frozen evaluation frames; first visible
+    /// anchor wins and repeated shadowed names require no new frame.
+    let effective: DynamicScope?
 
-    init(context: ObjectIdentifier, scopes: [DynamicScope], parent: DynamicScopeFrame?) {
+    init(
+      context: ObjectIdentifier,
+      scopes: [DynamicScope],
+      parent: DynamicScopeFrame?,
+      effective: DynamicScope? = nil
+    ) {
       self.context = context
       self.scopes = scopes
       self.parent = parent
+      self.effective = effective
     }
   }
 
@@ -121,14 +130,11 @@ public final class Context: Sendable {
   }
 
   var frozenGraphUsesDynamicScopes: Bool {
-    guard isFrozenDiagnosticEvaluation else { return false }
-    return Self.preparedDiagnostics?.usesDynamicScopes == true
+    Self.preparedDiagnostics?.usesDynamicScopes == true
   }
 
-  func frozenDynamicScope(resource: URL, document: URL) -> DynamicScope? {
-    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
-    else { return nil }
-    return graph.dynamicScope(for: identity, resource: resource, document: document)
+  func frozenDynamicBookend(for url: URL) -> String? {
+    Self.preparedDiagnostics?.dynamicBookend(for: url)
   }
 
   func frozenDynamicTarget(for key: DynamicTargetKey) -> Schema? {
@@ -160,6 +166,8 @@ public final class Context: Sendable {
     cache: SchemaCache,
     location: JSONPointer,
     baseURI: URL,
+    documentURL: URL,
+    dynamicAnchorInfo: (name: String, baseURI: URL)? = nil,
     keywordNames: @autoclosure () -> [String]
   ) {
     guard let identity = cache.preparedLocationIdentity else { return }
@@ -167,6 +175,8 @@ public final class Context: Sendable {
       identity: identity,
       location: location,
       baseURI: baseURI,
+      documentURL: documentURL,
+      dynamicAnchorInfo: dynamicAnchorInfo,
       keywordNames: keywordNames()
     )
     registry.withLock { $0.diagnosticLocationRequests?.append(request) }
@@ -230,7 +240,10 @@ public final class Context: Sendable {
   }
 
   private func dynamicAnchorNames(in scope: DynamicScopeFrame?) -> Set<String> {
-    Set(dynamicScopes(in: scope).flatMap(\.keys))
+    if let scope, scope.context == ObjectIdentifier(storage), let effective = scope.effective {
+      return Set(effective.keys)
+    }
+    return Set(dynamicScopes(in: scope).flatMap(\.keys))
   }
 
   var dynamicScopes: [DynamicScope] { dynamicScopes(in: Self.evaluationScope) }
@@ -247,6 +260,49 @@ public final class Context: Sendable {
       frame = current.parent
     }
     return reversedScopes.reversed()
+  }
+
+  /// Outer frames have priority, then the first scope on that frame.
+  /// The frozen path folds that rule at entry, making repeated recursion
+  /// constant-time when it introduces no new anchor names.
+  func withFrozenDynamicScopes<Result>(
+    _ scopes: [DynamicScope],
+    operation: () -> Result
+  ) -> Result {
+    let identifier = ObjectIdentifier(storage)
+    let parent = Self.evaluationScope
+    if let parent, parent.context == identifier, let effective = parent.effective,
+      scopes.allSatisfy({ $0.keys.allSatisfy { effective[$0] != nil } })
+    {
+      return operation()
+    }
+    var effective: DynamicScope = [:]
+    if let parent, parent.context == identifier, let existing = parent.effective {
+      effective = existing
+    } else {
+      for scope in dynamicScopes { effective.merge(scope) { first, _ in first } }
+    }
+    for scope in scopes { effective.merge(scope) { first, _ in first } }
+    let frame = DynamicScopeFrame(
+      context: identifier,
+      scopes: scopes,
+      parent: parent,
+      effective: effective
+    )
+    return Self.$evaluationScope.withValue(frame, operation: operation)
+  }
+
+  func dynamicAnchor(named name: String) -> DynamicScope.Value? {
+    if let frame = Self.evaluationScope, frame.context == ObjectIdentifier(storage),
+      let effective = frame.effective
+    {
+      return effective[name]
+    }
+    // A legacy or mixed frame chain can still use the established semantics.
+    for scope in dynamicScopes {
+      if let entry = scope[name] { return entry }
+    }
+    return nil
   }
 
   static func withFreshEvaluation<Result>(_ operation: () -> Result) -> Result {

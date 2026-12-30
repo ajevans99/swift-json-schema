@@ -265,6 +265,23 @@ struct ReferenceResolver {
       ? context.frozenReference(for: refURL)
       : initialTarget(for: refURL, escaping: escaping)
 
+    if frozen {
+      // Bookending is an immutable relationship between the initially bound
+      // reference and its target resource. Do not normalize URLs at runtime.
+      guard isDynamic, let fragment = context.frozenDynamicBookend(for: refURL),
+        let entry = context.dynamicAnchor(named: fragment)
+      else { return schema }
+      let key = Context.DynamicTargetKey(
+        document: entry.document,
+        pointer: entry.pointer,
+        baseURI: entry.baseURI
+      )
+      guard let target = context.frozenDynamicTarget(for: key) else {
+        throw ReferenceResolverError.unresolvedReference(refURL)
+      }
+      return target
+    }
+
     if isDynamic, let fragment = refURL.fragment, !fragment.isEmpty {
       // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
       // dynamic-scope traversal if the reference's INITIAL TARGET resource
@@ -277,12 +294,7 @@ struct ReferenceResolver {
       // canonical `$dynamicAnchor` registrations too.
       let targetResourceURL =
         (schema.schema as? ObjectSchema)?.uri?.withoutFragment ?? refURL.withoutFragment ?? refURL
-      let isBookended: Bool
-      if frozen, let catalog = context.frozenDiagnosticCatalog {
-        isBookended = catalog.dynamicAnchors[targetResourceURL]?[fragment] != nil
-      } else {
-        isBookended = context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
-      }
+      let isBookended = context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
       if isBookended {
         for scope in context.dynamicScopes {
           if let entry = scope[fragment] {
@@ -292,12 +304,6 @@ struct ReferenceResolver {
               pointer: entry.pointer,
               baseURI: entry.baseURI
             )
-            if frozen {
-              guard let target = context.frozenDynamicTarget(for: key) else {
-                throw ReferenceResolverError.unresolvedReference(refURL)
-              }
-              return target
-            }
             if let cached = context.dynamicTarget(for: key) {
               return escaping ? cached.retainingContext() : cached
             }

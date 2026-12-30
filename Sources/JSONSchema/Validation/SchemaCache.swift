@@ -111,6 +111,12 @@ struct SchemaCache: Sendable {
     return graph.keywordLocation(for: id, name: name)
   }
 
+  func frozenDynamicScopes() -> [Context.DynamicScope]? {
+    guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
+    else { return nil }
+    return graph.dynamicScopes(for: id)
+  }
+
   func frozenSelfLocation() -> URL?? {
     guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
     else { return nil }
