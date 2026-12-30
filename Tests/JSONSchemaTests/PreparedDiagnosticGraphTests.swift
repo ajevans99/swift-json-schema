@@ -1,0 +1,180 @@
+import Foundation
+import Testing
+
+@testable import JSONSchema
+
+func withoutPackageLocks<T>(_ operation: () throws -> T) rethrows -> T {
+  #if DEBUG
+    try LockAcquisitionProbe.$observe.withValue(
+      {
+        Issue.record("Prepared diagnostic evaluation acquired a package lock")
+      },
+      operation: operation
+    )
+  #else
+    try operation()
+  #endif
+}
+
+struct PreparedDiagnosticGraphTests {
+  private struct AnnotationSnapshot: Equatable {
+    let keyword: String
+    let schemaLocation: JSONPointer
+    let absoluteSchemaLocation: URL?
+    let instanceLocation: JSONPointer
+    let value: JSONValue
+
+    init(_ annotation: any AnyAnnotation) {
+      keyword = annotation.keyword
+      schemaLocation = annotation.schemaLocation
+      absoluteSchemaLocation = annotation.absoluteSchemaLocation
+      instanceLocation = annotation.instanceLocation
+      value = annotation.jsonValue
+    }
+  }
+
+  private func annotations(_ result: ValidationResult) -> [AnnotationSnapshot] {
+    (result.annotations ?? []).map(AnnotationSnapshot.init)
+  }
+
+  @Test func lockProbeObservesLegacyAcquisition() {
+    #if DEBUG
+      let observed = LockIsolated(0)
+      LockAcquisitionProbe.$observe.withValue(
+        {
+          // Observation is suppressed while updating the test-only witness.
+          LockAcquisitionProbe.$observe.withValue(nil) {
+            observed.withLock { $0 += 1 }
+          }
+        },
+        operation: {
+          LockIsolated(1).read { value in #expect(value == 1) }
+        }
+      )
+      #expect(observed.read { $0 } == 1)
+    #endif
+  }
+
+  @Test(arguments: [
+    "true", "false",
+    #"{"type":"number","minimum":5,"title":"number"}"#,
+    #"{"properties":{"key":{"type":"string","pattern":"^a","title":"Name"}},"required":["key"],"unevaluatedProperties":false}"#,
+    #"{"contains":{"type":"integer"},"minContains":1,"maxContains":2,"unevaluatedItems":false}"#,
+    #"{"allOf":[{"properties":{"a":{"type":"integer"}}},{"properties":{"b":{"type":"string"}}}],"unevaluatedProperties":false}"#,
+    #"{"$id":"https://example.test/root","properties":{"child":{"$id":"child","properties":{"name":{"title":"Name","type":"string"}}}},"x-unknown":7}"#,
+  ])
+  func referenceFreeDetailedOutputHasNoPackageLock(schemaText: String) throws {
+    let raw = try JSONValue.parse(schemaText)
+    let validator = try Validator.compile(raw)
+    let legacy = try Schema(rawSchema: raw, context: .init(dialect: .draft2020_12))
+    #expect(validator.hasLockFreeDiagnostics)
+    let inputs: [JSONValue] = [
+      3, 6, "string", ["key": "abc"], ["key": 1], ["child": ["name": 3]],
+      ["child": ["name": "name"]], ["a": 1, "b": "s"], [1, 2], [1, "x"], [:],
+    ]
+    for input in inputs {
+      let expected = legacy.validate(input, at: "/payload")
+      let actual = withoutPackageLocks { validator.validate(input, at: "/payload") }
+      #expect(actual == expected)
+      #expect(annotations(actual) == annotations(expected))
+      #expect(
+        try actual.renderedOutput(level: .verbose) == expected.renderedOutput(level: .verbose)
+      )
+      let rendered = try withoutPackageLocks {
+        try validator.validate(input, at: "/payload", output: .verbose)
+      }
+      #expect(try rendered == expected.renderedOutput(level: .verbose))
+      #expect(withoutPackageLocks { validator.isValid(input) } == expected.isValid)
+    }
+  }
+
+  @Test func frozenStaticReferenceGraphUsesResolvedNodeIDs() async throws {
+    let raw = try JSONValue.parse(
+      ##"""
+      {
+        "$id":"https://example.test/catalog",
+        "$defs":{
+          "value":{"type":"integer","minimum":1,"title":"Value"},
+          "record":{"properties":{"x":{"$ref":"#/$defs/value"}},"required":["x"]}
+        },
+        "items":{"$ref":"#/$defs/record"}
+      }
+      """##
+    )
+    let validator = try Validator.compile(raw)
+    let legacy = try Schema(rawSchema: raw, context: .init(dialect: .draft2020_12))
+    let inputs: [JSONValue] = [[], [["x": 1]], [["x": 0]], [["x": "1"]], [[:]]]
+    let expected = inputs.map { legacy.validate($0) }
+    let output = try expected.map { try $0.renderedOutput(level: .verbose) }
+    #expect(validator.hasPreparedDecisionPlan)
+    #expect(validator.hasLockFreeDiagnostics)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for worker in 0 ..< 12 {
+        group.addTask { () throws -> Void in
+          for iteration in 0 ..< 12 {
+            let index = (worker + iteration) % inputs.count
+            let actual = withoutPackageLocks { validator.validate(inputs[index]) }
+            #expect(actual == expected[index])
+            #expect(annotations(actual) == annotations(expected[index]))
+            let rendered = try withoutPackageLocks {
+              try validator.validate(inputs[index], output: .verbose)
+            }
+            #expect(rendered == output[index])
+            #expect(
+              withoutPackageLocks { validator.isValid(inputs[index]) } == expected[index].isValid
+            )
+          }
+        }
+      }
+      try await group.waitForAll()
+    }
+  }
+
+  private struct NestedFormat: FormatValidator {
+    let nested: Validator
+    let formatName = "nested"
+    func validate(_ value: String) -> Bool { nested.validate(.string(value)).isValid }
+  }
+
+  @Test func nestedValidatorTemporarilyUsesItsOwnFrozenCatalog() throws {
+    let nested = try Validator.compile(
+      schemaText: #"{"$id":"https://example.test/nested","pattern":"^yes$"}"#
+    )
+    let raw = try JSONValue.parse(
+      #"{"$id":"https://example.test/outer","type":"string","format":"nested","title":"Outer"}"#
+    )
+    let format = NestedFormat(nested: nested)
+    let validator = try Validator.compile(raw, formatValidators: [format])
+    let legacy = try Schema(
+      rawSchema: raw,
+      context: .init(dialect: .draft2020_12, formatValidators: [format])
+    )
+    #expect(validator.hasLockFreeDiagnostics)
+    let inputs: [JSONValue] = ["yes", "no", 3]
+    for input in inputs {
+      let expected = legacy.validate(input)
+      let actual = withoutPackageLocks { validator.validate(input) }
+      #expect(actual == expected)
+      #expect(annotations(actual) == annotations(expected))
+    }
+  }
+
+  @Test func incompleteAndDynamicReferenceGraphsAreNotAdmitted() throws {
+    let loop = try Validator.compile(schemaText: ##"{"$ref":"#"}"##)
+    let unresolved = try Validator.compile(schemaText: ##"{"$ref":"#/$defs/unknown"}"##)
+    let dynamic = try Validator.compile(
+      schemaText: ##"{"$dynamicAnchor":"node","properties":{"next":{"$dynamicRef":"#node"}}}"##
+    )
+    #expect(!loop.hasLockFreeDiagnostics)
+    #expect(!unresolved.hasLockFreeDiagnostics)
+    #expect(!dynamic.hasLockFreeDiagnostics)
+    #expect(!loop.validate(1).isEvaluationComplete)
+    let unresolvedResult = unresolved.validate(1)
+    #expect(!unresolvedResult.isValid)
+    #expect(unresolvedResult.errors?.first?.keyword == "$ref")
+    // Preserve the existing deferred-reference error contract.
+    let legacy = try Schema(instance: ##"{"$ref":"#/$defs/unknown"}"##)
+    #expect(unresolvedResult == legacy.validate(1))
+    #expect(dynamic.validate(["next": [:]]).isValid)
+  }
+}

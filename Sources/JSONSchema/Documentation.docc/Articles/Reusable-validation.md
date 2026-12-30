@@ -51,6 +51,15 @@ diagnostics. `validate(_:)` returns a ``ValidationResult``, including errors,
 annotations and instance/schema locations. The two entry points share one
 public validity contract; internal optimized paths are implementation details.
 
+The complete diagnostic evaluator now also has an immutable resource-snapshot
+path. Reference-free schemas and the certified acyclic local-definition graph
+can compute errors, annotations, and output without acquiring package-owned
+locks during validation. Compilation, ordinary legacy contexts, and reference
+graphs that require dynamic, recursive, external, or deferred resolution still
+use the existing synchronized preparation and reference machinery. This is a
+step toward a fully immutable compiled evaluator, not a guarantee about locks
+used by the Swift runtime, Foundation, or application-provided format validators.
+
 Use the result when the distinction between an instance constraint mismatch
 and an incomplete evaluation matters:
 

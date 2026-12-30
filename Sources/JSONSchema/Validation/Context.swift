@@ -101,6 +101,33 @@ public final class Context: Sendable {
 
   @TaskLocal private static var activeReference: ReferenceFrame?
 
+  // Only immutable values are bound to this synchronous evaluation. The
+  // identity check prevents a nested legacy or unrelated validator call from
+  // borrowing a catalog that does not belong to its resource graph.
+  @TaskLocal static var preparedDiagnostics: PreparedDiagnosticGraph?
+
+  var preparedResourceIdentity: PreparedResourceIdentity? { storage.preparedResourceIdentity }
+
+  var frozenDiagnosticCatalog: ResourceCatalog? {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
+    else { return nil }
+    return graph.catalog(for: identity)
+  }
+
+  var isFrozenDiagnosticEvaluation: Bool {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
+    else { return false }
+    return graph.contains(identity)
+  }
+
+  func frozenReference(for url: URL) -> Schema? {
+    Self.preparedDiagnostics?.target(for: url)
+  }
+
+  func diagnosticCatalogSnapshot() -> ResourceCatalog {
+    registry.read { $0.catalog }
+  }
+
   /// Runs `operation` with `target` recorded as an active reference, or returns `nil`
   /// if following it would repeat an evaluation that is still in progress.
   ///
@@ -250,6 +277,7 @@ public final class Context: Sendable {
     let remotes: ConfigurationCell<[String: JSONValue]>
     let formats: ConfigurationCell<[String: any FormatValidator]>
     let preparesDecisionPlan: Bool
+    let preparedResourceIdentity: PreparedResourceIdentity?
 
     init(
       remotes: [String: JSONValue],
@@ -262,6 +290,7 @@ public final class Context: Sendable {
         Registry(catalog: ResourceCatalog(collectsResourceIdentities: collectsResourceIdentities))
       )
       let frozen = preparesDecisionPlan || collectsResourceIdentities
+      self.preparedResourceIdentity = frozen ? PreparedResourceIdentity() : nil
       self.remotes = ConfigurationCell(remotes, frozen: frozen)
       self.formats = ConfigurationCell(
         Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) }),

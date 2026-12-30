@@ -218,9 +218,12 @@ package struct BooleanSchema: ValidatableSchema {
   }
 
   package func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
-    let absoluteLocation = cache.selfLocation {
-      context.absoluteLocation(for: self.location, relativeTo: documentURL)
-    }
+    let absoluteLocation =
+      context.isFrozenDiagnosticEvaluation
+      ? context.absoluteLocation(for: self.location, relativeTo: documentURL)
+      : cache.selfLocation {
+        context.absoluteLocation(for: self.location, relativeTo: documentURL)
+      }
     return ValidationResult(
       valid: schemaValue,
       keywordLocation: self.location,
@@ -501,7 +504,7 @@ package struct ObjectSchema: ValidatableSchema {
     // A prepared decision plan certifies that every descendant is independent
     // of dynamic scope and custom format callbacks. The full diagnostic path
     // still runs all keywords, but need not consult the mutable anchor cache.
-    if decisionPlan != nil {
+    if decisionPlan != nil || context.isFrozenDiagnosticEvaluation {
       return validateKeywords(instance, at: location, annotations: &annotations)
     }
 
@@ -652,9 +655,7 @@ package struct ObjectSchema: ValidatableSchema {
       keywordLocation: self.location,
       absoluteKeywordLocation: context.preparesDecisionPlan
         ? preparedAbsoluteLocation
-        : cache.selfLocation {
-          context.absoluteLocation(for: self.location, relativeTo: baseURIForAbsoluteLocation())
-        },
+        : selfAbsoluteLocation(),
       instanceLocation: location,
       errors: errors.isEmpty ? nil : errors,
       evaluationErrors: evaluationErrors.isEmpty ? nil : evaluationErrors,
@@ -670,8 +671,20 @@ package struct ObjectSchema: ValidatableSchema {
     uri ?? documentURL
   }
 
+  private func selfAbsoluteLocation() -> URL? {
+    if context.isFrozenDiagnosticEvaluation {
+      return context.absoluteLocation(for: location, relativeTo: baseURIForAbsoluteLocation())
+    }
+    return cache.selfLocation {
+      context.absoluteLocation(for: location, relativeTo: baseURIForAbsoluteLocation())
+    }
+  }
+
   private func absoluteKeywordLocation(for keywordName: String) -> URL? {
-    cache.errorLocation(named: keywordName) {
+    if context.isFrozenDiagnosticEvaluation {
+      return absoluteKeywordLocation(forPointer: location.appending(.key(keywordName)))
+    }
+    return cache.errorLocation(named: keywordName) {
       absoluteKeywordLocation(forPointer: self.location.appending(.key(keywordName)))
     }
   }

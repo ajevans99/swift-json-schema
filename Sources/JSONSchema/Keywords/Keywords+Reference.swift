@@ -257,6 +257,17 @@ struct ReferenceResolver {
   func resolveSchema(isDynamic: Bool, escaping: Bool = true) throws -> Schema {
     let refURL = try referenceURL()
 
+    // A certified static reference graph binds reachable targets during
+    // preparation. Never consult or mutate the shared resolver caches while
+    // evaluating it. An unexpected missing edge is an operational error,
+    // not a silent fallback that would violate the admission contract.
+    if context.isFrozenDiagnosticEvaluation {
+      guard !isDynamic, let target = context.frozenReference(for: refURL) else {
+        throw ReferenceResolverError.unresolvedReference(refURL)
+      }
+      return target
+    }
+
     // Share only the static target; dynamic overrides depend on the current evaluation.
     let schema = try initialTarget(for: refURL, escaping: escaping)
 

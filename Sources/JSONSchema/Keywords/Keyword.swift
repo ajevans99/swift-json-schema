@@ -40,7 +40,9 @@ package struct KeywordContext {
 
 extension KeywordContext {
   func absoluteKeywordLocation() -> URL? {
-    guard let locations, case .key(let name)? = location.path.last else {
+    guard !context.isFrozenDiagnosticEvaluation, let locations,
+      case .key(let name)? = location.path.last
+    else {
       return computeAbsoluteKeywordLocation(for: location)
     }
     return locations.keywordLocation(named: name.rawValue) {
@@ -50,7 +52,7 @@ extension KeywordContext {
 
   /// The absolute location of another keyword in the same schema object.
   func absoluteSiblingKeywordLocation(named name: String) -> URL? {
-    guard let locations else {
+    guard !context.isFrozenDiagnosticEvaluation, let locations else {
       return computeAbsoluteKeywordLocation(for: siblingLocation(named: name))
     }
     return locations.keywordLocation(named: name) {
@@ -72,7 +74,14 @@ extension Context {
   /// resource, while keywordLocation retains the physical document pointer.
   func absoluteLocation(for pointer: JSONPointer, relativeTo baseURI: URL) -> URL? {
     let resource = baseURI.withoutFragment ?? baseURI
-    let resourceRoot = pointer.isRoot ? .init() : identifierRegistry[resource]?.pointer ?? .init()
+    let resourceRoot: JSONPointer
+    if pointer.isRoot {
+      resourceRoot = .init()
+    } else if let frozenDiagnosticCatalog {
+      resourceRoot = frozenDiagnosticCatalog.identifiers[resource]?.pointer ?? .init()
+    } else {
+      resourceRoot = identifierRegistry[resource]?.pointer ?? .init()
+    }
     return pointer.relative(toBase: resourceRoot).absoluteLocation(relativeTo: resource)
   }
 }

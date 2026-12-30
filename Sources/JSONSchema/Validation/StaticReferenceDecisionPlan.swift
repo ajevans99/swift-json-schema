@@ -7,6 +7,7 @@ import Foundation
 struct StaticReferenceDecisionPlan: Sendable {
   private let root: DecisionPlan
   private let definitions: [DecisionPlan]
+  let diagnostics: PreparedDiagnosticGraph
 
   init?(schema: Schema, baseURI: URL) {
     guard let rootObject = schema.schema as? ObjectSchema,
@@ -161,8 +162,16 @@ struct StaticReferenceDecisionPlan: Sendable {
     }
     for index in rootEdges where prepareDefinition(index) == nil { return nil }
 
+    guard
+      let diagnostics = PreparedDiagnosticGraph(
+        root: schema,
+        targets: targets,
+        referenceIDs: resolvedURLs
+      )
+    else { return nil }
     self.root = root
     self.definitions = definitions
+    self.diagnostics = diagnostics
   }
 
   func accepts(_ instance: JSONValue) -> Bool {

@@ -114,7 +114,17 @@ struct JSONSchemaTestSuite {
       guard !caseSkipped else { continue }
 
       let validationResult = schema.validate(testCase.data)
-      if validator.hasPreparedDecisionPlan {
+      if validator.hasLockFreeDiagnostics {
+        let (valid, preparedResult) = withoutPackageLocks {
+          (validator.isValid(testCase.data), validator.validate(testCase.data))
+        }
+        #expect(valid == validationResult.isValid)
+        #expect(preparedResult == validationResult)
+        #expect(
+          try preparedResult.renderedOutput(level: .verbose)
+            == validationResult.renderedOutput(level: .verbose)
+        )
+      } else if validator.hasPreparedDecisionPlan {
         #expect(validator.isValid(testCase.data) == validationResult.isValid)
         let preparedResult = validator.validate(testCase.data)
         #expect(
@@ -124,10 +134,14 @@ struct JSONSchemaTestSuite {
       }
 
       if let localValidator, localValidator.hasPreparedDecisionPlan {
-        #expect(localValidator.isValid(testCase.data) == testCase.valid)
-        #expect(localValidator.validate(testCase.data).isValid == testCase.valid)
+        #expect(localValidator.hasLockFreeDiagnostics)
+        let (valid, preparedResult) = withoutPackageLocks {
+          (localValidator.isValid(testCase.data), localValidator.validate(testCase.data))
+        }
+        #expect(valid == testCase.valid)
+        #expect(preparedResult.isValid == testCase.valid)
         #expect(
-          try localValidator.validate(testCase.data).renderedOutput(level: .verbose)
+          try preparedResult.renderedOutput(level: .verbose)
             == validationResult.renderedOutput(level: .verbose)
         )
       }
