@@ -180,6 +180,7 @@ enum ReferenceResolverError: Error, CustomStringConvertible {
   case invalidReferenceURI(String)
   case metaSchemaLoadFailed(Error)
   case unresolvedReference(URL)
+  case ambiguousResource(URL)
 
   var description: String {
     switch self {
@@ -189,6 +190,8 @@ enum ReferenceResolverError: Error, CustomStringConvertible {
       return "Failed to load metaschema: \(error)"
     case .unresolvedReference(let url):
       return "Unable to resolve $ref '\(url.absoluteString)'"
+    case .ambiguousResource(let url):
+      return "Ambiguous schema resource ID '\(url.absoluteString)'"
     }
   }
 }
@@ -339,6 +342,9 @@ struct ReferenceResolver {
 
   private func fetchSchema(for referenceURL: URL) throws -> Schema {
     if let meta = try loadMetaSchemaIfNeeded(referenceURL) { return meta }
+    guard !context.isAmbiguousResource(referenceURL) else {
+      throw ReferenceResolverError.ambiguousResource(referenceURL)
+    }
     if let cached = cachedSchema(for: referenceURL) { return cached }
     if let identified = try resolveIdentifier(for: referenceURL) { return identified }
     if let remote = try loadRemoteSchema(for: referenceURL) { return remote }
