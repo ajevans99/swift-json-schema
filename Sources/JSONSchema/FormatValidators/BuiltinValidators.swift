@@ -117,24 +117,81 @@ private struct RFC3339Reader {
 
 public struct EmailFormatValidator: FormatValidator {
   public let formatName = "email"
-  nonisolated(unsafe) private static let regex = try! Regex(#"^[^@\s]+@[^@\s]+\.[^@\s]+$"#)
-  public func validate(_ value: String) -> Bool { value.firstMatch(of: Self.regex) != nil }
+
+  public func validate(_ value: String) -> Bool {
+    // Preserve the existing permissive shape: nonempty local part, one @,
+    // and a dot with a character on either side in the domain. This is not
+    // an RFC 5322 parser. Iterate graphemes like the previous Swift Regex.
+    var hasLocalPart = false
+    var sawAt = false
+    var hasDomainPrefix = false
+    var sawInnerDot = false
+    var hasDomainSuffix = false
+    for character in value {
+      guard !character.isWhitespace else { return false }
+      if character == "@" {
+        guard hasLocalPart, !sawAt else { return false }
+        sawAt = true
+      } else if sawAt {
+        if sawInnerDot { hasDomainSuffix = true }
+        if character == ".", hasDomainPrefix { sawInnerDot = true }
+        hasDomainPrefix = true
+      } else {
+        hasLocalPart = true
+      }
+    }
+    return sawAt && hasDomainSuffix
+  }
 }
 
 public struct HostnameFormatValidator: FormatValidator {
   public let formatName = "hostname"
-  nonisolated(unsafe) private static let regex = try! Regex(
-    #"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*$"#
-  )
-  public func validate(_ value: String) -> Bool { value.firstMatch(of: Self.regex) != nil }
+
+  public func validate(_ value: String) -> Bool {
+    var labelLength = 0
+    var endsInHyphen = false
+    for byte in value.utf8 {
+      switch byte {
+      case 48 ... 57, 65 ... 90, 97 ... 122:
+        labelLength += 1
+        endsInHyphen = false
+      case 45:
+        guard labelLength > 0 else { return false }
+        labelLength += 1
+        endsInHyphen = true
+      case 46:
+        guard labelLength > 0, !endsInHyphen else { return false }
+        labelLength = 0
+      default:
+        return false
+      }
+      guard labelLength <= 63 else { return false }
+    }
+    return labelLength > 0 && !endsInHyphen
+  }
 }
 
 public struct IPv4FormatValidator: FormatValidator {
   public let formatName = "ipv4"
-  nonisolated(unsafe) private static let regex = try! Regex(
-    #"^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$"#
-  )
-  public func validate(_ value: String) -> Bool { value.firstMatch(of: Self.regex) != nil }
+
+  public func validate(_ value: String) -> Bool { Self.isValidAddress(value[...]) }
+
+  // The RFC 3986 dec-octet grammar is ASCII only. Reuse this implementation
+  // for both a standalone IPv4 address and an IPv6 dotted-decimal tail.
+  fileprivate static func isValidAddress(_ value: Substring) -> Bool {
+    let octets = value.split(separator: ".", omittingEmptySubsequences: false)
+    return octets.count == 4
+      && octets.allSatisfy { octet in
+        guard
+          (1 ... 3).contains(octet.utf8.count),
+          octet.utf8.allSatisfy({ (48 ... 57).contains($0) }),
+          octet.utf8.count == 1 || octet.first != "0",
+          let number = Int(octet),
+          number <= 255
+        else { return false }
+        return true
+      }
+  }
 }
 
 public struct IPv6FormatValidator: FormatValidator {
@@ -155,7 +212,7 @@ public struct IPv6FormatValidator: FormatValidator {
           guard
             sectionIndex == sections.count - 1,
             groupIndex == groups.count - 1,
-            Self.isIPv4Tail(group)
+            IPv4FormatValidator.isValidAddress(group)
           else { return false }
           hextetCount += 2
         } else {
@@ -172,21 +229,6 @@ public struct IPv6FormatValidator: FormatValidator {
 
     // Compression must replace at least one of the eight 16-bit groups.
     return sections.count == 2 ? hextetCount < 8 : hextetCount == 8
-  }
-
-  private static func isIPv4Tail(_ value: Substring) -> Bool {
-    let octets = value.split(separator: ".", omittingEmptySubsequences: false)
-    return octets.count == 4
-      && octets.allSatisfy { octet in
-        guard
-          (1 ... 3).contains(octet.utf8.count),
-          octet.utf8.allSatisfy({ (48 ... 57).contains($0) }),
-          octet.utf8.count == 1 || octet.first != "0",
-          let number = Int(octet),
-          number <= 255
-        else { return false }
-        return true
-      }
   }
 }
 
