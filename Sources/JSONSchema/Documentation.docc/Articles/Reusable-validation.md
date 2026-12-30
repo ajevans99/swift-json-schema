@@ -52,13 +52,13 @@ annotations and instance/schema locations. The two entry points share one
 public validity contract; internal optimized paths are implementation details.
 
 The complete diagnostic evaluator also has an immutable resource-snapshot
-path. Reference-free schemas and certified local JSON Pointer graphs can compute
-errors, annotations, and output without acquiring package-owned locks during
-validation. This includes productive recursion, nonprogressing reference loops,
-and local reference failures bound during preparation and reported only when
-reached. Compilation, ordinary legacy contexts, and reference graphs whose
-dynamic anchors, named anchors, external resources or embedded identities are
-not yet admitted still use synchronized preparation and reference machinery.
+path. Reference-free schemas and certified single-resource graphs can compute errors,
+annotations, and output without acquiring package-owned locks during validation.
+This includes local JSON Pointer and named references, productive recursion,
+nonprogressing loops, deferred local failures, and dynamic bookends and scope
+within an admitted resource. Compilation, ordinary legacy contexts, and graphs
+with external resources, embedded resource identities, or unsupported scope
+shapes still use synchronized preparation and reference machinery.
 This is a step toward a fully immutable compiled evaluator, not a guarantee
 about locks used by the Swift runtime, Foundation, or application-provided format
 validators.

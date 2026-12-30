@@ -552,7 +552,9 @@ package struct ObjectSchema: ValidatableSchema {
     // A prepared decision plan certifies that every descendant is independent
     // of dynamic scope and custom format callbacks. The full diagnostic path
     // still runs all keywords, but need not consult the mutable anchor cache.
-    if decisionPlan != nil || context.isFrozenDiagnosticEvaluation {
+    if decisionPlan != nil
+      || (context.isFrozenDiagnosticEvaluation && !context.frozenGraphUsesDynamicScopes)
+    {
       return validateKeywords(instance, at: location, annotations: &annotations)
     }
 
@@ -571,12 +573,23 @@ package struct ObjectSchema: ValidatableSchema {
     // We deliberately do NOT fall back to a fragment-bearing `uri`, because
     // `documentDynamicAnchors` is keyed on resource URLs without fragments
     // and a fragment-bearing key would silently miss every anchor.
-    let resourceScope = cache.resourceAnchorScope(version: context.dynamicAnchorVersion) {
+    let resourceScope: Context.DynamicScope
+    if let catalog = context.frozenDiagnosticCatalog {
       let resourceURL = uri?.withoutFragment ?? documentURL
-      return (context.documentDynamicAnchors[resourceURL] ?? [:])
+      resourceScope =
+        context.frozenDynamicScope(resource: resourceURL, document: documentURL)
+        ?? (catalog.dynamicAnchors[resourceURL] ?? [:])
         .mapValues {
           (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
         }
+    } else {
+      resourceScope = cache.resourceAnchorScope(version: context.dynamicAnchorVersion) {
+        let resourceURL = uri?.withoutFragment ?? documentURL
+        return (context.documentDynamicAnchors[resourceURL] ?? [:])
+          .mapValues {
+            (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
+          }
+      }
     }
 
     // Empty scopes cannot satisfy a lookup, so they are not worth a frame.

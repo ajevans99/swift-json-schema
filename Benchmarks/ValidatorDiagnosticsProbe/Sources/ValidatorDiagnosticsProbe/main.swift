@@ -71,3 +71,20 @@ let schema = try JSONValue.parse(
 let valid = JSONValue.array(Array(repeating: ["x": 1], count: 12))
 let invalid = JSONValue.array(Array(repeating: ["x": 0], count: 12))
 try test(name: "static-reference-12", schema: schema, valid: valid, invalid: invalid)
+
+let dynamicSchema = try JSONValue.parse(
+  ##"{"$id":"https://benchmarks.example/dynamic-tree","$dynamicAnchor":"node","type":"object","required":["value"],"properties":{"value":{"type":"integer"},"next":{"$dynamicRef":"#node"}}}"##
+)
+func chain(invalid: Bool) -> JSONValue {
+  var node: JSONValue = ["value": invalid ? "wrong" : 0]
+  for i in 1 ..< 12 {
+    node = ["value": .integer(i), "next": node]
+  }
+  return node
+}
+try test(
+  name: "local-dynamic-12",
+  schema: dynamicSchema,
+  valid: chain(invalid: false),
+  invalid: chain(invalid: true)
+)

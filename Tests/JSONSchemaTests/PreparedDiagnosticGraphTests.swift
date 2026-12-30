@@ -241,6 +241,59 @@ struct PreparedDiagnosticGraphTests {
     #endif
   }
 
+  @Test(arguments: [
+    ##"{"$id":"https://example.test/tree","$dynamicAnchor":"node","properties":{"value":{"type":"integer"},"next":{"$dynamicRef":"#node"}}}"##,
+    ##"{"$defs":{"value":{"$anchor":"value","type":"integer"}},"$dynamicRef":"#value"}"##,
+    ##"{"$defs":{"value":{"$anchor":"value","type":"integer"}},"$ref":"#value"}"##,
+    ##"{"$defs":{"item":{"$dynamicAnchor":"value","type":"integer"}},"$dynamicRef":"#value"}"##,
+    ##"{"$dynamicAnchor":"node","$dynamicRef":"#node"}"##,
+  ])
+  func localNamedAndDynamicBookendsMatchLegacyWithoutLocks(source: String) async throws {
+    let validator = try Validator.compile(schemaText: source)
+    let legacy = try Schema(instance: source)
+    #expect(validator.hasBoundReferenceDiagnostics)
+    let inputs: [JSONValue] = [
+      1, "wrong", [:], ["value": 1, "next": ["value": 2]],
+      ["next": ["value": "wrong"]], ["value": "wrong"],
+    ]
+    let expected = inputs.map { legacy.validate($0) }
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for worker in 0 ..< 8 {
+        group.addTask { () throws -> Void in
+          for iteration in 0 ..< 8 {
+            let index = (worker + iteration) % inputs.count
+            let actual = withoutPackageLocks { validator.validate(inputs[index]) }
+            #expect(actual == expected[index])
+            #expect(annotations(actual) == annotations(expected[index]))
+            #expect(
+              try actual.renderedOutput(level: .verbose)
+                == expected[index].renderedOutput(level: .verbose)
+            )
+            #expect(
+              withoutPackageLocks { validator.isValid(inputs[index]) } == expected[index].isValid
+            )
+          }
+        }
+      }
+      try await group.waitForAll()
+    }
+  }
+
+  @Test func rebasingRelativeRootDynamicIdentifierIsNotAdmitted() throws {
+    let raw = try JSONValue.parse(
+      ##"{"$id":"relative/tree","$dynamicAnchor":"node","properties":{"next":{"$dynamicRef":"#node"}}}"##
+    )
+    let baseURI = URL(string: "https://example.test/root")!
+    let validator = try Validator.compile(raw, baseURI: baseURI)
+    let legacy = try Schema(
+      rawSchema: raw,
+      context: .init(dialect: .draft2020_12),
+      baseURI: baseURI
+    )
+    #expect(!validator.hasLockFreeDiagnostics)
+    #expect(validator.validate(["next": [:]]) == legacy.validate(["next": [:]]))
+  }
+
   @Test func boundReferenceFailuresAndLoopsPreserveOperationalSemantics() throws {
     let loop = try Validator.compile(schemaText: ##"{"$ref":"#"}"##)
     let unresolved = try Validator.compile(schemaText: ##"{"$ref":"#/$defs/unknown"}"##)
@@ -249,7 +302,7 @@ struct PreparedDiagnosticGraphTests {
     )
     #expect(loop.hasLockFreeDiagnostics)
     #expect(unresolved.hasLockFreeDiagnostics)
-    #expect(!dynamic.hasLockFreeDiagnostics)
+    #expect(dynamic.hasLockFreeDiagnostics)
     #expect(!withoutPackageLocks { loop.validate(1) }.isEvaluationComplete)
     let unresolvedResult = withoutPackageLocks { unresolved.validate(1) }
     #expect(!unresolvedResult.isValid)
@@ -257,6 +310,11 @@ struct PreparedDiagnosticGraphTests {
     // Preserve the existing deferred-reference error contract.
     let legacy = try Schema(instance: ##"{"$ref":"#/$defs/unknown"}"##)
     #expect(unresolvedResult == legacy.validate(1))
-    #expect(dynamic.validate(["next": [:]]).isValid)
+    #expect(withoutPackageLocks { dynamic.validate(["next": [:]]) }.isValid)
+    let embedded = try Validator.compile(
+      schemaText:
+        ##"{"$id":"https://example.test/root","$dynamicAnchor":"node","properties":{"next":{"$id":"child","$dynamicRef":"#node"}}}"##
+    )
+    #expect(!embedded.hasLockFreeDiagnostics)
   }
 }

@@ -257,17 +257,13 @@ struct ReferenceResolver {
   func resolveSchema(isDynamic: Bool, escaping: Bool = true) throws -> Schema {
     let refURL = try referenceURL()
 
-    // A certified static reference graph binds reachable targets during
-    // preparation. Never consult or mutate the shared resolver caches while
-    // evaluating it. An unexpected missing edge is an operational error,
-    // not a silent fallback that would violate the admission contract.
-    if context.isFrozenDiagnosticEvaluation {
-      guard !isDynamic else { throw ReferenceResolverError.unresolvedReference(refURL) }
-      return try context.frozenReference(for: refURL)
-    }
-
-    // Share only the static target; dynamic overrides depend on the current evaluation.
-    let schema = try initialTarget(for: refURL, escaping: escaping)
+    // A certified reference graph binds initial targets during preparation.
+    // Dynamic overrides below still depend on this invocation's scope.
+    let frozen = context.isFrozenDiagnosticEvaluation
+    let schema =
+      try frozen
+      ? context.frozenReference(for: refURL)
+      : initialTarget(for: refURL, escaping: escaping)
 
     if isDynamic, let fragment = refURL.fragment, !fragment.isEmpty {
       // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
@@ -281,8 +277,12 @@ struct ReferenceResolver {
       // canonical `$dynamicAnchor` registrations too.
       let targetResourceURL =
         (schema.schema as? ObjectSchema)?.uri?.withoutFragment ?? refURL.withoutFragment ?? refURL
-      let isBookended =
-        context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
+      let isBookended: Bool
+      if frozen, let catalog = context.frozenDiagnosticCatalog {
+        isBookended = catalog.dynamicAnchors[targetResourceURL]?[fragment] != nil
+      } else {
+        isBookended = context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
+      }
       if isBookended {
         for scope in context.dynamicScopes {
           if let entry = scope[fragment] {
@@ -292,6 +292,12 @@ struct ReferenceResolver {
               pointer: entry.pointer,
               baseURI: entry.baseURI
             )
+            if frozen {
+              guard let target = context.frozenDynamicTarget(for: key) else {
+                throw ReferenceResolverError.unresolvedReference(refURL)
+              }
+              return target
+            }
             if let cached = context.dynamicTarget(for: key) {
               return escaping ? cached.retainingContext() : cached
             }

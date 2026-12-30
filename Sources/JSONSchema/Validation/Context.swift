@@ -120,6 +120,21 @@ public final class Context: Sendable {
     return graph.contains(identity)
   }
 
+  var frozenGraphUsesDynamicScopes: Bool {
+    guard isFrozenDiagnosticEvaluation else { return false }
+    return Self.preparedDiagnostics?.usesDynamicScopes == true
+  }
+
+  func frozenDynamicScope(resource: URL, document: URL) -> DynamicScope? {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
+    else { return nil }
+    return graph.dynamicScope(for: identity, resource: resource, document: document)
+  }
+
+  func frozenDynamicTarget(for key: DynamicTargetKey) -> Schema? {
+    Self.preparedDiagnostics?.dynamicTarget(for: key)
+  }
+
   func frozenReference(for url: URL) throws(ValidationIssue) -> Schema {
     guard let graph = Self.preparedDiagnostics else {
       throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description)

@@ -65,9 +65,15 @@ struct PreparedLocations: Sendable {
 
 /// Post-preparation resource metadata and statically bound references used
 /// by the complete diagnostic evaluator. This is intentionally an admission
-/// boundary: dynamic and uncertified reference graphs
-/// still use the legacy reference evaluator until their semantics are frozen.
+/// boundary: uncertified resource and reference graphs still use the legacy
+/// evaluator until their identities and scopes can be frozen.
 struct PreparedDiagnosticGraph: Sendable {
+  private struct DynamicScopeKey: Hashable, Sendable {
+    let identity: PreparedResourceIdentity
+    let resource: URL
+    let document: URL
+  }
+
   /// Immutable reference storage keeps the task-local handle one word even
   /// for large plans. It has no mutation API or unchecked Sendable conformance.
   private final class Storage: Sendable {
@@ -76,6 +82,9 @@ struct PreparedDiagnosticGraph: Sendable {
     let targets: [Int: Schema]
     let referenceIDs: [URL: Int]
     let failures: [URL: ValidationIssue]
+    let dynamicTargets: [Context.DynamicTargetKey: Schema]
+    let usesDynamicScopes: Bool
+    let dynamicScopes: [DynamicScopeKey: Context.DynamicScope]
     let locations: [PreparedLocationIdentity: PreparedLocations]
 
     init(
@@ -84,6 +93,9 @@ struct PreparedDiagnosticGraph: Sendable {
       targets: [Int: Schema],
       referenceIDs: [URL: Int],
       failures: [URL: ValidationIssue],
+      dynamicTargets: [Context.DynamicTargetKey: Schema],
+      usesDynamicScopes: Bool,
+      dynamicScopes: [DynamicScopeKey: Context.DynamicScope],
       locations: [PreparedLocationIdentity: PreparedLocations]
     ) {
       self.root = root
@@ -91,6 +103,9 @@ struct PreparedDiagnosticGraph: Sendable {
       self.targets = targets
       self.referenceIDs = referenceIDs
       self.failures = failures
+      self.dynamicTargets = dynamicTargets
+      self.usesDynamicScopes = usesDynamicScopes
+      self.dynamicScopes = dynamicScopes
       self.locations = locations
     }
   }
@@ -101,10 +116,13 @@ struct PreparedDiagnosticGraph: Sendable {
     root: Schema,
     targets: [Int: Schema] = [:],
     referenceIDs: [URL: Int] = [:],
-    failures: [URL: ValidationIssue] = [:]
+    failures: [URL: ValidationIssue] = [:],
+    dynamicTargets: [Context.DynamicTargetKey: Schema] = [:],
+    usesDynamicScopes: Bool = false
   ) {
     guard let rootID = root.context.preparedResourceIdentity,
-      targets.values.allSatisfy({ $0.context.preparedResourceIdentity != nil })
+      targets.values.allSatisfy({ $0.context.preparedResourceIdentity != nil }),
+      dynamicTargets.values.allSatisfy({ $0.context.preparedResourceIdentity != nil })
     else { return nil }
     var catalogs: [PreparedResourceIdentity: ResourceCatalog] = [:]
     var locations: [PreparedLocationIdentity: PreparedLocations] = [:]
@@ -116,10 +134,25 @@ struct PreparedDiagnosticGraph: Sendable {
       }
     }
     capture(root.context, id: rootID)
-    for target in targets.values {
+    for target in Array(targets.values) + dynamicTargets.values {
       guard let id = target.context.preparedResourceIdentity else { return nil }
       if catalogs[id] == nil {
         capture(target.context, id: id)
+      }
+    }
+    var dynamicScopes: [DynamicScopeKey: Context.DynamicScope] = [:]
+    if usesDynamicScopes {
+      for (identity, catalog) in catalogs {
+        for (resource, anchors) in catalog.dynamicAnchors {
+          // Current admission permits a single resource and its document
+          // aliases; all lookups reuse this immutable projection.
+          for document in catalog.documents.keys {
+            let key = DynamicScopeKey(identity: identity, resource: resource, document: document)
+            dynamicScopes[key] = anchors.mapValues {
+              (document: document, pointer: $0.pointer, baseURI: $0.baseURI)
+            }
+          }
+        }
       }
     }
     self.storage = Storage(
@@ -128,6 +161,9 @@ struct PreparedDiagnosticGraph: Sendable {
       targets: targets,
       referenceIDs: referenceIDs,
       failures: failures,
+      dynamicTargets: dynamicTargets,
+      usesDynamicScopes: usesDynamicScopes,
+      dynamicScopes: dynamicScopes,
       locations: locations
     )
   }
@@ -150,6 +186,20 @@ struct PreparedDiagnosticGraph: Sendable {
   func selfLocation(for id: PreparedLocationIdentity) -> URL?? {
     guard let locations = storage.locations[id] else { return nil }
     return .some(locations.selfLocation)
+  }
+
+  var usesDynamicScopes: Bool { storage.usesDynamicScopes }
+
+  func dynamicScope(
+    for identity: PreparedResourceIdentity,
+    resource: URL,
+    document: URL
+  ) -> Context.DynamicScope? {
+    storage.dynamicScopes[.init(identity: identity, resource: resource, document: document)]
+  }
+
+  func dynamicTarget(for key: Context.DynamicTargetKey) -> Schema? {
+    storage.dynamicTargets[key]
   }
 
   var hasBoundReferences: Bool {
