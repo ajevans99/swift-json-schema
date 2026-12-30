@@ -306,18 +306,28 @@ public final class Context: Sendable {
     registry.read { $0.referenceTargets[key] }
   }
 
-  func cacheReferenceTarget(_ schema: Schema, for key: URL) {
+  /// Publish a compiled target once. A racing compiler reuses the first
+  /// published value rather than replacing it while another call evaluates.
+  func cacheReferenceTarget(_ schema: Schema, for key: URL) -> Schema {
     let cached = schema.cached(in: self)
-    registry.withLock { $0.referenceTargets[key] = cached }
+    return registry.withLock { current in
+      if let existing = current.referenceTargets[key] { return existing }
+      current.referenceTargets[key] = cached
+      return cached
+    }
   }
 
   func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
     registry.read { $0.dynamicTargets[key] }
   }
 
-  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) {
+  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) -> Schema {
     let cached = schema.cached(in: self)
-    registry.withLock { $0.dynamicTargets[key] = cached }
+    return registry.withLock { current in
+      if let existing = current.dynamicTargets[key] { return existing }
+      current.dynamicTargets[key] = cached
+      return cached
+    }
   }
 
   @discardableResult

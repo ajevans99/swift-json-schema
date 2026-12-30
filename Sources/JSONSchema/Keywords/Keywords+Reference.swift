@@ -278,8 +278,8 @@ struct ReferenceResolver {
               context: context.scoped(to: .draft2020_12),
               baseURI: entry.baseURI
             )
-            context.cacheDynamicTarget(target, for: key)
-            return escaping ? target.retainingContext() : target
+            let published = context.cacheDynamicTarget(target, for: key)
+            return escaping ? published.retainingContext() : published
           }
         }
       }
@@ -297,10 +297,8 @@ struct ReferenceResolver {
     // resolvers may each compile; the first target published wins and all callers agree on it.
     let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
     let isLocal = fresh.context.sharesStorage(with: context)
-    if isLocal {
-      context.cacheReferenceTarget(fresh, for: refURL)
-    }
-    let target: InitialTarget = isLocal ? .local(refURL) : .external(fresh)
+    let initial: Schema = isLocal ? context.cacheReferenceTarget(fresh, for: refURL) : fresh
+    let target: InitialTarget = isLocal ? .local(refURL) : .external(initial)
     let published = state.withLock { (state) -> InitialTarget? in
       if let existing = state.target { return existing }
       state.target = target
@@ -309,7 +307,7 @@ struct ReferenceResolver {
     if let published {
       return schema(resolving: published, escaping: escaping)
     }
-    return escaping ? fresh.retainingContext() : fresh
+    return escaping ? initial.retainingContext() : initial
   }
 
   private func schema(resolving target: InitialTarget, escaping: Bool) -> Schema {
