@@ -3,60 +3,20 @@ import Foundation
 // MARK: - Date and Time
 
 /// Validates RFC 3339 syntax and calendar dates, with optional fractional seconds.
-///
 /// Leap seconds must fall at UTC month-end 23:59, after applying the offset.
 /// Historical leap-second announcements are not checked.
 public struct DateTimeFormatValidator: FormatValidator {
   public let formatName = "date-time"
-  nonisolated(unsafe) private static let regex =
-    #/
-    ([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]
-    ([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)
-    (?:\.[0-9]+)?
-    (?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))
-    /#
 
   public func validate(_ value: String) -> Bool {
-    guard
-      let match = value.wholeMatch(of: Self.regex),
-      let year = Int(match.1),
-      let month = Int(match.2),
-      let day = Int(match.3),
-      let hour = Int(match.4),
-      let minute = Int(match.5),
-      let second = Int(match.6)
+    var reader = RFC3339Reader(value)
+    guard let date = reader.readDate(), reader.consume(0x54) || reader.consume(0x74),
+      let time = reader.readTime(), reader.isAtEnd
     else { return false }
-
-    let monthLength = Self.daysInMonth(month, year: year)
-    guard day <= monthLength else { return false }
-    guard second == 60 else { return true }
-
-    guard
-      let utcMinutes = TimeFormatValidator.utcMinutes(
-        hour: hour,
-        minute: minute,
-        sign: match.7,
-        offsetHour: match.8,
-        offsetMinute: match.9
-      )
-    else { return false }
-    // An offset under 24 hours can put UTC 23:59 on this date or the previous date.
-    if utcMinutes == -1 {
-      return day == 1
-    }
-    return utcMinutes == 23 * 60 + 59 && day == monthLength
-  }
-
-  private static func daysInMonth(_ month: Int, year: Int) -> Int {
-    switch month {
-    case 2:
-      return year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
-        ? 29 : 28
-    case 4, 6, 9, 11:
-      return 30
-    default:
-      return 31
-    }
+    guard time.leapSecond else { return true }
+    return time.utcMinutes == -1
+      ? date.day == 1
+      : time.utcMinutes == 23 * 60 + 59 && date.day == date.monthLength
   }
 }
 
@@ -65,54 +25,91 @@ public struct DateFormatValidator: FormatValidator {
   public let formatName = "date"
 
   public func validate(_ value: String) -> Bool {
-    DateTimeFormatValidator().validate(value + "T00:00:00Z")
+    var reader = RFC3339Reader(value)
+    return reader.readDate() != nil && reader.isAtEnd
   }
 }
 
 /// Validates RFC 3339 full-time with a required UTC marker or numeric offset.
-///
 /// Leap seconds must correspond to UTC 23:59; historical announcements are not checked.
 public struct TimeFormatValidator: FormatValidator {
   public let formatName = "time"
-  nonisolated(unsafe) private static let regex =
-    #/
-    ([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)
-    (?:\.[0-9]+)?
-    (?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))
-    /#
 
   public func validate(_ value: String) -> Bool {
-    guard
-      let match = value.wholeMatch(of: Self.regex),
-      let hour = Int(match.1),
-      let minute = Int(match.2)
-    else { return false }
-    guard match.3 == "60" else { return true }
-    guard
-      let utcMinutes = Self.utcMinutes(
-        hour: hour,
-        minute: minute,
-        sign: match.4,
-        offsetHour: match.5,
-        offsetMinute: match.6
-      )
-    else { return false }
-    return utcMinutes == -1 || utcMinutes == 23 * 60 + 59
+    var reader = RFC3339Reader(value)
+    guard let time = reader.readTime(), reader.isAtEnd else { return false }
+    return !time.leapSecond || time.utcMinutes == -1 || time.utcMinutes == 23 * 60 + 59
+  }
+}
+
+/// Owns an ordinary Swift UTF-8 iterator. Parsing does not require shared
+/// regular expressions, retaining a buffer pointer, or allocating substrings.
+private struct RFC3339Reader {
+  private var iterator: String.UTF8View.Iterator
+  private var next: UInt8?
+
+  init(_ value: String) {
+    var iterator = value.utf8.makeIterator()
+    self.next = iterator.next()
+    self.iterator = iterator
   }
 
-  fileprivate static func utcMinutes(
-    hour: Int,
-    minute: Int,
-    sign: Substring?,
-    offsetHour: Substring?,
-    offsetMinute: Substring?
-  ) -> Int? {
-    guard let sign else { return hour * 60 + minute }
-    guard let offsetHour = offsetHour.flatMap({ Int($0) }),
-      let offsetMinute = offsetMinute.flatMap({ Int($0) })
+  var isAtEnd: Bool { next == nil }
+
+  mutating func consume(_ byte: UInt8) -> Bool {
+    guard next == byte else { return false }
+    next = iterator.next()
+    return true
+  }
+
+  private mutating func number(digits: Int) -> Int? {
+    var result = 0
+    for _ in 0 ..< digits {
+      guard let digit = next, (0x30 ... 0x39).contains(digit) else { return nil }
+      result = result * 10 + Int(digit - 0x30)
+      next = iterator.next()
+    }
+    return result
+  }
+
+  mutating func readDate() -> (day: Int, monthLength: Int)? {
+    guard let year = number(digits: 4), consume(0x2D),
+      let month = number(digits: 2), (1 ... 12).contains(month), consume(0x2D),
+      let day = number(digits: 2)
     else { return nil }
-    let offset = (offsetHour * 60 + offsetMinute) * (sign == "-" ? -1 : 1)
-    return hour * 60 + minute - offset
+    let monthLength: Int =
+      switch month {
+      case 2:
+        year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+          ? 29 : 28
+      case 4, 6, 9, 11: 30
+      default: 31
+      }
+    guard (1 ... monthLength).contains(day) else { return nil }
+    return (day, monthLength)
+  }
+
+  private mutating func hoursAndMinutes() -> Int? {
+    guard let hour = number(digits: 2), hour < 24, consume(0x3A),
+      let minute = number(digits: 2), minute < 60
+    else { return nil }
+    return hour * 60 + minute
+  }
+
+  mutating func readTime() -> (utcMinutes: Int, leapSecond: Bool)? {
+    guard let minutes = hoursAndMinutes(), consume(0x3A),
+      let second = number(digits: 2), second <= 60
+    else { return nil }
+    if consume(0x2E) {
+      guard let digit = next, (0x30 ... 0x39).contains(digit) else { return nil }
+      while let digit = next, (0x30 ... 0x39).contains(digit) {
+        next = iterator.next()
+      }
+    }
+    if consume(0x5A) || consume(0x7A) { return (minutes, second == 60) }
+    let negative = consume(0x2D)
+    guard negative || consume(0x2B), let offset = hoursAndMinutes() else { return nil }
+    return (negative ? minutes + offset : minutes - offset, second == 60)
   }
 }
 
