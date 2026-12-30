@@ -195,8 +195,9 @@ print(result.errors ?? [])
 ```
 
 Preparation does not implicitly fetch remote references. A missing reference
-that is never reached does not prevent validation. If it is reached,
-`ValidationResult.isEvaluationComplete` distinguishes that operational failure
-from a normal invalid instance. The existing `Schema` API remains available
+that is never reached does not prevent validation. If reached, its error is
+reported in the existing diagnostic result. `ValidationResult.isEvaluationComplete`
+continues to identify operational evaluation failures under the current semantics.
+The existing `Schema` API remains available
 for callers that intentionally share a context. Future asynchronous retrieval
 belongs in an explicit preparation API, not in the synchronous validation loop.
