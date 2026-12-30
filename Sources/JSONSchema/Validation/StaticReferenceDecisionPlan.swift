@@ -18,13 +18,28 @@ struct StaticReferenceDecisionPlan: Sendable {
       !values.isEmpty, values.count <= 128
     else { return nil }
 
-    let names = values.keys.map(\.rawValue)
-    guard names.allSatisfy(Self.isSimpleName) else { return nil }
-    let indices = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
-
+    let names = Array(values.keys)
+    var indices: [JSONPointer: Int] = [:]
+    indices.reserveCapacity(names.count)
+    for (index, name) in names.enumerated() {
+      let pointer = JSONPointer(tokens: ["$defs", name.rawValue])
+      guard indices.updateValue(index, forKey: pointer) == nil else { return nil }
+    }
+    // Mirror the full resolver's URL/fragment decoding, but accept only a
+    // direct pointer to a definition in this resource. JSONPointer's keys are
+    // scalar-exact, unlike Swift String equality. Keep the URL cache identity
+    // consistent too; ambiguous aliases must use the established evaluator.
+    var resolvedURLs: [URL: Int] = [:]
     func resolve(_ reference: String) -> Int? {
-      guard reference.hasPrefix("#/$defs/") else { return nil }
-      return indices[String(reference.dropFirst("#/$defs/".count))]
+      guard reference.hasPrefix("#/"),
+        let url = URL(string: reference, relativeTo: baseURI)?.absoluteURL,
+        url.withoutFragment == baseURI,
+        let fragment = url.fragment(percentEncoded: false),
+        let index = indices[JSONPointer(from: fragment)],
+        resolvedURLs[url].map({ $0 == index }) ?? true
+      else { return nil }
+      resolvedURLs[url] = index
+      return index
     }
 
     func prepare(_ schema: Schema, depth: Int, isRoot: Bool = false) -> DecisionPlan? {
@@ -50,7 +65,7 @@ struct StaticReferenceDecisionPlan: Sendable {
     var definitions: [DecisionPlan] = []
     definitions.reserveCapacity(names.count)
     for name in names {
-      guard let value = values[JSONKey(name)],
+      guard let value = values[name],
         let target = try? Schema(
           rawSchema: value,
           context: .init(
@@ -96,13 +111,5 @@ struct StaticReferenceDecisionPlan: Sendable {
 
   func accepts(_ instance: JSONValue) -> Bool {
     root.accepts(instance, definitions: definitions)
-  }
-
-  private static func isSimpleName(_ name: String) -> Bool {
-    !name.isEmpty
-      && name.utf8.allSatisfy {
-        (65 ... 90).contains($0) || (97 ... 122).contains($0) || (48 ... 57).contains($0)
-          || $0 == 45 || $0 == 46 || $0 == 95
-      }
   }
 }

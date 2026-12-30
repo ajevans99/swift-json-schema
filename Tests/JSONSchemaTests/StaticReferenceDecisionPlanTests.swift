@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import JSONSchema
@@ -28,10 +29,10 @@ struct StaticReferenceDecisionPlanTests {
     ##"{"$defs":{"a":{"$ref":"#/$defs/a"}},"$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"}},"$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"type":"integer"}},"$ref":"#/$defs/missing"}"##,
+    ##"{"$defs":{"a":{"properties":{"b":{"type":"integer"}}}},"$ref":"#/$defs/a/properties/b"}"##,
     ##"{"$defs":{"a":{"$id":"other","type":"integer"}},"$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"$dynamicAnchor":"a","type":"integer"}},"$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"pattern":"x"}},"$ref":"#/$defs/a"}"##,
-    ##"{"$defs":{"a/b":{"type":"integer"}},"$ref":"#/$defs/a~1b"}"##,
     ##"{"$defs":{"a":{"type":"integer"}},"$id":"other","$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"type":"integer"}},"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":false},"not":{"$ref":"#/$defs/missing"}}"##,
@@ -40,6 +41,50 @@ struct StaticReferenceDecisionPlanTests {
     let validator = try Validator.compile(schemaText: text)
     #expect(!validator.hasPreparedDecisionPlan)
     #expect(validator.isValid(4) == validator.validate(4).isValid)
+  }
+
+  @Test(arguments: ["", "a/b", "a~b", "0/~1", "0", "01", "a b", "a#b", "a%b", "é", "e\u{301}"])
+  func escapedDefinitionNamesUseTheSamePointerIdentity(name: String) throws {
+    let pointer = JSONPointer(tokens: ["$defs", name])
+    var components = URLComponents()
+    components.fragment = pointer.jsonPointerString
+    let reference = try #require(components.string)
+    let validator = try Validator.compile([
+      "$defs": .object([JSONKey(name): ["type": "string"]]),
+      "properties": ["x": ["$ref": .string(reference)]],
+    ])
+    #expect(validator.hasPreparedDecisionPlan)
+    #expect(validator.isValid(["x": "ok"]))
+    #expect(validator.validate(["x": "ok"]).isValid)
+    #expect(!validator.isValid(["x": 42]))
+    #expect(!validator.validate(["x": 42]).isValid)
+  }
+
+  @Test func canonicallyEquivalentDefinitionNamesRemainDistinct() throws {
+    let composed = "é"
+    let decomposed = "e\u{301}"
+    func reference(_ name: String) throws -> JSONValue {
+      var components = URLComponents()
+      components.fragment = JSONPointer(tokens: ["$defs", name]).jsonPointerString
+      return .string(try #require(components.string))
+    }
+    let validator = try Validator.compile([
+      "$defs": .object([
+        JSONKey(composed): ["type": "string"],
+        JSONKey(decomposed): ["type": "integer"],
+      ]),
+      "properties": [
+        "s": ["$ref": try reference(composed)],
+        "n": ["$ref": try reference(decomposed)],
+      ],
+    ])
+    #expect(validator.hasPreparedDecisionPlan)
+    let good: JSONValue = ["s": "ok", "n": 1]
+    let bad: JSONValue = ["s": 1, "n": "no"]
+    #expect(validator.isValid(good))
+    #expect(validator.validate(good).isValid)
+    #expect(!validator.isValid(bad))
+    #expect(!validator.validate(bad).isValid)
   }
 
   @Test func preparedGraphIsShareableAcrossTasks() async throws {
