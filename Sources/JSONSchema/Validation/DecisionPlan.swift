@@ -87,12 +87,17 @@ enum DecisionPlan: Sendable {
 
   /// Declines unsupported or malformed keyword shapes instead of silently
   /// changing the semantics of the complete evaluator.
-  init?(_ raw: JSONValue) {
+  init?(_ raw: JSONValue, keywords: [any Keyword]) {
     if case .boolean(let value) = raw {
       self = .boolean(value)
       return
     }
     guard let object = raw.object else { return nil }
+    // Applicator children were compiled by ObjectSchema already. Reuse their
+    // immutable, copy-on-write plan storage instead of parsing a second tree.
+    func keyword<T: Keyword>(_ type: T.Type) -> T? {
+      keywords.first { $0 is T } as? T
+    }
     var constraints: [Constraint] = []
     var properties: [JSONKey: DecisionPlan] = [:]
     var additional: DecisionPlan?
@@ -138,28 +143,34 @@ enum DecisionPlan: Sendable {
       case "properties":
         guard let values = value.object else { return nil }
         hasObjectApplicator = true
-        for (name, child) in values {
-          guard let plan = Self(child) else { return nil }
-          properties[name] = plan
-        }
+        guard let plans = keyword(Keywords.Properties.self)?.decisionPlans,
+          plans.count == values.count
+        else { return nil }
+        properties = plans
       case "additionalProperties":
-        guard let plan = Self(value) else { return nil }
+        guard let plan = keyword(Keywords.AdditionalProperties.self)?.decisionPlan
+        else { return nil }
         hasObjectApplicator = true
         additional = plan
       case "items":
-        guard let child = Self(value) else { return nil }
+        guard let child = keyword(Keywords.Items.self)?.decisionPlan else { return nil }
         constraints.append(.items(child))
       case "allOf", "anyOf", "oneOf":
         guard let values = value.array, !values.isEmpty else { return nil }
-        let plans = values.compactMap(Self.init)
-        guard plans.count == values.count else { return nil }
+        let prepared: [DecisionPlan]? =
+          switch key.rawValue {
+          case "allOf": keyword(Keywords.AllOf.self)?.decisionPlans
+          case "anyOf": keyword(Keywords.AnyOf.self)?.decisionPlans
+          default: keyword(Keywords.OneOf.self)?.decisionPlans
+          }
+        guard let plans = prepared, plans.count == values.count else { return nil }
         switch key.rawValue {
         case "allOf": constraints.append(.all(plans))
         case "anyOf": constraints.append(.any(plans))
         default: constraints.append(.one(plans))
         }
       case "not":
-        guard let child = Self(value) else { return nil }
+        guard let child = keyword(Keywords.Not.self)?.decisionPlan else { return nil }
         constraints.append(.not(child))
       default:
         // In particular: $schema, $ref, $id, dynamic anchors, format,

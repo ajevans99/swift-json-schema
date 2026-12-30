@@ -21,8 +21,10 @@ implementation choices.
    make every synchronous validation async solely to avoid a lock.
 4. Conservative, checked value-type decision tree for self-contained keywords.
    Full diagnostics and unsupported schemas still use the existing evaluator.
-   This is a transitional implementation with two representations; measure
-   retained memory and unify before expanding it into a second full engine.
+   The next PR reuses child plans from the existing compiled schema nodes
+   rather than recursively parsing a second graph. Legacy Schema construction
+   does not opt in to decision preparation. Measure retained memory and
+   consolidate instruction/diagnostic execution before expanding coverage.
 5. Unify decision and diagnostic execution in one owned immutable graph:
    numeric node IDs for references, value-type instruction enums/structs,
    per-call noncopyable evaluation state, scope and annotation tracking,

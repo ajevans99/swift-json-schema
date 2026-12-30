@@ -116,6 +116,12 @@ public struct Schema: ValidatableSchema {
     )
   }
 
+  /// The immutable decision plan already prepared alongside this schema's keywords.
+  var preparedDecisionPlan: DecisionPlan? {
+    if let boolean = schema as? BooleanSchema { return .boolean(boolean.schemaValue) }
+    return (schema as? ObjectSchema)?.decisionPlan
+  }
+
   /// Each call starts an independent evaluation, including calls made reentrantly
   /// by a custom format validator. Nested schema references retain their caller's scope.
   public func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
@@ -235,6 +241,7 @@ package struct ObjectSchema: ValidatableSchema {
   let dynamicAnchorInfo: (name: String, baseURI: URL)?
   private let cache: SchemaCache
   private let plan: KeywordPlan
+  let decisionPlan: DecisionPlan?
 
   package init(
     schemaValue: JSONValue.Object,
@@ -262,6 +269,9 @@ package struct ObjectSchema: ValidatableSchema {
     )
     self.keywords = keywords
     self.plan = KeywordPlan(keywords: keywords, schemaValue: schemaValue)
+    self.decisionPlan =
+      context.preparesDecisionPlan && dialect == .draft2020_12
+      ? DecisionPlan(.object(schemaValue), keywords: keywords) : nil
     let knownKeywords = Set(keywords.map { type(of: $0).name })
     self.appliesInPlace = !knownKeywords.isDisjoint(
       with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords

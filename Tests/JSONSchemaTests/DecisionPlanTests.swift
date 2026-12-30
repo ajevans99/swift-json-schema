@@ -1,7 +1,23 @@
-import JSONSchema
 import Testing
 
+@testable import JSONSchema
+
 struct DecisionPlanTests {
+  @Test func preparedChildrenAreReusedAndUnsupportedSchemasFallBack() throws {
+    let supported = try Validator.compile(
+      schemaText: #"{"properties":{"items":{"items":{"type":"integer"}}}}"#
+    )
+    let unsupported = try Validator.compile(
+      schemaText: #"{"properties":{"items":{"items":{"$ref":"https://example.test/missing"}}}}"#
+    )
+    let malformed = try Validator.compile(schemaText: #"{"items":123}"#)
+    #expect(supported.hasPreparedDecisionPlan)
+    #expect(!unsupported.hasPreparedDecisionPlan)
+    #expect(!malformed.hasPreparedDecisionPlan)
+    #expect(supported.isValid(["items": [1, 2]]))
+    #expect(!supported.isValid(["items": [1, "no"]]))
+  }
+
   @Test(arguments: [
     #"{"type":"integer","minimum":-2,"exclusiveMaximum":3}"#,
     #"{"type":["number","null"],"enum":[1,2.0,null]}"#,
