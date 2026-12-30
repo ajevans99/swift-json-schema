@@ -201,3 +201,19 @@ continues to identify operational evaluation failures under the current semantic
 The existing `Schema` API remains available
 for callers that intentionally share a context. Future asynchronous retrieval
 belongs in an explicit preparation API, not in the synchronous validation loop.
+
+If reference documents must come from an asynchronous source, supply their URLs
+and a retrieval closure explicitly. Preparation bounds concurrent retrieval,
+deduplicates documents and preserves supplied inputs. It then returns the same
+synchronous, reusable validator. The resolver is never called by validation.
+
+```swift
+let uri = URL(string: "https://example.com/definition.json")!
+let validator = try await Validator.compile(
+  ["$ref": .string(uri.absoluteString)],
+  retrieving: [uri]
+) { url in
+  // The application controls retrieval, trust, cancellation and caching.
+  try await myDocumentStore.load(url)
+}
+```
