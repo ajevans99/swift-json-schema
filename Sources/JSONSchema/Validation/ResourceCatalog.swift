@@ -15,6 +15,14 @@ struct ResourceCatalog: Sendable {
     let dialect: Dialect
   }
 
+  /// A location and its physical document from the same metadata snapshot.
+  /// Keep a missing document distinct from an identifier not being registered;
+  /// only the latter permits ordinary remote-schema fallback.
+  struct ResourceLocation: Sendable {
+    let identifier: IdentifierLocation
+    let document: SchemaDocument?
+  }
+
   private(set) var rootRawSchema: JSONValue?
   private(set) var identifiers: [URL: IdentifierLocation] = [:]
   /// Populated only while explicit Validator preparation records supplied resources.
@@ -76,6 +84,13 @@ struct ResourceCatalog: Sendable {
       dynamicAnchors[document, default: [:]][name] = (location, baseURI)
       dynamicAnchorVersion += 1
     }
+  }
+
+  /// Looks up location metadata without making either ambiguity or cache
+  /// policy decisions. Pointer traversal belongs to the caller, outside locks.
+  func resourceLocation(for url: URL) -> ResourceLocation? {
+    guard let identifier = identifiers[url] else { return nil }
+    return ResourceLocation(identifier: identifier, document: documents[identifier.document])
   }
 
   func isAmbiguousResource(_ url: URL) -> Bool {

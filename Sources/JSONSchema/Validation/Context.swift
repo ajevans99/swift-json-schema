@@ -353,6 +353,51 @@ public final class Context: Sendable {
     registry.read { $0.catalog.isAmbiguousResource(url) }
   }
 
+  /// Coherent initial resource lookup. Schema compilation and pointer traversal
+  /// happen after this snapshot returns; only dictionary lookups occur under
+  /// the existing registry lock.
+  struct InitialResourceLookup: Sendable {
+    enum Target: Sendable {
+      case ambiguous
+      case cached(Schema)
+      case identified(ResourceCatalog.ResourceLocation)
+      case notFound
+    }
+
+    // Draft 7 may refer to its own loaded meta-schema. Keep identifier
+    // presence even when ambiguity or a cached schema takes precedence.
+    let hasLocalIdentifier: Bool
+    let target: Target
+  }
+
+  func initialResourceLookup(for url: URL) -> InitialResourceLookup {
+    let cacheKey = url.absoluteString
+    return registry.read {
+      if $0.catalog.isAmbiguousResource(url) {
+        return .init(
+          hasLocalIdentifier: $0.catalog.identifiers[url] != nil,
+          target: .ambiguous
+        )
+      }
+      if let cached = $0.schemas[cacheKey] {
+        return .init(
+          hasLocalIdentifier: $0.catalog.identifiers[url] != nil,
+          target: .cached(cached)
+        )
+      }
+      if let location = $0.catalog.resourceLocation(for: url) {
+        return .init(hasLocalIdentifier: true, target: .identified(location))
+      }
+      return .init(hasLocalIdentifier: false, target: .notFound)
+    }
+  }
+
+  /// The URN compatibility path asks for the registered base location directly,
+  /// rather than selecting a schema from the initial resource cache.
+  func resourceLocation(for url: URL) -> ResourceCatalog.ResourceLocation? {
+    registry.read { $0.catalog.resourceLocation(for: url) }
+  }
+
   /// Index explicitly supplied documents before a Validator escapes preparation.
   /// Resolve no references and never retrieve new documents. Compile resource
   /// declarations in independent transient contexts: invalid, unreached

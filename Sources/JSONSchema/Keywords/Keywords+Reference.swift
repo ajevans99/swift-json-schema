@@ -346,22 +346,35 @@ struct ReferenceResolver {
   }
 
   private func fetchSchema(for referenceURL: URL) throws -> Schema {
-    if let meta = try loadMetaSchemaIfNeeded(referenceURL) { return meta }
-    guard !context.isAmbiguousResource(referenceURL) else {
-      throw ReferenceResolverError.ambiguousResource(referenceURL)
+    let metaDialect = Dialect(uri: referenceURL.absoluteString)
+    // Unconditional bundled meta-schemas need no registry lookup.
+    if let metaDialect, !metaDialect.metaSchemaReferencesItself {
+      return try loadMetaSchema(metaDialect)
     }
-    if let cached = cachedSchema(for: referenceURL) { return cached }
-    if let identified = try resolveIdentifier(for: referenceURL) { return identified }
+    let initial = context.initialResourceLookup(for: referenceURL)
+    // Draft 7 can refer to its own loaded meta-schema; derive that exception
+    // from the same registry snapshot as the following resolution choice.
+    if let metaDialect, !initial.hasLocalIdentifier {
+      return try loadMetaSchema(metaDialect)
+    }
+
+    switch initial.target {
+    case .ambiguous:
+      throw ReferenceResolverError.ambiguousResource(referenceURL)
+    case .cached(let schema):
+      return schema
+    case .identified(let resource):
+      return try compileLocatedResource(resource, for: referenceURL)
+    case .notFound:
+      break
+    }
+
     if let remote = try loadRemoteSchema(for: referenceURL) { return remote }
     if let workaround = try resolveURNWorkaround(for: referenceURL) { return workaround }
     throw ReferenceResolverError.unresolvedReference(referenceURL)
   }
 
-  private func loadMetaSchemaIfNeeded(_ referenceURL: URL) throws -> Schema? {
-    guard let dialect = Dialect(uri: referenceURL.absoluteString) else { return nil }
-    if dialect.metaSchemaReferencesItself, context.identifierRegistry[referenceURL] != nil {
-      return nil
-    }
+  private func loadMetaSchema(_ dialect: Dialect) throws -> Schema {
     do {
       return try dialect.loadMetaSchema()
     } catch {
@@ -369,15 +382,12 @@ struct ReferenceResolver {
     }
   }
 
-  private func cachedSchema(for referenceURL: URL) -> Schema? {
-    context.schemaCache[referenceURL.absoluteString]
-  }
-
-  private func resolveIdentifier(for referenceURL: URL) throws -> Schema? {
-    guard let identifierLocation = context.identifierRegistry[referenceURL] else { return nil }
-    guard let document = context.documentCache[identifierLocation.document],
-      let value = document.value(at: identifierLocation.pointer)
-    else {
+  private func compileLocatedResource(
+    _ resource: ResourceCatalog.ResourceLocation,
+    for referenceURL: URL
+  ) throws -> Schema {
+    let identifierLocation = resource.identifier
+    guard let value = resource.document?.value(at: identifierLocation.pointer) else {
       throw ReferenceResolverError.unresolvedReference(referenceURL)
     }
     let schema = try Schema(
@@ -410,20 +420,10 @@ struct ReferenceResolver {
     guard referenceURL.scheme == "urn",
       referenceURI.hasPrefix("#") || referenceURI.hasPrefix(baseURI.absoluteString)
     else { return nil }
-    guard let identifierLocation = context.identifierRegistry[baseURI],
-      let document = context.documentCache[identifierLocation.document],
-      let value = document.value(at: identifierLocation.pointer)
-    else {
+    guard let resource = context.resourceLocation(for: baseURI) else {
       throw ReferenceResolverError.unresolvedReference(referenceURL)
     }
-    let schema = try Schema(
-      rawSchema: value,
-      location: identifierLocation.pointer,
-      context: context.scoped(to: identifierLocation.dialect),
-      baseURI: identifierLocation.document
-    )
-    context.cacheSchema(schema, at: referenceURL.absoluteString)
-    return schema
+    return try compileLocatedResource(resource, for: referenceURL)
   }
 
   private func resolveFragmentOrAnchor(
