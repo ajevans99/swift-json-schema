@@ -96,7 +96,7 @@ enum DecisionPlan: Sendable {
   /// changing the semantics of the complete evaluator.
   init?(
     _ raw: JSONValue,
-    keywords: [any Keyword],
+    steps: [KeywordStep],
     prepareChild: (Schema) -> DecisionPlan? = { $0.preparedDecisionPlan },
     resolveReference: ((String) -> Int?)? = nil,
     allowsDefinitions: Bool = false
@@ -109,7 +109,7 @@ enum DecisionPlan: Sendable {
     // Applicator children were compiled by ObjectSchema already. Reuse their
     // immutable, copy-on-write plan storage instead of parsing a second tree.
     func keyword<T: Keyword>(_ type: T.Type) -> T? {
-      keywords.first { $0 is T } as? T
+      steps.lazy.map { $0.invocation.keyword }.first { $0 is T } as? T
     }
     var constraints: [Constraint] = []
     var properties: [JSONKey: DecisionPlan] = [:]

@@ -228,7 +228,9 @@ package struct ObjectSchema: ValidatableSchema {
   let schemaValue: JSONValue.Object
   let location: JSONPointer
   let context: Context
-  let keywords: [any Keyword]
+  var keywords: [any Keyword] { plan.steps.map { $0.invocation.keyword } }
+  var keywordSteps: [KeywordStep] { plan.steps }
+  var keywordCount: Int { plan.steps.count }
   private let unknownKeywords: [String]
   /// Whether this schema has a draft 7 `$ref`, which causes its sibling keywords to be ignored.
   private let referenceOverridesSiblings: Bool
@@ -260,7 +262,7 @@ package struct ObjectSchema: ValidatableSchema {
     let referenceOverridesSiblings =
       dialect.referenceOverridesSiblings && schemaValue[Keywords.Reference.name] != nil
     self.referenceOverridesSiblings = referenceOverridesSiblings
-    let (processedURI, keywords, dynamicAnchorInfo, cache) = try Self.collectKeywords(
+    let (processedURI, plan, dynamicAnchorInfo, cache) = try Self.collectKeywords(
       from: schemaValue,
       location: location,
       context: context,
@@ -268,12 +270,11 @@ package struct ObjectSchema: ValidatableSchema {
       referenceOverridesSiblings: referenceOverridesSiblings,
       baseURI: baseURI
     )
-    self.keywords = keywords
-    self.plan = KeywordPlan(keywords: keywords, schemaValue: schemaValue)
+    self.plan = plan
     self.decisionPlan =
       context.preparesDecisionPlan && dialect == .draft2020_12
-      ? DecisionPlan(.object(schemaValue), keywords: keywords) : nil
-    let knownKeywords = Set(keywords.map { type(of: $0).name })
+      ? DecisionPlan(.object(schemaValue), steps: plan.steps) : nil
+    let knownKeywords = Set(plan.steps.lazy.map(\.name))
     self.appliesInPlace = !knownKeywords.isDisjoint(
       with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords
     )
@@ -315,11 +316,11 @@ package struct ObjectSchema: ValidatableSchema {
     baseURI: URL
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
-    keywords: [any Keyword],
+    plan: KeywordPlan,
     dynamicAnchorInfo: (name: String, baseURI: URL)?,
     cache: SchemaCache
   ) {
-    var keywords = [any Keyword]()
+    var plan = KeywordPlan(schemaValue: schemaValue)
     var processedURI = baseURI
 
     var dynamicAnchorInfo: (name: String, baseURI: URL)? = nil
@@ -342,7 +343,7 @@ package struct ObjectSchema: ValidatableSchema {
           locations: locations
         )
       )
-      keywords.append(schemaKeyword)
+      plan.append(schemaKeyword)
 
       if dialect.hasVocabularies,
         let vocabulary = schemaKeyword.metaSchemaVocabulary(for: schemaValue)
@@ -376,7 +377,7 @@ package struct ObjectSchema: ValidatableSchema {
             locations: locations
           )
         )
-        keywords.append(keyword)
+        plan.append(keyword)
 
         if let identifier = keyword as? (any IdentifierKeyword) {
           identifier.processIdentifier()
@@ -400,7 +401,7 @@ package struct ObjectSchema: ValidatableSchema {
         )
       }
 
-      return (processedURI, keywords, dynamicAnchorInfo, locations)
+      return (processedURI, plan, dynamicAnchorInfo, locations)
     }
   }
 
@@ -408,7 +409,7 @@ package struct ObjectSchema: ValidatableSchema {
   /// `$ref` overrides: they are never evaluated, but references can point into them.
   func forEachSerializedKeyword(_ body: (String, JSONValue) throws -> Void) rethrows {
     guard referenceOverridesSiblings else {
-      for keyword in keywords { try body(type(of: keyword).name, keyword.value) }
+      for step in plan.steps { try body(step.name, step.invocation.keyword.value) }
       return
     }
     for keywordType in context.dialect.keywords {

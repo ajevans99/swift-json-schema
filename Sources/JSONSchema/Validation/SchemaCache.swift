@@ -13,7 +13,23 @@ enum KeywordInvocation: Sendable {
   case assertion(any AssertionKeyword)
   case metadata(any MetadataKeyword)
   case content(any ContentKeyword, annotates: Bool)
-  case ignored
+  case ignored(any Keyword)
+
+  var keyword: any Keyword {
+    switch self {
+    case .condition(let value): value
+    case .then(let value): value
+    case .otherwise(let value): value
+    case .contains(let value): value
+    case .reference(let value): value
+    case .applicator(let value): value
+    case .format(let value): value
+    case .assertion(let value): value
+    case .metadata(let value): value
+    case .content(let value, _): value
+    case .ignored(let value): value
+    }
+  }
 }
 
 struct KeywordStep: Sendable {
@@ -22,38 +38,44 @@ struct KeywordStep: Sendable {
 }
 
 struct KeywordPlan: Sendable {
-  let steps: [KeywordStep]
-  let minContainsIsZero: Bool
+  private(set) var steps: [KeywordStep] = []
+  private(set) var minContainsIsZero = false
+  private let hasContentMediaType: Bool
+  private let reservedCapacity: Int
 
-  /// The classification order matches the precedence of the keyword protocols.
-  init(keywords: [any Keyword], schemaValue: JSONValue.Object) {
-    let hasContentMediaType = schemaValue[Keywords.ContentMediaType.name] != nil
-    var minContainsIsZero = false
-    steps = keywords.map { keyword in
-      let invocation: KeywordInvocation
-      switch keyword {
-      case let condition as Keywords.If: invocation = .condition(condition)
-      case let then as Keywords.Then: invocation = .then(then)
-      case let otherwise as Keywords.Else: invocation = .otherwise(otherwise)
-      case let contains as Keywords.Contains: invocation = .contains(contains)
-      case let reference as any ReferenceKeyword: invocation = .reference(reference)
-      case let applicator as any ApplicatorKeyword: invocation = .applicator(applicator)
-      case let format as Keywords.Format: invocation = .format(format)
-      case let assertion as any AssertionKeyword: invocation = .assertion(assertion)
-      case let metadata as any MetadataKeyword: invocation = .metadata(metadata)
-      case let content as any ContentKeyword:
-        invocation = .content(
-          content,
-          annotates: !(content is Keywords.ContentSchema) || hasContentMediaType
-        )
-      default: invocation = .ignored
-      }
-      if keyword is Keywords.MinContains && keyword.value.exactInteger == 0 {
-        minContainsIsZero = true
-      }
-      return KeywordStep(name: type(of: keyword).name, invocation: invocation)
+  init(schemaValue: JSONValue.Object) {
+    hasContentMediaType = schemaValue[Keywords.ContentMediaType.name] != nil
+    // A schema may contain arbitrarily many unknown keywords; only reserve for
+    // a bounded number of known keywords, and only after seeing the first.
+    reservedCapacity = min(schemaValue.count, 64)
+  }
+
+  /// Classify each keyword once as it is constructed. The resulting array owns
+  /// the original keyword values, including ignored serialization-only ones.
+  mutating func append(_ keyword: any Keyword) {
+    if steps.isEmpty { steps.reserveCapacity(reservedCapacity) }
+    let invocation: KeywordInvocation
+    switch keyword {
+    case let condition as Keywords.If: invocation = .condition(condition)
+    case let then as Keywords.Then: invocation = .then(then)
+    case let otherwise as Keywords.Else: invocation = .otherwise(otherwise)
+    case let contains as Keywords.Contains: invocation = .contains(contains)
+    case let reference as any ReferenceKeyword: invocation = .reference(reference)
+    case let applicator as any ApplicatorKeyword: invocation = .applicator(applicator)
+    case let format as Keywords.Format: invocation = .format(format)
+    case let assertion as any AssertionKeyword: invocation = .assertion(assertion)
+    case let metadata as any MetadataKeyword: invocation = .metadata(metadata)
+    case let content as any ContentKeyword:
+      invocation = .content(
+        content,
+        annotates: !(content is Keywords.ContentSchema) || hasContentMediaType
+      )
+    default: invocation = .ignored(keyword)
     }
-    self.minContainsIsZero = minContainsIsZero
+    if keyword is Keywords.MinContains && keyword.value.exactInteger == 0 {
+      minContainsIsZero = true
+    }
+    steps.append(.init(name: type(of: keyword).name, invocation: invocation))
   }
 }
 

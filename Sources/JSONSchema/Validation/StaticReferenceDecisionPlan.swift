@@ -33,7 +33,7 @@ struct StaticReferenceDecisionPlan: Sendable {
       guard let object = schema.schema as? ObjectSchema else { return nil }
       return DecisionPlan(
         schema.rawSchema,
-        keywords: object.keywords,
+        steps: object.keywordSteps,
         prepareChild: { prepare($0, depth: depth + 1) },
         resolveReference: resolve,
         allowsDefinitions: isRoot
