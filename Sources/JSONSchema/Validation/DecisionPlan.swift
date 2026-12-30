@@ -12,9 +12,7 @@ enum DecisionPlan: Sendable {
     case assertion(PreparedAssertion)
     case object([JSONKey: DecisionPlan], additional: DecisionPlan?)
     case items(DecisionPlan)
-    case all([DecisionPlan])
-    case any([DecisionPlan])
-    case one([DecisionPlan])
+    case branches(BranchOperator, [DecisionPlan])
     case not(DecisionPlan)
     case reference(Int)
 
@@ -29,17 +27,10 @@ enum DecisionPlan: Sendable {
         }
       case .items(let item):
         return instance.array?.allSatisfy { item.accepts($0, definitions: definitions) } ?? true
-      case .all(let plans):
-        return plans.allSatisfy { $0.accepts(instance, definitions: definitions) }
-      case .any(let plans):
-        return plans.contains { $0.accepts(instance, definitions: definitions) }
-      case .one(let plans):
-        var matched = false
-        for plan in plans where plan.accepts(instance, definitions: definitions) {
-          if matched { return false }
-          matched = true
+      case .branches(let operation, let plans):
+        return operation.evaluate(plans, mode: .pureDecision) {
+          $0.accepts(instance, definitions: definitions)
         }
-        return matched
       case .not(let plan):
         return !plan.accepts(instance, definitions: definitions)
       case .reference(let index):
@@ -119,9 +110,9 @@ enum DecisionPlan: Sendable {
           }
         guard let plans = prepared, plans.count == values.count else { return nil }
         switch key.rawValue {
-        case "allOf": constraints.append(.all(plans))
-        case "anyOf": constraints.append(.any(plans))
-        default: constraints.append(.one(plans))
+        case "allOf": constraints.append(.branches(.all, plans))
+        case "anyOf": constraints.append(.branches(.any, plans))
+        default: constraints.append(.branches(.one, plans))
         }
       case "not":
         guard let child = keyword(Keywords.Not.self)?.decisionPlan(prepareChild) else { return nil }
@@ -157,7 +148,7 @@ enum DecisionPlan: Sendable {
         additional?.collectReferences(into: &indices)
       case .items(let plan), .not(let plan):
         plan.collectReferences(into: &indices)
-      case .all(let plans), .any(let plans), .one(let plans):
+      case .branches(_, let plans):
         for plan in plans { plan.collectReferences(into: &indices) }
       default: break
       }
