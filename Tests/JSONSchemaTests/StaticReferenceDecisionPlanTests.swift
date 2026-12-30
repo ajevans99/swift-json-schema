@@ -33,8 +33,6 @@ struct StaticReferenceDecisionPlanTests {
     ##"{"$defs":{"a":{"$id":"other","type":"integer"}},"$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"$dynamicAnchor":"a","type":"integer"}},"$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":{"pattern":"x"}},"$ref":"#/$defs/a"}"##,
-    ##"{"$defs":{"a":{"type":"integer"}},"$id":"other","$ref":"#/$defs/a"}"##,
-    ##"{"$defs":{"a":{"type":"integer"}},"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/a"}"##,
     ##"{"$defs":{"a":false},"not":{"$ref":"#/$defs/missing"}}"##,
   ])
   func unsupportedScopesAndCyclesFallBack(text: String) throws {

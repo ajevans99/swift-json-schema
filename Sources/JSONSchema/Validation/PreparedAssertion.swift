@@ -13,6 +13,7 @@ enum PreparedAssertion: Sendable {
   case maximum(NumberBound, exclusive: Bool)
   case count(PreparedCount)
   case required([JSONKey])
+  case uniqueItems(Bool)
 
   func accepts(_ input: JSONValue) -> Bool {
     switch self {
@@ -39,6 +40,9 @@ enum PreparedAssertion: Sendable {
       return exclusive ? order == .orderedAscending : order != .orderedDescending
     case .count(let count):
       return count.accepts(input)
+    case .uniqueItems(let required):
+      guard required, let array = input.array else { return true }
+      return Set(array).count == array.count
     case .required(let keys):
       guard let object = input.object else { return true }
       return keys.allSatisfy { object[$0] != nil }

@@ -548,13 +548,17 @@ extension Keywords {
   }
 
   /// https://json-schema.org/draft/2020-12/json-schema-validation#name-uniqueitems
-  package struct UniqueItems: ValidationKeyword {
+  package struct UniqueItems: PreparedAssertionKeyword {
     package static let name = "uniqueItems"
 
     package let value: JSONValue
     package let context: KeywordContext
 
     private let uniqueItemsRequired: Bool
+
+    var decisionAssertion: PreparedAssertion? {
+      value.boolean.map(PreparedAssertion.uniqueItems)
+    }
 
     package init(value: JSONValue, context: KeywordContext) {
       self.value = value
@@ -567,11 +571,8 @@ extension Keywords {
       at location: JSONPointer,
       using annotations: AnnotationContainer
     ) throws(ValidationIssue) {
-      if uniqueItemsRequired, let array = input.array {
-        let set = Set(array)
-        if set.count != array.count {
-          throw ValidationIssue.itemsNotUnique
-        }
+      if !PreparedAssertion.uniqueItems(uniqueItemsRequired).accepts(input) {
+        throw ValidationIssue.itemsNotUnique
       }
     }
   }

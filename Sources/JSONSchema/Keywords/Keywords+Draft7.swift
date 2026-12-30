@@ -302,3 +302,51 @@ extension ApplicatorKeyword {
     if result.isValid { annotations.merge(subAnnotations) }
   }
 }
+
+extension Keywords.Draft7.Items {
+  func everyDecisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    guard case .every(let schema) = subschemas, schema.rawSchema == value else { return nil }
+    return prepare(schema)
+  }
+
+  func positionalDecisionPlans(_ prepare: (Schema) -> DecisionPlan?) -> [DecisionPlan]? {
+    guard case .positional(let schemas) = subschemas,
+      let values = value.array, schemas.count == values.count
+    else { return nil }
+    var result: [DecisionPlan] = []
+    for (schema, raw) in zip(schemas, values) {
+      guard schema.rawSchema == raw, let plan = prepare(schema) else { return nil }
+      result.append(plan)
+    }
+    return result
+  }
+}
+
+extension Keywords.Draft7.AdditionalItems {
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
+  }
+}
+
+extension Keywords.Draft7.Dependencies {
+  func decisionPlans(
+    _ prepare: (Schema) -> DecisionPlan?
+  ) -> (
+    required: [JSONKey: [JSONKey]], schemas: [JSONKey: DecisionPlan]
+  )? {
+    guard let object = value.object, object.count == dependencies.count else { return nil }
+    var required: [JSONKey: [JSONKey]] = [:]
+    var schemas: [JSONKey: DecisionPlan] = [:]
+    for (key, dependency) in dependencies {
+      switch dependency {
+      case .properties(let names):
+        guard object[key]?.array?.count == names.count else { return nil }
+        required[key] = names
+      case .schema(let schema):
+        guard schema.rawSchema == object[key], let plan = prepare(schema) else { return nil }
+        schemas[key] = plan
+      }
+    }
+    return (required, schemas)
+  }
+}

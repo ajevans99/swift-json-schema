@@ -41,14 +41,14 @@ public struct Validator: Sendable {
         dialect: dialect,
         remoteSchema: remoteSchemas,
         formatValidators: formatValidators,
-        preparesDecisionPlan: dialect == .draft2020_12,
+        preparesDecisionPlan: true,
         collectsResourceIdentities: true
       ),
       baseURI: baseURI
     )
     schema.context.preindexSuppliedDocuments()
     let graph =
-      dialect == .draft2020_12 && remoteSchemas.isEmpty && formatValidators.isEmpty
+      schema.preparedDecisionPlan == nil && remoteSchemas.isEmpty && formatValidators.isEmpty
       ? StaticReferenceDecisionPlan(schema: schema, baseURI: baseURI) : nil
     return Self(schema: schema, referenceDecisionPlan: graph)
   }

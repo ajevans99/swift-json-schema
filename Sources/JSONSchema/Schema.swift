@@ -293,8 +293,20 @@ package struct ObjectSchema: ValidatableSchema {
     )
     self.plan = plan
     self.decisionPlan =
-      context.preparesDecisionPlan && dialect == .draft2020_12
-      ? DecisionPlan(.object(schemaValue), steps: plan.steps) : nil
+      context.preparesDecisionPlan
+      ? DecisionPlan(
+        .object(schemaValue),
+        steps: plan.steps,
+        allowsDefinitions: location.isRoot,
+        dialect: dialect,
+        allowsRootIdentity: Self.canPrepareRootIdentity(
+          schemaValue: schemaValue,
+          location: location,
+          context: context,
+          processedURI: processedURI
+        ),
+        allowsInertFormat: context.formatValidators.isEmpty
+      ) : nil
     let knownKeywords = Set(plan.steps.lazy.map(\.name))
     self.appliesInPlace = !knownKeywords.isDisjoint(
       with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords
@@ -310,6 +322,35 @@ package struct ObjectSchema: ValidatableSchema {
       : nil
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
+  }
+
+  /// Root identity does not affect pure decisions once the standard dialect
+  /// and concrete resource registered by the compiler agree. Embedded IDs
+  /// and custom meta-schemas still require the complete evaluator.
+  static func canPrepareRootIdentity(
+    schemaValue: JSONValue.Object,
+    location: JSONPointer,
+    context: Context,
+    processedURI: URL?
+  ) -> Bool {
+    guard location.isRoot else { return false }
+    if let declaration = schemaValue["$schema"] {
+      guard let uri = declaration.string, Dialect(uri: uri) == context.dialect,
+        context.remoteSchemaStorage[uri] == nil
+      else { return false }
+    }
+    guard let identifier = schemaValue["$id"] else { return true }
+    guard let id = identifier.string, !id.isEmpty, !id.hasPrefix("#"),
+      let uri = processedURI, uri.scheme == "http" || uri.scheme == "https",
+      uri.host != nil, uri.fragment == nil, uri.query == nil,
+      Dialect(uri: uri.absoluteString) == nil,
+      !context.isAmbiguousResource(uri),
+      let resource = context.resourceLocation(for: uri),
+      resource.identifier.pointer.isRoot,
+      resource.identifier.dialect == context.dialect,
+      resource.document?.rawSchema == .object(schemaValue)
+    else { return false }
+    return true
   }
 
   private static let inPlaceKeywords: Set<String> = [

@@ -1228,3 +1228,21 @@ private func preparedPlans(
   }
   return plans
 }
+
+extension Keywords.If {
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
+  }
+}
+
+extension Keywords.Then {
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
+  }
+}
+
+extension Keywords.Else {
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
+  }
+}

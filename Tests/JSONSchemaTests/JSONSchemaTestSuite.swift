@@ -97,6 +97,14 @@ struct JSONSchemaTestSuite {
       remoteSchemas: Self.remotes.get()
     )
 
+    // The production compiler only prepares a local-reference DAG with no
+    // external documents. The official fixture API supplies its remote corpus
+    // even to local-only tests, so exercise that additional eligible entry
+    // point as well. Keep the authoritative remote-backed assertions below.
+    let localValidator =
+      validator.hasPreparedDecisionPlan
+      ? nil : try? Validator.compile(schemaTest.schema, dialect: dialect)
+
     for testCase in schemaTest.tests {
       let caseSkipped = Self.unsupportedTests.contains { entry in
         entry.path == pathFile
@@ -111,6 +119,15 @@ struct JSONSchemaTestSuite {
         let preparedResult = validator.validate(testCase.data)
         #expect(
           try preparedResult.renderedOutput(level: .verbose)
+            == validationResult.renderedOutput(level: .verbose)
+        )
+      }
+
+      if let localValidator, localValidator.hasPreparedDecisionPlan {
+        #expect(localValidator.isValid(testCase.data) == testCase.valid)
+        #expect(localValidator.validate(testCase.data).isValid == testCase.valid)
+        #expect(
+          try localValidator.validate(testCase.data).renderedOutput(level: .verbose)
             == validationResult.renderedOutput(level: .verbose)
         )
       }
