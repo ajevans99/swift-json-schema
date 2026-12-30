@@ -106,30 +106,7 @@ public struct KeyEncodingStrategies {
   /// ```
   public struct SnakeCase: KeyEncodingStrategy {
     public static func encode(_ key: String) -> String {
-      var result = ""
-      var previousWasUppercase = false
-
-      for (index, character) in key.enumerated() {
-        let isLastCharacter = index == key.count - 1
-        let nextCharacter =
-          isLastCharacter ? nil : key[key.index(after: key.index(key.startIndex, offsetBy: index))]
-
-        if character.isUppercase {
-          if !result.isEmpty {
-            // Add underscore if this is the start of a new word (previous was lowercase)
-            // or if this is the last letter of an acronym followed by a word
-            if !previousWasUppercase || (nextCharacter?.isUppercase == false) {
-              result.append("_")
-            }
-          }
-          result.append(character.lowercased())
-          previousWasUppercase = true
-        } else {
-          result.append(character)
-          previousWasUppercase = false
-        }
-      }
-      return result
+      key.separatingWords(with: "_", replacingUnderscores: false)
     }
   }
 
@@ -151,33 +128,34 @@ public struct KeyEncodingStrategies {
   /// ```
   public struct KebabCase: KeyEncodingStrategy {
     public static func encode(_ key: String) -> String {
-      var result = ""
-      var previousWasUppercase = false
-
-      for (index, character) in key.enumerated() {
-        let isLastCharacter = index == key.count - 1
-        let nextCharacter =
-          isLastCharacter ? nil : key[key.index(after: key.index(key.startIndex, offsetBy: index))]
-
-        if character.isUppercase {
-          if !result.isEmpty {
-            // Add hyphen if this is the start of a new word (previous was lowercase)
-            // or if this is the last letter of an acronym followed by a word
-            if !previousWasUppercase || (nextCharacter?.isUppercase == false) {
-              result.append("-")
-            }
-          }
-          result.append(character.lowercased())
-          previousWasUppercase = true
-        } else if character == "_" {
-          result.append("-")
-          previousWasUppercase = false
-        } else {
-          result.append(character)
-          previousWasUppercase = false
-        }
-      }
-      return result
+      key.separatingWords(with: "-", replacingUnderscores: true)
     }
+  }
+}
+
+extension String {
+  /// Iterate the grapheme clusters once, retaining the existing Unicode and
+  /// acronym behavior without repeatedly traversing the String from its start.
+  fileprivate func separatingWords(
+    with separator: Character,
+    replacingUnderscores: Bool
+  ) -> String {
+    var result = ""
+    result.reserveCapacity(utf8.count)
+    var previousWasUppercase = false
+    var rest = self[...]
+    while let character = rest.popFirst() {
+      if character.isUppercase {
+        if !result.isEmpty, !previousWasUppercase || rest.first?.isUppercase == false {
+          result.append(separator)
+        }
+        result.append(character.lowercased())
+        previousWasUppercase = true
+      } else {
+        result.append(replacingUnderscores && character == "_" ? separator : character)
+        previousWasUppercase = false
+      }
+    }
+    return result
   }
 }

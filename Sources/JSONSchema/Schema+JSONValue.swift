@@ -24,7 +24,7 @@ extension BooleanSchema {
 extension ObjectSchema {
   package var jsonValue: JSONValue {
     var dict = JSONValue.Object()
-    dict.reserveCapacity(keywords.count)
+    dict.reserveCapacity(keywordCount)
     forEachSerializedKeyword { name, value in dict[name] = value }
     return .object(dict)
   }

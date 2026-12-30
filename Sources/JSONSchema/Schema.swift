@@ -15,18 +15,23 @@ public struct Schema: ValidatableSchema {
   ) throws(SchemaIssue) {
     self.rawSchema = rawSchema
     self.location = location
-    self.context = context
 
     let documentURL = baseURI.withoutFragment ?? baseURI
     self.documentURL = documentURL
-    context.registerDocument(
-      rawSchema,
-      at: documentURL,
-      declaredDialect: location.isRoot
-        ? rawSchema.object?[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:)) : nil
+    let isFirst = context.registerDocument(rawSchema, at: documentURL)
+    let resourceDialect =
+      Self.declaredResourceDialect(
+        in: rawSchema,
+        isDocumentRoot: location.isRoot,
+        baseURI: baseURI
+      ) ?? context.dialect
+    let resourceContext = context.scoped(
+      to: resourceDialect,
+      establishingDefault: isFirst && location.isRoot
     )
+    self.context = resourceContext
 
-    let context = context.borrowing()
+    let context = resourceContext.borrowing()
     switch rawSchema {
     case .boolean(let boolValue):
       self.schema = BooleanSchema(
@@ -46,6 +51,22 @@ public struct Schema: ValidatableSchema {
     default:
       throw .schemaShouldBeBooleanOrObject
     }
+  }
+
+  /// Only a document root or a non-fragment resource identifier can declare
+  /// another dialect. An ordinary subschema inherits its containing resource.
+  static func declaredResourceDialect(
+    in rawSchema: JSONValue,
+    isDocumentRoot: Bool,
+    baseURI: URL
+  ) -> Dialect? {
+    guard let object = rawSchema.object else { return nil }
+    if !isDocumentRoot {
+      guard let id = object["$id"]?.string, !id.hasPrefix("#"),
+        URL(string: id, relativeTo: baseURI) != nil
+      else { return nil }
+    }
+    return object["$schema"]?.string.flatMap(Dialect.init(uri:))
   }
 
   public init(
@@ -114,6 +135,12 @@ public struct Schema: ValidatableSchema {
       context: context,
       documentURL: documentURL
     )
+  }
+
+  /// The immutable decision plan already prepared alongside this schema's keywords.
+  var preparedDecisionPlan: DecisionPlan? {
+    if let boolean = schema as? BooleanSchema { return .boolean(boolean.schemaValue) }
+    return (schema as? ObjectSchema)?.decisionPlan
   }
 
   /// Each call starts an independent evaluation, including calls made reentrantly
@@ -192,7 +219,7 @@ package struct BooleanSchema: ValidatableSchema {
 
   package func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
     let absoluteLocation = cache.selfLocation {
-      self.location.absoluteLocation(relativeTo: documentURL)
+      context.absoluteLocation(for: self.location, relativeTo: documentURL)
     }
     return ValidationResult(
       valid: schemaValue,
@@ -222,7 +249,9 @@ package struct ObjectSchema: ValidatableSchema {
   let schemaValue: JSONValue.Object
   let location: JSONPointer
   let context: Context
-  let keywords: [any Keyword]
+  var keywords: [any Keyword] { plan.steps.map { $0.invocation.keyword } }
+  var keywordSteps: [KeywordStep] { plan.steps }
+  var keywordCount: Int { plan.steps.count }
   private let unknownKeywords: [String]
   /// Whether this schema has a draft 7 `$ref`, which causes its sibling keywords to be ignored.
   private let referenceOverridesSiblings: Bool
@@ -234,7 +263,9 @@ package struct ObjectSchema: ValidatableSchema {
   /// Name and base URI for any `$dynamicAnchor` declared on this schema.
   let dynamicAnchorInfo: (name: String, baseURI: URL)?
   private let cache: SchemaCache
-  private let planCache = KeywordPlanCache()
+  private let plan: KeywordPlan
+  let decisionPlan: DecisionPlan?
+  private let preparedAbsoluteLocation: URL?
 
   package init(
     schemaValue: JSONValue.Object,
@@ -252,7 +283,7 @@ package struct ObjectSchema: ValidatableSchema {
     let referenceOverridesSiblings =
       dialect.referenceOverridesSiblings && schemaValue[Keywords.Reference.name] != nil
     self.referenceOverridesSiblings = referenceOverridesSiblings
-    let (processedURI, keywords, dynamicAnchorInfo, cache) = try Self.collectKeywords(
+    let (processedURI, plan, dynamicAnchorInfo, cache) = try Self.collectKeywords(
       from: schemaValue,
       location: location,
       context: context,
@@ -260,8 +291,23 @@ package struct ObjectSchema: ValidatableSchema {
       referenceOverridesSiblings: referenceOverridesSiblings,
       baseURI: baseURI
     )
-    self.keywords = keywords
-    let knownKeywords = Set(keywords.map { type(of: $0).name })
+    self.plan = plan
+    self.decisionPlan =
+      context.preparesDecisionPlan
+      ? DecisionPlan(
+        .object(schemaValue),
+        steps: plan.steps,
+        allowsDefinitions: location.isRoot,
+        dialect: dialect,
+        allowsRootIdentity: Self.canPrepareRootIdentity(
+          schemaValue: schemaValue,
+          location: location,
+          context: context,
+          processedURI: processedURI
+        ),
+        allowsInertFormat: context.formatValidators.isEmpty
+      ) : nil
+    let knownKeywords = Set(plan.steps.lazy.map(\.name))
     self.appliesInPlace = !knownKeywords.isDisjoint(
       with: dialect == .draft7 ? Self.draft7InPlaceKeywords : Self.inPlaceKeywords
     )
@@ -270,8 +316,41 @@ package struct ObjectSchema: ValidatableSchema {
       ? []
       : schemaValue.keys.filter { !knownKeywords.contains($0.rawValue) }.sorted().map(\.rawValue)
     self.uri = processedURI
+    self.preparedAbsoluteLocation =
+      context.preparesDecisionPlan
+      ? context.absoluteLocation(for: location, relativeTo: processedURI ?? documentURL)
+      : nil
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
+  }
+
+  /// Root identity does not affect pure decisions once the standard dialect
+  /// and concrete resource registered by the compiler agree. Embedded IDs
+  /// and custom meta-schemas still require the complete evaluator.
+  static func canPrepareRootIdentity(
+    schemaValue: JSONValue.Object,
+    location: JSONPointer,
+    context: Context,
+    processedURI: URL?
+  ) -> Bool {
+    guard location.isRoot else { return false }
+    if let declaration = schemaValue["$schema"] {
+      guard let uri = declaration.string, Dialect(uri: uri) == context.dialect,
+        context.remoteSchemaStorage[uri] == nil
+      else { return false }
+    }
+    guard let identifier = schemaValue["$id"] else { return true }
+    guard let id = identifier.string, !id.isEmpty, !id.hasPrefix("#"),
+      let uri = processedURI, uri.scheme == "http" || uri.scheme == "https",
+      uri.host != nil, uri.fragment == nil, uri.query == nil,
+      Dialect(uri: uri.absoluteString) == nil,
+      !context.isAmbiguousResource(uri),
+      let resource = context.resourceLocation(for: uri),
+      resource.identifier.pointer.isRoot,
+      resource.identifier.dialect == context.dialect,
+      resource.document?.rawSchema == .object(schemaValue)
+    else { return false }
+    return true
   }
 
   private static let inPlaceKeywords: Set<String> = [
@@ -299,11 +378,11 @@ package struct ObjectSchema: ValidatableSchema {
     baseURI: URL
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
-    keywords: [any Keyword],
+    plan: KeywordPlan,
     dynamicAnchorInfo: (name: String, baseURI: URL)?,
     cache: SchemaCache
   ) {
-    var keywords = [any Keyword]()
+    var plan = KeywordPlan(schemaValue: schemaValue)
     var processedURI = baseURI
 
     var dynamicAnchorInfo: (name: String, baseURI: URL)? = nil
@@ -312,7 +391,16 @@ package struct ObjectSchema: ValidatableSchema {
     // Keywords created under the same base URI share memoized absolute locations.
     var locations = SchemaCache()
 
-    var activeVocabularies = context.activeVocabularies
+    var activeVocabularies = dialect.hasVocabularies ? context.activeVocabularies : nil
+
+    // A resource with its own $schema starts a new vocabulary scope. An ordinary
+    // subschema inherits the containing resource's vocabulary selection.
+    if schemaValue[Keywords.SchemaKeyword.name]?.string != nil,
+      location.isRoot
+        || schemaValue[Keywords.Identifier.name]?.string.map({ !$0.hasPrefix("#") }) == true
+    {
+      activeVocabularies = nil
+    }
 
     // First pass: Process $schema to inherit metaschema vocabularies
     if let schemaKeywordValue = schemaValue[Keywords.SchemaKeyword.name] {
@@ -326,7 +414,7 @@ package struct ObjectSchema: ValidatableSchema {
           locations: locations
         )
       )
-      keywords.append(schemaKeyword)
+      plan.append(schemaKeyword)
 
       if dialect.hasVocabularies,
         let vocabulary = schemaKeyword.metaSchemaVocabulary(for: schemaValue)
@@ -360,7 +448,7 @@ package struct ObjectSchema: ValidatableSchema {
             locations: locations
           )
         )
-        keywords.append(keyword)
+        plan.append(keyword)
 
         if let identifier = keyword as? (any IdentifierKeyword) {
           identifier.processIdentifier()
@@ -380,11 +468,11 @@ package struct ObjectSchema: ValidatableSchema {
         let documentURL = baseURI.withoutFragment ?? baseURI
         context.registerIdentifier(
           baseURI,
-          location: .init(document: documentURL, pointer: location)
+          location: .init(document: documentURL, pointer: location, dialect: dialect)
         )
       }
 
-      return (processedURI, keywords, dynamicAnchorInfo, locations)
+      return (processedURI, plan, dynamicAnchorInfo, locations)
     }
   }
 
@@ -392,7 +480,7 @@ package struct ObjectSchema: ValidatableSchema {
   /// `$ref` overrides: they are never evaluated, but references can point into them.
   func forEachSerializedKeyword(_ body: (String, JSONValue) throws -> Void) rethrows {
     guard referenceOverridesSiblings else {
-      for keyword in keywords { try body(type(of: keyword).name, keyword.value) }
+      for step in plan.steps { try body(step.name, step.invocation.keyword.value) }
       return
     }
     for keywordType in context.dialect.keywords {
@@ -410,6 +498,13 @@ package struct ObjectSchema: ValidatableSchema {
     at location: JSONPointer,
     annotations: inout AnnotationContainer
   ) -> ValidationResult {
+    // A prepared decision plan certifies that every descendant is independent
+    // of dynamic scope and custom format callbacks. The full diagnostic path
+    // still runs all keywords, but need not consult the mutable anchor cache.
+    if decisionPlan != nil {
+      return validateKeywords(instance, at: location, annotations: &annotations)
+    }
+
     // Push the dynamic anchors registered for THIS schema's resource (the
     // resource it lives in, identified by its `$id`-resolved `uri`, falling
     // back to the document URL when the schema has no `$id`). This makes the
@@ -464,7 +559,6 @@ package struct ObjectSchema: ValidatableSchema {
     var errors: [ValidationError] = []
     var evaluationErrors: [ValidationError] = []
     var ifResult: Bool?
-    let plan = planCache.keywordPlan { KeywordPlan(keywords: keywords, schemaValue: schemaValue) }
     for step in plan.steps {
       do throws(ValidationIssue) {
         switch step.invocation {
@@ -556,9 +650,11 @@ package struct ObjectSchema: ValidatableSchema {
     return ValidationResult(
       valid: errors.isEmpty,
       keywordLocation: self.location,
-      absoluteKeywordLocation: cache.selfLocation {
-        self.location.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
-      },
+      absoluteKeywordLocation: context.preparesDecisionPlan
+        ? preparedAbsoluteLocation
+        : cache.selfLocation {
+          context.absoluteLocation(for: self.location, relativeTo: baseURIForAbsoluteLocation())
+        },
       instanceLocation: location,
       errors: errors.isEmpty ? nil : errors,
       evaluationErrors: evaluationErrors.isEmpty ? nil : evaluationErrors,
@@ -581,6 +677,6 @@ package struct ObjectSchema: ValidatableSchema {
   }
 
   private func absoluteKeywordLocation(forPointer pointer: JSONPointer) -> URL? {
-    pointer.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
+    context.absoluteLocation(for: pointer, relativeTo: baseURIForAbsoluteLocation())
   }
 }

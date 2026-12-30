@@ -145,7 +145,7 @@ struct ConcurrentSchemaValidationTests {
         )
         #expect(
           error.absoluteKeywordLocation?.absoluteString
-            == "https://example.com/concurrent/\(resource)#/$defs/\(resource)/$defs/itemType/type"
+            == "https://example.com/concurrent/\(resource)#/$defs/itemType/type"
         )
       }
     }

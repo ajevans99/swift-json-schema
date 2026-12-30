@@ -841,3 +841,36 @@ task-local scope state. That has a real allocation cost in meta-schema
 validation/output workloads; the correctness fix is retained, not classified
 as runner noise or a performance improvement. The refresh spans other source
 changes too, so it does not isolate or quantify the cost of #195 alone.
+
+### Reproducible concurrency and retained-result probe
+
+The separate Probe package is intentionally outside package-benchmark discovery.
+The microbenchmark allocation gate does not measure peak or retained resident
+memory, and validity-only timings do not describe editor diagnostics. Use the
+separate release-mode probe on the same machine and Swift toolchain for each
+revision. Build once, then invoke the executable in a fresh process per case:
+
+```sh
+swift build --package-path Benchmarks/Probe -c release --product SchemaPerformanceProbe
+probe="$(swift build --package-path Benchmarks/Probe -c release --show-bin-path)/SchemaPerformanceProbe"
+for mode in flag details retained typed decision compiledTyped compiledDetails; do
+  for workers in 1 6 32; do
+    "$probe" "$mode" 10000 "$workers"
+  done
+done
+```
+
+Record multiple runs and medians; pin fixtures, iterations, compiler and build
+settings. On Linux wrap each invocation in `/usr/bin/time -v`, on macOS use
+`/usr/bin/time -l` or Instruments to capture peak resident footprint. Linux
+also reports current RSS before, while retained results are live, and after
+discard; allocator caching means RSS after discard is not a leak measurement.
+The decision case exercises the new prepared validator and compares directly
+with the flag case on the same fixtures. The compiledDetails case exercises
+full diagnostic rendering through Validator instead of the legacy Schema API. The retained case isolates result lifetime from diagnostics; the details case
+forces verbose rendering and accesses annotations. The typed case covers a
+small builder conversion; compiledTyped repeats the same conversion using a
+caller-owned compiled component. Supplement with real Bracket editor fixtures and
+typed MCP tools before attributing end-to-end speedups. These measurements do
+not replace official-suite correctness, sanitizer runs or same-engine A/B
+measurements of keyword representations.

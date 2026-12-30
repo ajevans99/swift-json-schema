@@ -105,7 +105,14 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
 
   public var description: String { rawValue }
   public var isZero: Bool { JSONNumberNormalized(rawValue).isZero }
-  public var isInteger: Bool { JSONNumberNormalized(rawValue).isInteger }
+  public var isInteger: Bool {
+    // Grammar is validated at construction. A token made entirely of integer
+    // digits and its optional minus sign cannot have a fractional component.
+    if !rawValue.utf8.contains(where: { $0 == 0x2E || $0 == 0x65 || $0 == 0x45 }) {
+      return true
+    }
+    return JSONNumberNormalized(rawValue).isInteger
+  }
 
   public func integerValue() throws -> Int {
     try JSONNumberNormalized(rawValue).integerValue()
@@ -138,7 +145,9 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
   }
 
   public static func == (lhs: Self, rhs: Self) -> Bool {
-    JSONNumberNormalized(lhs.rawValue) == JSONNumberNormalized(rhs.rawValue)
+    if lhs.rawValue == rhs.rawValue { return true }
+    if let left = Int64(lhs.rawValue), let right = Int64(rhs.rawValue) { return left == right }
+    return JSONNumberNormalized(lhs.rawValue) == JSONNumberNormalized(rhs.rawValue)
   }
 
   public func hash(into hasher: inout Hasher) {
@@ -163,8 +172,36 @@ public struct JSONNumberLiteral: Hashable, Comparable, Sendable, CustomStringCon
   }
 }
 
+/// Normalizes a schema's fixed numeric bound once. The instance is compared
+/// exactly against that immutable representation, without changing its stored
+/// spelling or approximating arbitrary-precision numbers as Doubles.
+package struct NumberBound: Sendable {
+  package let literal: JSONNumberLiteral
+  private let normalized: JSONNumberNormalized
+  private let integer: Int64?
+
+  package init(_ literal: JSONNumberLiteral) {
+    self.literal = literal
+    self.normalized = JSONNumberNormalized(literal.rawValue)
+    self.integer = Int64(literal.rawValue)
+  }
+
+  /// Comparison of the candidate with this bound.
+  package func order(of candidate: JSONNumberLiteral) -> ComparisonResult {
+    if let integer, let value = Int64(candidate.rawValue) {
+      return value < integer
+        ? .orderedAscending
+        : value > integer ? .orderedDescending : .orderedSame
+    }
+    let value = JSONNumberNormalized(candidate.rawValue)
+    return value < normalized
+      ? .orderedAscending
+      : normalized < value ? .orderedDescending : .orderedSame
+  }
+}
+
 /// Canonical transient metadata. Only values outside the compact range allocate digit arrays.
-private enum JSONNumberNormalized: Hashable, Comparable {
+private enum JSONNumberNormalized: Hashable, Comparable, Sendable {
   case compact(JSONNumberCompact)
   case arbitrary(JSONNumberArbitrary)
 
@@ -288,7 +325,7 @@ private enum JSONNumberNormalized: Hashable, Comparable {
   }
 }
 
-private struct JSONNumberCompact: Hashable, Comparable {
+private struct JSONNumberCompact: Hashable, Comparable, Sendable {
   let negative: Bool
   let coefficient: UInt64
   let exponent: Int
@@ -472,7 +509,7 @@ private struct JSONNumberCompact: Hashable, Comparable {
 }
 
 /// Arbitrary-precision fallback; all coefficients and exponents are normalized.
-private struct JSONNumberArbitrary: Hashable, Comparable {
+private struct JSONNumberArbitrary: Hashable, Comparable, Sendable {
   private typealias ConversionError = JSONNumberLiteral.ConversionError
 
   let negative: Bool
