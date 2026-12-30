@@ -12,8 +12,8 @@ enum DecisionPlan: Sendable {
     case types(Set<JSONType>)
     case constant(JSONValue)
     case enumeration([JSONValue], index: Set<JSONValue>?)
-    case minimum(JSONNumberLiteral, exclusive: Bool)
-    case maximum(JSONNumberLiteral, exclusive: Bool)
+    case minimum(NumberBound, exclusive: Bool)
+    case maximum(NumberBound, exclusive: Bool)
     case length(Int, minimum: Bool)
     case itemCount(Int, minimum: Bool)
     case propertyCount(Int, minimum: Bool)
@@ -38,10 +38,12 @@ enum DecisionPlan: Sendable {
         return index?.contains(instance) ?? values.contains(instance)
       case .minimum(let bound, let exclusive):
         guard let number = instance.numberLiteral else { return true }
-        return exclusive ? number > bound : number >= bound
+        let order = bound.order(of: number)
+        return exclusive ? order == .orderedDescending : order != .orderedAscending
       case .maximum(let bound, let exclusive):
         guard let number = instance.numberLiteral else { return true }
-        return exclusive ? number < bound : number <= bound
+        let order = bound.order(of: number)
+        return exclusive ? order == .orderedAscending : order != .orderedDescending
       case .length(let bound, let minimum):
         guard let string = instance.string else { return true }
         return minimum ? string.unicodeScalars.count >= bound : string.unicodeScalars.count <= bound
@@ -116,7 +118,8 @@ enum DecisionPlan: Sendable {
         guard let values = value.array, !values.isEmpty else { return nil }
         constraints.append(.enumeration(values, index: values.count >= 32 ? Set(values) : nil))
       case "minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum":
-        guard let bound = value.numberLiteral else { return nil }
+        guard let literal = value.numberLiteral else { return nil }
+        let bound = NumberBound(literal)
         switch key.rawValue {
         case "minimum": constraints.append(.minimum(bound, exclusive: false))
         case "exclusiveMinimum": constraints.append(.minimum(bound, exclusive: true))
