@@ -120,8 +120,11 @@ public final class Context: Sendable {
     return graph.contains(identity)
   }
 
-  func frozenReference(for url: URL) -> Schema? {
-    Self.preparedDiagnostics?.target(for: url)
+  func frozenReference(for url: URL) throws(ValidationIssue) -> Schema {
+    guard let graph = Self.preparedDiagnostics else {
+      throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description)
+    }
+    return try graph.target(for: url)
   }
 
   @TaskLocal private static var indexingDefinitions = false
@@ -165,6 +168,11 @@ public final class Context: Sendable {
     registry.withLock { registry in
       let requests = registry.diagnosticLocationRequests ?? []
       registry.diagnosticLocationRequests = nil
+      // An admitted graph owns its bound targets separately. None of its
+      // resolvers will read or mutate these legacy publication caches.
+      registry.schemas.removeAll()
+      registry.referenceTargets.removeAll()
+      registry.dynamicTargets.removeAll()
       return (registry.catalog, requests)
     }
   }

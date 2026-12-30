@@ -133,7 +133,9 @@ struct JSONSchemaTestSuite {
         )
       }
 
-      if let localValidator, localValidator.hasPreparedDecisionPlan {
+      if let localValidator,
+        localValidator.hasPreparedDecisionPlan || localValidator.hasBoundReferenceDiagnostics
+      {
         #expect(localValidator.hasLockFreeDiagnostics)
         let (valid, preparedResult) = withoutPackageLocks {
           (localValidator.isValid(testCase.data), localValidator.validate(testCase.data))

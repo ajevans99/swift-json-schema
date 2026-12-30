@@ -21,6 +21,8 @@ public struct Validator: Sendable {
   /// or caller-provided code.
   var hasLockFreeDiagnostics: Bool { diagnosticGraph != nil }
 
+  var hasBoundReferenceDiagnostics: Bool { diagnosticGraph?.hasBoundReferences == true }
+
   var hasPreparedDecisionPlan: Bool {
     schema.preparedDecisionPlan != nil || referenceDecisionPlan != nil
   }
@@ -63,6 +65,10 @@ public struct Validator: Sendable {
       || PreparedDiagnosticGraph.isReferenceFree(rawSchema)
     {
       diagnosticGraph = PreparedDiagnosticGraph(root: schema)
+    } else if remoteSchemas.isEmpty && formatValidators.isEmpty,
+      let localGraph = PreparedLocalReferenceGraph.prepare(schema: schema, baseURI: baseURI)
+    {
+      diagnosticGraph = localGraph
     } else {
       diagnosticGraph = nil
       schema.context.discardDiagnosticLocationRequests()

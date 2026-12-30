@@ -262,10 +262,8 @@ struct ReferenceResolver {
     // evaluating it. An unexpected missing edge is an operational error,
     // not a silent fallback that would violate the admission contract.
     if context.isFrozenDiagnosticEvaluation {
-      guard !isDynamic, let target = context.frozenReference(for: refURL) else {
-        throw ReferenceResolverError.unresolvedReference(refURL)
-      }
-      return target
+      guard !isDynamic else { throw ReferenceResolverError.unresolvedReference(refURL) }
+      return try context.frozenReference(for: refURL)
     }
 
     // Share only the static target; dynamic overrides depend on the current evaluation.

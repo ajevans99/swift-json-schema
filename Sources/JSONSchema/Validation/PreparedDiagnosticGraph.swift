@@ -65,7 +65,7 @@ struct PreparedLocations: Sendable {
 
 /// Post-preparation resource metadata and statically bound references used
 /// by the complete diagnostic evaluator. This is intentionally an admission
-/// boundary: dynamic references, cycles and uncertified reference graphs
+/// boundary: dynamic and uncertified reference graphs
 /// still use the legacy reference evaluator until their semantics are frozen.
 struct PreparedDiagnosticGraph: Sendable {
   /// Immutable reference storage keeps the task-local handle one word even
@@ -74,25 +74,35 @@ struct PreparedDiagnosticGraph: Sendable {
     let catalogs: [PreparedResourceIdentity: ResourceCatalog]
     let targets: [Int: Schema]
     let referenceIDs: [URL: Int]
+    let failures: [URL: ValidationIssue]
     let locations: [PreparedLocationIdentity: PreparedLocations]
 
     init(
       catalogs: [PreparedResourceIdentity: ResourceCatalog],
       targets: [Int: Schema],
       referenceIDs: [URL: Int],
+      failures: [URL: ValidationIssue],
       locations: [PreparedLocationIdentity: PreparedLocations]
     ) {
       self.catalogs = catalogs
       self.targets = targets
       self.referenceIDs = referenceIDs
+      self.failures = failures
       self.locations = locations
     }
   }
 
   private let storage: Storage
 
-  init?(root: Schema, targets: [Int: Schema] = [:], referenceIDs: [URL: Int] = [:]) {
-    guard let rootID = root.context.preparedResourceIdentity else { return nil }
+  init?(
+    root: Schema,
+    targets: [Int: Schema] = [:],
+    referenceIDs: [URL: Int] = [:],
+    failures: [URL: ValidationIssue] = [:]
+  ) {
+    guard let rootID = root.context.preparedResourceIdentity,
+      targets.values.allSatisfy({ $0.context.preparedResourceIdentity != nil })
+    else { return nil }
     var catalogs: [PreparedResourceIdentity: ResourceCatalog] = [:]
     var locations: [PreparedLocationIdentity: PreparedLocations] = [:]
     func capture(_ context: Context, id: PreparedResourceIdentity) {
@@ -113,6 +123,7 @@ struct PreparedDiagnosticGraph: Sendable {
       catalogs: catalogs,
       targets: targets,
       referenceIDs: referenceIDs,
+      failures: failures,
       locations: locations
     )
   }
@@ -133,9 +144,16 @@ struct PreparedDiagnosticGraph: Sendable {
     return .some(locations.selfLocation)
   }
 
-  func target(for url: URL) -> Schema? {
-    guard let id = storage.referenceIDs[url] else { return nil }
-    return storage.targets[id]
+  var hasBoundReferences: Bool {
+    !storage.referenceIDs.isEmpty || !storage.failures.isEmpty
+  }
+
+  func target(for url: URL) throws(ValidationIssue) -> Schema {
+    if let failure = storage.failures[url] { throw failure }
+    guard let id = storage.referenceIDs[url], let target = storage.targets[id] else {
+      throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description)
+    }
+    return target
   }
 
   /// Conservatively reject reference-shaped keys anywhere, including unknown

@@ -159,17 +159,75 @@ struct PreparedDiagnosticGraphTests {
     }
   }
 
-  @Test func incompleteAndDynamicReferenceGraphsAreNotAdmitted() throws {
+  @Test func productiveRecursionAndDeferredFailuresShareTheFrozenGraph() async throws {
+    let raw = try JSONValue.parse(
+      ##"""
+      {
+        "$id":"https://example.test/tree",
+        "$defs":{"node":{"properties":{
+          "value":{"type":"integer","pattern":"abc"},
+          "next":{"$ref":"#/$defs/node"},
+          "unknown":{"$ref":"#/$defs/missing"}
+        }}},
+        "$ref":"#/$defs/node"
+      }
+      """##
+    )
+    let validator = try Validator.compile(raw)
+    let legacy = try Schema(rawSchema: raw, context: .init(dialect: .draft2020_12))
+    #expect(!validator.hasPreparedDecisionPlan)
+    #expect(validator.hasBoundReferenceDiagnostics)
+    let inputs: [JSONValue] = [
+      ["value": 1, "next": ["value": 2]], ["value": "wrong"],
+      ["next": ["value": "wrong"]], ["unknown": 1], [:],
+    ]
+    let expected = inputs.map { legacy.validate($0) }
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for worker in 0 ..< 12 {
+        group.addTask { () throws -> Void in
+          for iteration in 0 ..< 12 {
+            let index = (worker + iteration) % inputs.count
+            let actual = withoutPackageLocks { validator.validate(inputs[index]) }
+            #expect(actual == expected[index])
+            #expect(annotations(actual) == annotations(expected[index]))
+            #expect(
+              try actual.renderedOutput(level: .verbose)
+                == expected[index].renderedOutput(level: .verbose)
+            )
+            #expect(
+              withoutPackageLocks { validator.isValid(inputs[index]) } == expected[index].isValid
+            )
+          }
+        }
+      }
+      try await group.waitForAll()
+    }
+  }
+
+  @Test func scalarDistinctUnknownKeywordLocationsRemainDistinct() throws {
+    let validator = try Validator.compile(schemaText: #"{"é":1,"e\u0301":2}"#)
+    let result = withoutPackageLocks { validator.validate(0) }
+    let scalarFragments = (result.annotations ?? [])
+      .compactMap {
+        $0.absoluteSchemaLocation?.fragment(percentEncoded: false)
+          .map {
+            $0.unicodeScalars.map(\.value)
+          }
+      }
+    #expect(Set(scalarFragments) == Set([[47, 233], [47, 101, 769]]))
+  }
+
+  @Test func boundReferenceFailuresAndLoopsPreserveOperationalSemantics() throws {
     let loop = try Validator.compile(schemaText: ##"{"$ref":"#"}"##)
     let unresolved = try Validator.compile(schemaText: ##"{"$ref":"#/$defs/unknown"}"##)
     let dynamic = try Validator.compile(
       schemaText: ##"{"$dynamicAnchor":"node","properties":{"next":{"$dynamicRef":"#node"}}}"##
     )
-    #expect(!loop.hasLockFreeDiagnostics)
-    #expect(!unresolved.hasLockFreeDiagnostics)
+    #expect(loop.hasLockFreeDiagnostics)
+    #expect(unresolved.hasLockFreeDiagnostics)
     #expect(!dynamic.hasLockFreeDiagnostics)
-    #expect(!loop.validate(1).isEvaluationComplete)
-    let unresolvedResult = unresolved.validate(1)
+    #expect(!withoutPackageLocks { loop.validate(1) }.isEvaluationComplete)
+    let unresolvedResult = withoutPackageLocks { unresolved.validate(1) }
     #expect(!unresolvedResult.isValid)
     #expect(unresolvedResult.errors?.first?.keyword == "$ref")
     // Preserve the existing deferred-reference error contract.
