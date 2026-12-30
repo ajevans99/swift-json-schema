@@ -4,9 +4,24 @@ import Foundation
 ///
 /// Dynamic scopes are local to each evaluation, not shared by concurrent callers.
 public final class Context: Sendable {
-  var dialect: Dialect {
-    get { registry.read { $0.dialect } }
-    set { registry.withLock { $0.dialect = newValue } }
+  /// The dialect belongs to this resource view, not the shared document registry.
+  /// Child resources may select a different dialect without changing their siblings.
+  let dialect: Dialect
+  private let defaultDialect: Dialect
+
+  func scoped(to dialect: Dialect, establishingDefault: Bool = false) -> Context {
+    let defaultDialect = establishingDefault ? dialect : self.defaultDialect
+    guard self.dialect != dialect || self.defaultDialect != defaultDialect else { return self }
+    return Context(
+      storage: storage,
+      retaining: retainedStorage != nil,
+      dialect: dialect,
+      defaultDialect: defaultDialect
+    )
+  }
+
+  func independentDocumentScope() -> Context {
+    scoped(to: defaultDialect)
   }
 
   var rootRawSchema: JSONValue? {
@@ -17,6 +32,7 @@ public final class Context: Sendable {
   struct IdentifierLocation: Sendable {
     let document: URL
     let pointer: JSONPointer
+    let dialect: Dialect
   }
 
   var identifierRegistry: [URL: IdentifierLocation] {
@@ -196,7 +212,6 @@ public final class Context: Sendable {
   }
 
   private struct Registry: Sendable {
-    var dialect: Dialect
     var rootRawSchema: JSONValue?
     var identifiers: [URL: IdentifierLocation] = [:]
     var documents: [URL: SchemaDocument] = [:]
@@ -219,13 +234,12 @@ public final class Context: Sendable {
     let preparesDecisionPlan: Bool
 
     init(
-      dialect: Dialect,
       remotes: [String: JSONValue],
       formats: [any FormatValidator],
       preparesDecisionPlan: Bool
     ) {
       self.preparesDecisionPlan = preparesDecisionPlan
-      self.registry = LockIsolated(Registry(dialect: dialect))
+      self.registry = LockIsolated(Registry())
       self.remotes = LockIsolated(remotes)
       self.formats = LockIsolated(
         Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
@@ -237,17 +251,28 @@ public final class Context: Sendable {
   private unowned let storage: Storage
   private var registry: LockIsolated<Registry> { storage.registry }
 
-  private init(storage: Storage, retaining: Bool) {
+  private init(storage: Storage, retaining: Bool, dialect: Dialect, defaultDialect: Dialect) {
     self.storage = storage
     self.retainedStorage = retaining ? storage : nil
+    self.dialect = dialect
+    self.defaultDialect = defaultDialect
   }
 
   func borrowing() -> Context {
-    retainedStorage == nil ? self : Context(storage: storage, retaining: false)
+    retainedStorage == nil
+      ? self
+      : Context(
+        storage: storage,
+        retaining: false,
+        dialect: dialect,
+        defaultDialect: defaultDialect
+      )
   }
 
   func retaining() -> Context {
-    retainedStorage != nil ? self : Context(storage: storage, retaining: true)
+    retainedStorage != nil
+      ? self
+      : Context(storage: storage, retaining: true, dialect: dialect, defaultDialect: defaultDialect)
   }
 
   func sharesStorage(with other: Context) -> Bool {
@@ -272,16 +297,17 @@ public final class Context: Sendable {
     registry.withLock { $0.dynamicTargets[key] = cached }
   }
 
-  /// The first registered document is the root, and its `$schema` selects the context's dialect.
-  func registerDocument(_ rawSchema: JSONValue, at url: URL, declaredDialect: Dialect? = nil) {
+  /// Returns whether this is the first registered document. The root raw schema
+  /// is retained for legacy context operations, but stores no shared dialect.
+  @discardableResult
+  func registerDocument(_ rawSchema: JSONValue, at url: URL) -> Bool {
     registry.withLock {
-      if $0.rootRawSchema == nil {
-        $0.rootRawSchema = rawSchema
-        if let declaredDialect { $0.dialect = declaredDialect }
-      }
+      let isFirst = $0.rootRawSchema == nil
+      if isFirst { $0.rootRawSchema = rawSchema }
       if $0.documents[url] == nil {
         $0.documents[url] = SchemaDocument(url: url, rawSchema: rawSchema)
       }
+      return isFirst
     }
   }
 
@@ -340,13 +366,14 @@ public final class Context: Sendable {
     preparesDecisionPlan: Bool
   ) {
     let storage = Storage(
-      dialect: dialect,
       remotes: remoteSchema,
       formats: formatValidators,
       preparesDecisionPlan: preparesDecisionPlan
     )
     self.storage = storage
     self.retainedStorage = storage
+    self.dialect = dialect
+    self.defaultDialect = dialect
   }
 
   var preparesDecisionPlan: Bool { storage.preparesDecisionPlan }

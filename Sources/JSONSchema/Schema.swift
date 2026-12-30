@@ -15,18 +15,23 @@ public struct Schema: ValidatableSchema {
   ) throws(SchemaIssue) {
     self.rawSchema = rawSchema
     self.location = location
-    self.context = context
 
     let documentURL = baseURI.withoutFragment ?? baseURI
     self.documentURL = documentURL
-    context.registerDocument(
-      rawSchema,
-      at: documentURL,
-      declaredDialect: location.isRoot
-        ? rawSchema.object?[Keywords.SchemaKeyword.name]?.string.flatMap(Dialect.init(uri:)) : nil
+    let isFirst = context.registerDocument(rawSchema, at: documentURL)
+    let resourceDialect =
+      Self.declaredResourceDialect(
+        in: rawSchema,
+        isDocumentRoot: location.isRoot,
+        baseURI: baseURI
+      ) ?? context.dialect
+    let resourceContext = context.scoped(
+      to: resourceDialect,
+      establishingDefault: isFirst && location.isRoot
     )
+    self.context = resourceContext
 
-    let context = context.borrowing()
+    let context = resourceContext.borrowing()
     switch rawSchema {
     case .boolean(let boolValue):
       self.schema = BooleanSchema(
@@ -46,6 +51,22 @@ public struct Schema: ValidatableSchema {
     default:
       throw .schemaShouldBeBooleanOrObject
     }
+  }
+
+  /// Only a document root or a non-fragment resource identifier can declare
+  /// another dialect. An ordinary subschema inherits its containing resource.
+  static func declaredResourceDialect(
+    in rawSchema: JSONValue,
+    isDocumentRoot: Bool,
+    baseURI: URL
+  ) -> Dialect? {
+    guard let object = rawSchema.object else { return nil }
+    if !isDocumentRoot {
+      guard let id = object["$id"]?.string, !id.hasPrefix("#"),
+        URL(string: id, relativeTo: baseURI) != nil
+      else { return nil }
+    }
+    return object["$schema"]?.string.flatMap(Dialect.init(uri:))
   }
 
   public init(
@@ -329,7 +350,16 @@ package struct ObjectSchema: ValidatableSchema {
     // Keywords created under the same base URI share memoized absolute locations.
     var locations = SchemaCache()
 
-    var activeVocabularies = context.activeVocabularies
+    var activeVocabularies = dialect.hasVocabularies ? context.activeVocabularies : nil
+
+    // A resource with its own $schema starts a new vocabulary scope. An ordinary
+    // subschema inherits the containing resource's vocabulary selection.
+    if schemaValue[Keywords.SchemaKeyword.name]?.string != nil,
+      location.isRoot
+        || schemaValue[Keywords.Identifier.name]?.string.map({ !$0.hasPrefix("#") }) == true
+    {
+      activeVocabularies = nil
+    }
 
     // First pass: Process $schema to inherit metaschema vocabularies
     if let schemaKeywordValue = schemaValue[Keywords.SchemaKeyword.name] {
@@ -397,7 +427,7 @@ package struct ObjectSchema: ValidatableSchema {
         let documentURL = baseURI.withoutFragment ?? baseURI
         context.registerIdentifier(
           baseURI,
-          location: .init(document: documentURL, pointer: location)
+          location: .init(document: documentURL, pointer: location, dialect: dialect)
         )
       }
 

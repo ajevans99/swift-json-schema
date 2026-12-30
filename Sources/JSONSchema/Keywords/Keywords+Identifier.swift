@@ -45,7 +45,8 @@ extension Keywords {
         newURL.absoluteURL,
         location: .init(
           document: documentURL,
-          pointer: context.location.dropLast()
+          pointer: context.location.dropLast(),
+          dialect: context.context.dialect
         )
       )
 

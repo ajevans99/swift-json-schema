@@ -14,8 +14,6 @@ package enum Keywords {
       self.context = context
     }
 
-    func processIdentifier(into context: inout Context) { context.dialect = .draft2020_12 }
-
     /// The `$vocabulary` of the meta-schema this keyword names, which governs `schema`.
     ///
     /// A meta-schema that names itself is governed by its own `$vocabulary`.
