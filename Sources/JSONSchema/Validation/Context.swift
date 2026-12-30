@@ -25,34 +25,28 @@ public final class Context: Sendable {
   }
 
   var rootRawSchema: JSONValue? {
-    registry.read { $0.rootRawSchema }
+    registry.read { $0.catalog.rootRawSchema }
   }
 
-  /// Identifies where a `$id` lives: which document and what JSON pointer inside it.
-  struct IdentifierLocation: Sendable {
-    let document: URL
-    let pointer: JSONPointer
-    let dialect: Dialect
-  }
+  typealias IdentifierLocation = ResourceCatalog.IdentifierLocation
 
   var identifierRegistry: [URL: IdentifierLocation] {
-    registry.read { $0.identifiers }
+    registry.read { $0.catalog.identifiers }
   }
 
   /// Cache of every raw schema document we've loaded, keyed by canonical document URL.
   var documentCache: [URL: SchemaDocument] {
-    registry.read { $0.documents }
+    registry.read { $0.catalog.documents }
   }
 
   /// Per-document map of `$dynamicAnchor` names to their location and base URI.
   var documentDynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] {
-    registry.read { $0.dynamicAnchors }
+    registry.read { $0.catalog.dynamicAnchors }
   }
 
-  private var lockedRemoteSchemaStorage: LockIsolated<[String: JSONValue]> { storage.remotes }
   var remoteSchemaStorage: [String: JSONValue] {
-    get { lockedRemoteSchemaStorage.read { $0 } }
-    set { lockedRemoteSchemaStorage.withLock { $0 = newValue } }
+    get { storage.remotes.value }
+    set { storage.remotes.replaceLegacyValue(newValue) }
   }
 
   var schemaCache: [String: Schema] {
@@ -60,11 +54,11 @@ public final class Context: Sendable {
   }
 
   var anchors: [URL: JSONPointer] {
-    registry.read { $0.anchors }
+    registry.read { $0.catalog.anchors }
   }
 
   var dynamicAnchorVersion: Int {
-    registry.read { $0.dynamicAnchorVersion }
+    registry.read { $0.catalog.dynamicAnchorVersion }
   }
 
   typealias DynamicScope = [String: (document: URL, pointer: JSONPointer, baseURI: URL)]
@@ -180,12 +174,9 @@ public final class Context: Sendable {
   }
 
   /// Validators used when the ``Keywords.Format`` keyword is present.
-  private var lockedFormatValidators: LockIsolated<[String: any FormatValidator]> {
-    storage.formats
-  }
   var formatValidators: [String: any FormatValidator] {
-    get { lockedFormatValidators.read { $0 } }
-    set { lockedFormatValidators.withLock { $0 = newValue } }
+    get { storage.formats.value }
+    set { storage.formats.replaceLegacyValue(newValue) }
   }
 
   /// Set of active vocabularies that should be applied when creating schemas.
@@ -212,20 +203,43 @@ public final class Context: Sendable {
   }
 
   private struct Registry: Sendable {
-    var rootRawSchema: JSONValue?
-    var identifiers: [URL: IdentifierLocation] = [:]
-    /// Populated only when explicit Validator compilation pre-indexes supplied
-    /// resources. Conflicting URI identities cannot be resolved by cache order.
-    var ambiguousResourceURLs: Set<URL> = []
-    var isCollectingResourceIdentities: Bool = false
-    var documents: [URL: SchemaDocument] = [:]
-    var dynamicAnchors: [URL: [String: (pointer: JSONPointer, baseURI: URL)]] = [:]
-    /// Increments whenever a dynamic anchor is registered, invalidating memoized resource scopes.
-    var dynamicAnchorVersion = 0
+    var catalog: ResourceCatalog
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
     var dynamicTargets: [DynamicTargetKey: Schema] = [:]
-    var anchors: [URL: JSONPointer] = [:]
+  }
+
+  /// Explicitly prepared validators own a frozen copy-on-write configuration.
+  /// The legacy Context API retains its internal mutable registry semantics.
+  /// Neither reading a prepared configuration nor constructing it needs locks.
+  private enum ConfigurationCell<Value: Sendable>: Sendable {
+    case frozen(Value)
+    case legacy(LockIsolated<Value>)
+
+    init(_ value: Value, frozen: Bool) {
+      self = frozen ? .frozen(value) : .legacy(LockIsolated(value))
+    }
+
+    var value: Value {
+      switch self {
+      case .frozen(let value): value
+      case .legacy(let cell): cell.read { $0 }
+      }
+    }
+
+    func replaceLegacyValue(_ newValue: Value) {
+      // Only internal legacy Context operations can mutate configuration.
+      // A public Validator never exposes its underlying Context.
+      guard case .legacy(let cell) = self else {
+        preconditionFailure("Prepared validator configuration is immutable")
+      }
+      cell.withLock { $0 = newValue }
+    }
+
+    var isFrozen: Bool {
+      if case .frozen = self { return true }
+      return false
+    }
   }
 
   /// Public schemas retain storage. Cached compiled graphs borrow it, so storage
@@ -233,8 +247,8 @@ public final class Context: Sendable {
   /// is promoted to an owning context before it is returned.
   private final class Storage: Sendable {
     let registry: LockIsolated<Registry>
-    let remotes: LockIsolated<[String: JSONValue]>
-    let formats: LockIsolated<[String: any FormatValidator]>
+    let remotes: ConfigurationCell<[String: JSONValue]>
+    let formats: ConfigurationCell<[String: any FormatValidator]>
     let preparesDecisionPlan: Bool
 
     init(
@@ -245,11 +259,13 @@ public final class Context: Sendable {
     ) {
       self.preparesDecisionPlan = preparesDecisionPlan
       self.registry = LockIsolated(
-        Registry(isCollectingResourceIdentities: collectsResourceIdentities)
+        Registry(catalog: ResourceCatalog(collectsResourceIdentities: collectsResourceIdentities))
       )
-      self.remotes = LockIsolated(remotes)
-      self.formats = LockIsolated(
-        Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) })
+      let frozen = preparesDecisionPlan || collectsResourceIdentities
+      self.remotes = ConfigurationCell(remotes, frozen: frozen)
+      self.formats = ConfigurationCell(
+        Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) }),
+        frozen: frozen
       )
     }
   }
@@ -290,91 +306,96 @@ public final class Context: Sendable {
     registry.read { $0.referenceTargets[key] }
   }
 
-  func cacheReferenceTarget(_ schema: Schema, for key: URL) {
+  /// Publish a compiled target once. A racing compiler reuses the first
+  /// published value rather than replacing it while another call evaluates.
+  func cacheReferenceTarget(_ schema: Schema, for key: URL) -> Schema {
     let cached = schema.cached(in: self)
-    registry.withLock { $0.referenceTargets[key] = cached }
+    return registry.withLock { current in
+      if let existing = current.referenceTargets[key] { return existing }
+      current.referenceTargets[key] = cached
+      return cached
+    }
   }
 
   func dynamicTarget(for key: DynamicTargetKey) -> Schema? {
     registry.read { $0.dynamicTargets[key] }
   }
 
-  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) {
+  func cacheDynamicTarget(_ schema: Schema, for key: DynamicTargetKey) -> Schema {
     let cached = schema.cached(in: self)
-    registry.withLock { $0.dynamicTargets[key] = cached }
+    return registry.withLock { current in
+      if let existing = current.dynamicTargets[key] { return existing }
+      current.dynamicTargets[key] = cached
+      return cached
+    }
   }
 
-  /// Returns whether this is the first registered document. The root raw schema
-  /// is retained for legacy context operations, but stores no shared dialect.
   @discardableResult
   func registerDocument(_ rawSchema: JSONValue, at url: URL) -> Bool {
-    registry.withLock {
-      let isFirst = $0.rootRawSchema == nil
-      if isFirst { $0.rootRawSchema = rawSchema }
-      if $0.documents[url] == nil {
-        $0.documents[url] = SchemaDocument(url: url, rawSchema: rawSchema)
-      }
-      return isFirst
-    }
+    registry.withLock { $0.catalog.registerDocument(rawSchema, at: url) }
   }
 
   func registerIdentifier(_ url: URL, location: IdentifierLocation) {
-    let resourceURL = url.withoutFragment ?? url
-    registry.withLock {
-      if let previous = $0.identifiers[url] {
-        if $0.isCollectingResourceIdentities,
-          !Self.samePhysicalResource(
-            previous,
-            documents: $0.documents,
-            location,
-            otherDocuments: $0.documents
-          )
-        {
-          $0.ambiguousResourceURLs.insert(url)
-        }
-        return
-      }
-      $0.identifiers[url] = location
-      if $0.documents[resourceURL] == nil, let document = $0.documents[location.document] {
-        $0.documents[resourceURL] = SchemaDocument(
-          url: resourceURL,
-          rawSchema: document.rawSchema
-        )
-      }
-    }
+    registry.withLock { $0.catalog.registerIdentifier(url, location: location) }
   }
 
   func registerAnchor(_ url: URL, at location: JSONPointer) {
-    registry.withLock {
-      if $0.anchors[url] == nil { $0.anchors[url] = location }
-    }
+    registry.withLock { $0.catalog.registerAnchor(url, at: location) }
   }
 
   func registerDynamicAnchor(_ name: String, at location: JSONPointer, baseURI: URL) {
-    let document = baseURI.withoutFragment ?? baseURI
     registry.withLock {
-      if $0.dynamicAnchors[document]?[name] == nil {
-        $0.dynamicAnchors[document, default: [:]][name] = (location, baseURI)
-        $0.dynamicAnchorVersion += 1
-      }
+      $0.catalog.registerDynamicAnchor(name, at: location, baseURI: baseURI)
     }
-  }
-
-  private static func samePhysicalResource(
-    _ lhs: IdentifierLocation,
-    documents: [URL: SchemaDocument],
-    _ rhs: IdentifierLocation,
-    otherDocuments: [URL: SchemaDocument]
-  ) -> Bool {
-    guard lhs.pointer == rhs.pointer, lhs.dialect == rhs.dialect else { return false }
-    guard let left = documents[lhs.document], let right = otherDocuments[rhs.document] else {
-      return false
-    }
-    return left.rawSchema == right.rawSchema
   }
 
   func isAmbiguousResource(_ url: URL) -> Bool {
-    registry.read { $0.ambiguousResourceURLs.contains(url) }
+    registry.read { $0.catalog.isAmbiguousResource(url) }
+  }
+
+  /// Coherent initial resource lookup. Schema compilation and pointer traversal
+  /// happen after this snapshot returns; only dictionary lookups occur under
+  /// the existing registry lock.
+  struct InitialResourceLookup: Sendable {
+    enum Target: Sendable {
+      case ambiguous
+      case cached(Schema)
+      case identified(ResourceCatalog.ResourceLocation)
+      case notFound
+    }
+
+    // Draft 7 may refer to its own loaded meta-schema. Keep identifier
+    // presence even when ambiguity or a cached schema takes precedence.
+    let hasLocalIdentifier: Bool
+    let target: Target
+  }
+
+  func initialResourceLookup(for url: URL) -> InitialResourceLookup {
+    let cacheKey = url.absoluteString
+    return registry.read {
+      if $0.catalog.isAmbiguousResource(url) {
+        return .init(
+          hasLocalIdentifier: $0.catalog.identifiers[url] != nil,
+          target: .ambiguous
+        )
+      }
+      if let cached = $0.schemas[cacheKey] {
+        return .init(
+          hasLocalIdentifier: $0.catalog.identifiers[url] != nil,
+          target: .cached(cached)
+        )
+      }
+      if let location = $0.catalog.resourceLocation(for: url) {
+        return .init(hasLocalIdentifier: true, target: .identified(location))
+      }
+      return .init(hasLocalIdentifier: false, target: .notFound)
+    }
+  }
+
+  /// The URN compatibility path asks for the registered base location directly,
+  /// rather than selecting a schema from the initial resource cache.
+  func resourceLocation(for url: URL) -> ResourceCatalog.ResourceLocation? {
+    registry.read { $0.catalog.resourceLocation(for: url) }
   }
 
   /// Index explicitly supplied documents before a Validator escapes preparation.
@@ -398,20 +419,10 @@ public final class Context: Sendable {
       return
     }
 
-    // Reserve physical retrieval identities first. Otherwise a different
-    // document's canonical or nested identifier could shadow a retrieval URL.
-    registry.withLock { current in
-      for (url, raw) in documents {
-        if let previous = current.documents[url] {
-          if previous.rawSchema != raw { current.ambiguousResourceURLs.insert(url) }
-        } else {
-          current.documents[url] = SchemaDocument(url: url, rawSchema: raw)
-        }
-      }
-    }
+    registry.withLock { $0.catalog.reserveSuppliedDocuments(documents) }
 
     let formats = Array(formatValidators.values)
-    for (url, raw) in documents where Self.containsResourceIdentifier(raw) {
+    for (url, raw) in documents where ResourceCatalog.containsResourceIdentifier(raw) {
       let transient = Context(
         dialect: defaultDialect,
         remoteSchema: supplied,
@@ -423,83 +434,15 @@ public final class Context: Sendable {
         continue
       }
 
-      let discovered = indexed.context.registry.read { $0 }
-      registry.withLock { current in
-        for (documentURL, document) in discovered.documents {
-          if let previous = current.documents[documentURL] {
-            // Alias entries carry the whole document. Two different raw
-            // documents cannot share that URI without an ambiguous pointer base.
-            if previous.rawSchema != document.rawSchema {
-              current.ambiguousResourceURLs.insert(documentURL)
-            }
-          } else {
-            current.documents[documentURL] = document
-          }
-        }
-
-        current.ambiguousResourceURLs.formUnion(discovered.ambiguousResourceURLs)
-        for (resourceURL, identifier) in discovered.identifiers {
-          if let previous = current.identifiers[resourceURL] {
-            if !Self.samePhysicalResource(
-              previous,
-              documents: current.documents,
-              identifier,
-              otherDocuments: discovered.documents
-            ) {
-              current.ambiguousResourceURLs.insert(resourceURL)
-            }
-          } else {
-            current.identifiers[resourceURL] = identifier
-          }
-        }
-
-        for (anchorURL, pointer) in discovered.anchors where current.anchors[anchorURL] == nil {
-          current.anchors[anchorURL] = pointer
-        }
-        for (resourceURL, anchors) in discovered.dynamicAnchors {
-          for (name, anchor) in anchors where current.dynamicAnchors[resourceURL]?[name] == nil {
-            current.dynamicAnchors[resourceURL, default: [:]][name] = anchor
-            current.dynamicAnchorVersion += 1
-          }
-        }
-      }
+      let discovered = indexed.context.registry.read { $0.catalog }
+      registry.withLock { $0.catalog.merge(discovered) }
     }
 
     finishCollectingResourceIdentities()
   }
 
   private func finishCollectingResourceIdentities() {
-    // An identifier whose physical pointer base is ambiguous must also fail
-    // closed. Propagate through nested aliases with a finite worklist, independent
-    // of dictionary traversal order.
-    registry.withLock { current in
-      current.isCollectingResourceIdentities = false
-      guard !current.ambiguousResourceURLs.isEmpty else { return }
-      var dependents: [URL: [URL]] = [:]
-      for (resourceURL, identifier) in current.identifiers {
-        dependents[identifier.document, default: []].append(resourceURL)
-      }
-      var pending = Array(current.ambiguousResourceURLs)
-      while let url = pending.popLast() {
-        for dependent in dependents[url] ?? []
-        where current.ambiguousResourceURLs.insert(dependent).inserted {
-          pending.append(dependent)
-        }
-      }
-    }
-  }
-
-  private static func containsResourceIdentifier(_ raw: JSONValue) -> Bool {
-    var pending = [raw]
-    while let value = pending.popLast() {
-      if let object = value.object {
-        if object["$id"]?.string != nil { return true }
-        pending.append(contentsOf: object.values)
-      } else if let array = value.array {
-        pending.append(contentsOf: array)
-      }
-    }
-    return false
+    registry.withLock { $0.catalog.finishCollectingResourceIdentities() }
   }
 
   func cacheSchema(_ schema: Schema, at uri: String) {
@@ -540,6 +483,7 @@ public final class Context: Sendable {
   }
 
   var preparesDecisionPlan: Bool { storage.preparesDecisionPlan }
+  var hasFrozenConfiguration: Bool { storage.remotes.isFrozen && storage.formats.isFrozen }
 
   package func independentContext() -> Context {
     Context(

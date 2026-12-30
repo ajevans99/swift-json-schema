@@ -1,0 +1,10 @@
+// swift-tools-version: 6.1
+import PackageDescription
+let package = Package(name:"representation-probe",
+ platforms:[.macOS(.v13)],
+ dependencies:[.package(url:"https://github.com/apple/swift-collections.git",exact:"1.7.8")],
+ targets:[
+ .target(name:"OrderedJSON",dependencies:[.product(name:"OrderedCollections",package:"swift-collections")]),
+ .target(name:"JSONSchema",dependencies:["OrderedJSON",.product(name:"OrderedCollections",package:"swift-collections")],resources:[.process("Resources")]),
+ .executableTarget(name:"RepresentationProbe",dependencies:["JSONSchema"])
+ ],swiftLanguageModes:[.v6])
