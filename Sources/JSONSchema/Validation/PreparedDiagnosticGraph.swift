@@ -243,17 +243,15 @@ struct PreparedDiagnosticGraph: Sendable {
     return target
   }
 
-  /// Conservatively reject reference-shaped keys anywhere, including unknown
-  /// or annotation data. This cannot admit an evaluator containing a live
-  /// reference, even when a custom vocabulary or nested resource is present.
-  static func isReferenceFree(_ schema: JSONValue) -> Bool {
+  /// Walk the actual evaluator's children, not arbitrary JSON values.
+  /// Reference-shaped annotations and unreferenced definitions are inert.
+  static func isReferenceFree(_ schema: Schema) -> Bool {
     var pending = [schema]
-    while let value = pending.popLast() {
-      if let object = value.object {
-        if object["$ref"] != nil || object["$dynamicRef"] != nil { return false }
-        pending.append(contentsOf: object.values)
-      } else if let array = value.array {
-        pending.append(contentsOf: array)
+    while let next = pending.popLast() {
+      guard let object = next.schema as? ObjectSchema else { continue }
+      for step in object.keywordSteps {
+        if case .reference = step.invocation { return false }
+        pending.append(contentsOf: step.invocation.diagnosticChildren)
       }
     }
     return true

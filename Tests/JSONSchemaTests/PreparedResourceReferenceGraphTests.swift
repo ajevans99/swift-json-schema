@@ -105,14 +105,106 @@ struct PreparedResourceReferenceGraphTests {
     )
   }
 
-  @Test func unresolvedAndCrossResourceDynamicRemainFallback() throws {
+  @Test func crossDocumentDynamicBookendsUseOutermostResource() async throws {
+    try await check(
+      root: ##"""
+        {"$id":"https://example.test/strict","$dynamicAnchor":"node",
+          "$ref":"https://example.test/tree","unevaluatedProperties":false}
+        """##,
+      remotes: [
+        "https://example.test/tree": ##"""
+        {"$id":"https://example.test/tree","$dynamicAnchor":"node",
+          "type":"object","properties":{"data":true,"children":{
+            "type":"array","items":{"$dynamicRef":"#node"}}}}
+        """##
+      ],
+      inputs: [
+        ["data": 1, "children": [["data": 2]]],
+        ["data": 1, "children": [["extra": true]]],
+        ["extra": true], [:],
+      ],
+      expectedValid: [true, false, false, true]
+    )
+  }
+
+  @Test func embeddedDynamicResourceUsesRootAnchorInRecursiveChild() async throws {
+    try await check(
+      root: ##"""
+        {"$id":"https://example.test/root","$dynamicAnchor":"node",
+          "$defs":{"generic":{"$id":"https://example.test/generic","$dynamicAnchor":"node",
+            "type":"object","properties":{"child":{"$dynamicRef":"#node"}}}},
+          "$ref":"https://example.test/generic","required":["tag"]}
+        """##,
+      inputs: [["tag": 1, "child": ["tag": 2]], ["tag": 1, "child": [:]], [:]],
+      expectedValid: [true, false, false]
+    )
+  }
+
+  @Test func nonprogressingCrossDocumentDynamicReferenceRemainsIncomplete() throws {
+    let raw = try JSONValue.parse(##"{"$ref":"https://example.test/a"}"##)
+    let documents = [
+      "https://example.test/a": try JSONValue.parse(
+        ##"{"$id":"https://example.test/a","$dynamicAnchor":"a","$dynamicRef":"https://example.test/b#b"}"##
+      ),
+      "https://example.test/b": try JSONValue.parse(
+        ##"{"$id":"https://example.test/b","$dynamicAnchor":"b","$dynamicRef":"https://example.test/a#a"}"##
+      ),
+    ]
+    let validator = try Validator.compile(raw, remoteSchemas: documents)
+    try #require(validator.hasLockFreeDiagnostics)
+    let oracle = try Schema(
+      rawSchema: raw,
+      context: .init(
+        dialect: .draft2020_12,
+        remoteSchema: documents,
+        formatValidators: [],
+        preparesDecisionPlan: false,
+        collectsResourceIdentities: true
+      )
+    )
+    oracle.context.preindexSuppliedDocuments()
+    let result = withoutPackageLocks { validator.validate(1) }
+    #expect(!result.isEvaluationComplete)
+    #expect(result == oracle.validate(1))
+  }
+
+  @Test(arguments: ["urn:example:root", "file:///example/root.json"])
+  func nonHTTPResourceIdentifiersResolveWithoutIO(uri: String) async throws {
+    try await check(
+      root: """
+        {"$id":"\(uri)","$defs":{"value":{"type":"integer"}},"$ref":"#/$defs/value"}
+        """,
+      inputs: [1, "wrong"],
+      expectedValid: [true, false]
+    )
+  }
+
+  @Test func annotationAndUnreachableDefinitionsAreNotLiveReferences() throws {
+    let raw = try JSONValue.parse(
+      ##"{"type":"integer","x-metadata":{"$ref":"https://example.test/missing"},"$defs":{"unused":{"$ref":"https://example.test/also-missing"}}}"##
+    )
+    let validator = try Validator.compile(raw)
+    let legacy = try Schema(rawSchema: raw, context: .init(dialect: .draft2020_12))
+    #expect(validator.hasLockFreeDiagnostics)
+    #expect(!validator.hasBoundReferenceDiagnostics)
+    for value: JSONValue in [1, "wrong"] {
+      let result = withoutPackageLocks { validator.validate(value) }
+      #expect(result == legacy.validate(value))
+      #expect(
+        try result.renderedOutput(level: .verbose)
+          == legacy.validate(value).renderedOutput(level: .verbose)
+      )
+    }
+  }
+
+  @Test func unresolvedAndRebasingDynamicTargetsRemainFallback() throws {
     let missing = try Validator.compile(schemaText: ##"{"$ref":"https://example.test/missing"}"##)
     #expect(!missing.hasLockFreeDiagnostics)
     let dynamic = try Validator.compile(
-      schemaText: ##"{"$ref":"https://example.test/dynamic"}"##,
+      schemaText: ##"{"$ref":"https://example.test/base"}"##,
       remoteSchemas: [
-        "https://example.test/dynamic": try JSONValue.parse(
-          ##"{"$dynamicAnchor":"x","properties":{"next":{"$dynamicRef":"#x"}}}"##
+        "https://example.test/base": try JSONValue.parse(
+          ##"{"$id":"relative/tree","$dynamicAnchor":"x","properties":{"next":{"$dynamicRef":"#x"}}}"##
         )
       ]
     )

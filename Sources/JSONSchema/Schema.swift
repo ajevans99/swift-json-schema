@@ -347,7 +347,12 @@ package struct ObjectSchema: ValidatableSchema {
     schemaValue: JSONValue.Object,
     location: JSONPointer,
     context: Context,
-    processedURI: URL?
+    processedURI: URL?,
+    supportsResourceURI: (URL) -> Bool = { uri in
+      (uri.scheme == "http" || uri.scheme == "https")
+        && uri.host != nil && uri.fragment == nil && uri.query == nil
+        && Dialect(uri: uri.absoluteString) == nil
+    }
   ) -> Bool {
     guard location.isRoot else { return false }
     if let declaration = schemaValue["$schema"] {
@@ -357,9 +362,7 @@ package struct ObjectSchema: ValidatableSchema {
     }
     guard let identifier = schemaValue["$id"] else { return true }
     guard let id = identifier.string, !id.isEmpty, !id.hasPrefix("#"),
-      let uri = processedURI, uri.scheme == "http" || uri.scheme == "https",
-      uri.host != nil, uri.fragment == nil, uri.query == nil,
-      Dialect(uri: uri.absoluteString) == nil,
+      let uri = processedURI, supportsResourceURI(uri),
       !context.isAmbiguousResource(uri),
       let resource = context.resourceLocation(for: uri),
       resource.identifier.pointer.isRoot,
@@ -471,13 +474,22 @@ package struct ObjectSchema: ValidatableSchema {
           identifier.processIdentifier()
 
           if let resourceURI = identifier.processSubschema(baseURI: baseURI) {
-            context.registerDiagnosticLocations(
-              cache: locations,
-              location: location,
-              baseURI: processedURI,
-              documentURL: documentURL,
-              keywordNames: schemaValue.keys.map(\.rawValue)
-            )
+            // Both supported dialects put the ignored core keywords before
+            // the resource identifier. They never produce runtime diagnostic
+            // locations. Avoid retaining a second table for those keys; if a
+            // dialect ever adds an evaluating keyword here, keep its table.
+            if plan.steps.contains(where: {
+              if case .ignored = $0.invocation { return false }
+              return true
+            }) {
+              context.registerDiagnosticLocations(
+                cache: locations,
+                location: location,
+                baseURI: processedURI,
+                documentURL: documentURL,
+                keywordNames: schemaValue.keys.map(\.rawValue)
+              )
+            }
             processedURI = resourceURI
             didProcessIdentiferKeyword = true
             locations = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)

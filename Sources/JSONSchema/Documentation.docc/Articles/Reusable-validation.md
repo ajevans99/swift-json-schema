@@ -56,10 +56,12 @@ path. Reference-free schemas and certified reference graphs can compute errors,
 annotations, and output without acquiring package-owned locks during validation.
 This includes local JSON Pointer and named references, productive recursion,
 nonprogressing loops, deferred local failures, and dynamic bookends and scope
-within an admitted resource. Bounded static-reference graphs can also bind
-supplied external documents and embedded resource identities with standard
-dialects. Compilation, ordinary legacy contexts, and uncertified graphs
-(including cross-resource dynamic scopes and deferred multi-resource failures)
+within an admitted resource. Bounded reference graphs can also bind supplied
+external documents and embedded resource identities with standard dialects,
+including certified cross-resource dynamic scopes and URN/file resource
+identifiers resolved from the supplied documents (not network or filesystem
+retrieval). Compilation, ordinary legacy contexts, and uncertified graphs (including unresolved multi-resource
+targets, detached relative identifiers that rebase, and bundled meta-schemas)
 still use synchronized preparation and reference machinery.
 This is a step toward a fully immutable compiled evaluator, not a guarantee
 about locks used by the Swift runtime, Foundation, or application-provided format

@@ -68,7 +68,7 @@ public struct Validator: Sendable {
     if let graph {
       diagnosticGraph = graph.diagnostics
     } else if schema.preparedDecisionPlan != nil
-      || PreparedDiagnosticGraph.isReferenceFree(rawSchema)
+      || PreparedDiagnosticGraph.isReferenceFree(schema)
     {
       diagnosticGraph = PreparedDiagnosticGraph(root: schema)
     } else if remoteSchemas.isEmpty && formatValidators.isEmpty,

@@ -113,3 +113,14 @@ let embedded = try JSONValue.parse(
   ##"{"$id":"https://benchmarks.example/embedded","$defs":{"old":{"$id":"https://benchmarks.example/old","$schema":"http://json-schema.org/draft-07/schema#","properties":{"x":{"type":"integer","minimum":1,"title":"Value"}},"required":["x"]}},"items":{"$ref":"https://benchmarks.example/old"}}"##
 )
 try test(name: "embedded-resource-12", schema: embedded, valid: valid, invalid: invalid)
+
+let strictDynamic = try JSONValue.parse(
+  ##"{"$id":"https://benchmarks.example/strict","$dynamicAnchor":"node","$ref":"https://benchmarks.example/dynamic-tree","unevaluatedProperties":false}"##
+)
+try test(
+  name: "external-dynamic-12",
+  schema: strictDynamic,
+  valid: chain(invalid: false),
+  invalid: chain(invalid: true),
+  remoteSchemas: ["https://benchmarks.example/dynamic-tree": dynamicSchema]
+)
