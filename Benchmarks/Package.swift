@@ -13,6 +13,14 @@ let package = Package(
   ],
   targets: [
     .executableTarget(
+      name: "SchemaPerformanceProbe",
+      dependencies: [
+        .product(name: "JSONSchema", package: "swift-json-schema"),
+        .product(name: "JSONSchemaBuilder", package: "swift-json-schema"),
+      ],
+      path: "SchemaPerformanceProbe"
+    ),
+    .executableTarget(
       name: "OrderedJSONBenchmarks",
       dependencies: [
         .product(name: "OrderedJSON", package: "swift-json-schema"),
