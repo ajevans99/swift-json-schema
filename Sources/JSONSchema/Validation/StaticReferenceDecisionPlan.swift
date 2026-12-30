@@ -58,7 +58,8 @@ struct StaticReferenceDecisionPlan: Sendable {
             remoteSchema: [:],
             formatValidators: [],
             preparesDecisionPlan: false,
-            collectsResourceIdentities: true
+            collectsResourceIdentities: true,
+            preparesDiagnosticLocations: true
           ),
           baseURI: baseURI
         )
@@ -70,6 +71,9 @@ struct StaticReferenceDecisionPlan: Sendable {
         resource.identifier.pointer.isRoot, resource.identifier.dialect == dialect,
         resource.document?.rawSchema == schema.rawSchema
       else { return nil }
+      // The indexing root is not a runtime target. Only the separately bound
+      // definitions need frozen diagnostic locations.
+      isolated.context.resetDiagnosticLocationRequests()
       isolatedRoot = isolated
       return isolated
     }

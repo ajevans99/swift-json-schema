@@ -93,6 +93,13 @@ struct ResourceCatalog: Sendable {
     return ResourceLocation(identifier: identifier, document: documents[identifier.document])
   }
 
+  /// Render absolute locations only against this immutable resource metadata.
+  func absoluteLocation(for pointer: JSONPointer, relativeTo baseURI: URL) -> URL? {
+    let resource = baseURI.withoutFragment ?? baseURI
+    let resourceRoot = pointer.isRoot ? .init() : identifiers[resource]?.pointer ?? .init()
+    return pointer.relative(toBase: resourceRoot).absoluteLocation(relativeTo: resource)
+  }
+
   func isAmbiguousResource(_ url: URL) -> Bool {
     ambiguousResourceURLs.contains(url)
   }

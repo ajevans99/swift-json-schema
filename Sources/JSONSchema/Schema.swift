@@ -203,7 +203,7 @@ package struct BooleanSchema: ValidatableSchema {
   let location: JSONPointer
   let context: Context
   let documentURL: URL
-  private let cache = SchemaCache()
+  private let cache: SchemaCache
 
   package init(
     schemaValue: Bool,
@@ -215,15 +215,26 @@ package struct BooleanSchema: ValidatableSchema {
     self.location = location
     self.context = context
     self.documentURL = documentURL
+    cache = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)
+    context.registerDiagnosticLocations(
+      cache: cache,
+      location: location,
+      baseURI: documentURL,
+      keywordNames: []
+    )
   }
 
   package func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
-    let absoluteLocation =
-      context.isFrozenDiagnosticEvaluation
-      ? context.absoluteLocation(for: self.location, relativeTo: documentURL)
-      : cache.selfLocation {
+    let absoluteLocation: URL?
+    if let prepared = cache.frozenSelfLocation() {
+      absoluteLocation = prepared
+    } else if context.isFrozenDiagnosticEvaluation {
+      absoluteLocation = context.absoluteLocation(for: self.location, relativeTo: documentURL)
+    } else {
+      absoluteLocation = cache.selfLocation {
         context.absoluteLocation(for: self.location, relativeTo: documentURL)
       }
+    }
     return ValidationResult(
       valid: schemaValue,
       keywordLocation: self.location,
@@ -392,7 +403,7 @@ package struct ObjectSchema: ValidatableSchema {
 
     var didProcessIdentiferKeyword = false
     // Keywords created under the same base URI share memoized absolute locations.
-    var locations = SchemaCache()
+    var locations = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)
 
     var activeVocabularies = dialect.hasVocabularies ? context.activeVocabularies : nil
 
@@ -457,9 +468,15 @@ package struct ObjectSchema: ValidatableSchema {
           identifier.processIdentifier()
 
           if let resourceURI = identifier.processSubschema(baseURI: baseURI) {
+            context.registerDiagnosticLocations(
+              cache: locations,
+              location: location,
+              baseURI: processedURI,
+              keywordNames: schemaValue.keys.map(\.rawValue)
+            )
             processedURI = resourceURI
             didProcessIdentiferKeyword = true
-            locations = SchemaCache()
+            locations = SchemaCache(preparesLocations: context.preparesDiagnosticLocations)
           }
           if let dynamic = identifier as? Keywords.DynamicAnchor, let name = dynamic.value.string {
             dynamicAnchorInfo = (name, processedURI)
@@ -475,8 +492,39 @@ package struct ObjectSchema: ValidatableSchema {
         )
       }
 
+      context.registerDiagnosticLocations(
+        cache: locations,
+        location: location,
+        baseURI: processedURI,
+        keywordNames: diagnosticLocationNames(schemaValue, dialect: dialect)
+      )
       return (processedURI, plan, dynamicAnchorInfo, locations)
     }
+  }
+
+  /// Adjacent annotation lookups use the same resource pointer even when
+  /// the producer keyword is absent. Prepare those common misses as well.
+  private static func diagnosticLocationNames(
+    _ schema: JSONValue.Object,
+    dialect: Dialect
+  ) -> [String] {
+    var names = schema.keys.map(\.rawValue)
+    func include(_ name: String) {
+      if schema[name] == nil { names.append(name) }
+    }
+    if schema[Keywords.AdditionalProperties.name] != nil {
+      include(Keywords.Properties.name)
+      include(Keywords.PatternProperties.name)
+    }
+    if dialect == .draft2020_12 {
+      if schema[Keywords.Items.name] != nil { include(Keywords.PrefixItems.name) }
+      if schema[Keywords.MinContains.name] != nil || schema[Keywords.MaxContains.name] != nil {
+        include(Keywords.Contains.name)
+      }
+    } else if schema[Keywords.Draft7.AdditionalItems.name] != nil {
+      include(Keywords.Draft7.Items.name)
+    }
+    return names
   }
 
   /// Visits each keyword to serialize, in registration order. This includes the siblings a draft 7
@@ -672,6 +720,7 @@ package struct ObjectSchema: ValidatableSchema {
   }
 
   private func selfAbsoluteLocation() -> URL? {
+    if let prepared = cache.frozenSelfLocation() { return prepared }
     if context.isFrozenDiagnosticEvaluation {
       return context.absoluteLocation(for: location, relativeTo: baseURIForAbsoluteLocation())
     }
@@ -681,6 +730,7 @@ package struct ObjectSchema: ValidatableSchema {
   }
 
   private func absoluteKeywordLocation(for keywordName: String) -> URL? {
+    if let prepared = cache.frozenKeywordLocation(named: keywordName) { return prepared }
     if context.isFrozenDiagnosticEvaluation {
       return absoluteKeywordLocation(forPointer: location.appending(.key(keywordName)))
     }

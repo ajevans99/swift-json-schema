@@ -11,36 +11,131 @@ final class PreparedResourceIdentity: Hashable, Sendable {
   func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
+/// A location cache group belongs to one schema object and one resource base.
+/// Both diagnostic errors and annotations use the same physical pointer.
+final class PreparedLocationIdentity: Hashable, Sendable {
+  static func == (lhs: PreparedLocationIdentity, rhs: PreparedLocationIdentity) -> Bool {
+    lhs === rhs
+  }
+
+  func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+struct PreparedLocationRequest: Sendable {
+  let identity: PreparedLocationIdentity
+  let location: JSONPointer
+  let baseURI: URL
+  let keywordNames: [String]
+}
+
+/// Immutable, already-rendered locations. Missing keys (e.g. a lookup for an
+/// absent sibling annotation) can still be derived from the frozen catalog.
+struct PreparedLocations: Sendable {
+  let selfLocation: URL?
+  let keywords: [JSONKey: URL?]
+
+  init(request: PreparedLocationRequest, catalog: ResourceCatalog) {
+    let resource = request.baseURI.withoutFragment ?? request.baseURI
+    let resourceRoot = catalog.identifiers[resource]?.pointer ?? .init()
+    let relative = request.location.relative(toBase: resourceRoot).jsonPointerString
+    var components = URLComponents(url: resource, resolvingAgainstBaseURL: true)
+    components?.fragment = relative
+    selfLocation = components?.url
+
+    var keywords: [JSONKey: URL?] = [:]
+    keywords.reserveCapacity(request.keywordNames.count)
+    for name in request.keywordNames {
+      // A resource root deeper than the schema's pointer can only be a
+      // pathological alias. Preserve the exact general pointer rule for it.
+      let absolute: URL?
+      if resourceRoot.path.count > request.location.path.count {
+        absolute = catalog.absoluteLocation(
+          for: request.location.appending(.key(name)),
+          relativeTo: request.baseURI
+        )
+      } else {
+        components?.fragment = relative + "/" + JSONPointer.escapeToken(name)
+        absolute = components?.url
+      }
+      keywords.updateValue(absolute, forKey: JSONKey(name))
+    }
+    self.keywords = keywords
+  }
+}
+
 /// Post-preparation resource metadata and statically bound references used
 /// by the complete diagnostic evaluator. This is intentionally an admission
 /// boundary: dynamic references, cycles and uncertified reference graphs
 /// still use the legacy reference evaluator until their semantics are frozen.
 struct PreparedDiagnosticGraph: Sendable {
-  private let catalogs: [PreparedResourceIdentity: ResourceCatalog]
-  private let targets: [Int: Schema]
-  private let referenceIDs: [URL: Int]
+  /// Immutable reference storage keeps the task-local handle one word even
+  /// for large plans. It has no mutation API or unchecked Sendable conformance.
+  private final class Storage: Sendable {
+    let catalogs: [PreparedResourceIdentity: ResourceCatalog]
+    let targets: [Int: Schema]
+    let referenceIDs: [URL: Int]
+    let locations: [PreparedLocationIdentity: PreparedLocations]
+
+    init(
+      catalogs: [PreparedResourceIdentity: ResourceCatalog],
+      targets: [Int: Schema],
+      referenceIDs: [URL: Int],
+      locations: [PreparedLocationIdentity: PreparedLocations]
+    ) {
+      self.catalogs = catalogs
+      self.targets = targets
+      self.referenceIDs = referenceIDs
+      self.locations = locations
+    }
+  }
+
+  private let storage: Storage
 
   init?(root: Schema, targets: [Int: Schema] = [:], referenceIDs: [URL: Int] = [:]) {
     guard let rootID = root.context.preparedResourceIdentity else { return nil }
-    var catalogs = [rootID: root.context.diagnosticCatalogSnapshot()]
+    var catalogs: [PreparedResourceIdentity: ResourceCatalog] = [:]
+    var locations: [PreparedLocationIdentity: PreparedLocations] = [:]
+    func capture(_ context: Context, id: PreparedResourceIdentity) {
+      let (catalog, requests) = context.takeDiagnosticSnapshot()
+      catalogs[id] = catalog
+      for request in requests {
+        locations[request.identity] = PreparedLocations(request: request, catalog: catalog)
+      }
+    }
+    capture(root.context, id: rootID)
     for target in targets.values {
       guard let id = target.context.preparedResourceIdentity else { return nil }
       if catalogs[id] == nil {
-        catalogs[id] = target.context.diagnosticCatalogSnapshot()
+        capture(target.context, id: id)
       }
     }
-    self.catalogs = catalogs
-    self.targets = targets
-    self.referenceIDs = referenceIDs
+    self.storage = Storage(
+      catalogs: catalogs,
+      targets: targets,
+      referenceIDs: referenceIDs,
+      locations: locations
+    )
   }
 
-  func catalog(for id: PreparedResourceIdentity) -> ResourceCatalog? { catalogs[id] }
+  func catalog(for id: PreparedResourceIdentity) -> ResourceCatalog? { storage.catalogs[id] }
 
-  func contains(_ id: PreparedResourceIdentity) -> Bool { catalogs.index(forKey: id) != nil }
+  func contains(_ id: PreparedResourceIdentity) -> Bool {
+    storage.catalogs.index(forKey: id) != nil
+  }
+
+  func keywordLocation(for id: PreparedLocationIdentity, name: String) -> URL?? {
+    guard let locations = storage.locations[id] else { return nil }
+    return locations.keywords[JSONKey(name)]
+  }
+
+  func selfLocation(for id: PreparedLocationIdentity) -> URL?? {
+    guard let locations = storage.locations[id] else { return nil }
+    return .some(locations.selfLocation)
+  }
 
   func target(for url: URL) -> Schema? {
-    guard let id = referenceIDs[url] else { return nil }
-    return targets[id]
+    guard let id = storage.referenceIDs[url] else { return nil }
+    return storage.targets[id]
   }
 
   /// Conservatively reject reference-shaped keys anywhere, including unknown

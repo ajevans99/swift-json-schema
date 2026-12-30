@@ -65,6 +65,7 @@ public struct Validator: Sendable {
       diagnosticGraph = PreparedDiagnosticGraph(root: schema)
     } else {
       diagnosticGraph = nil
+      schema.context.discardDiagnosticLocationRequests()
     }
     return Self(schema: schema, referenceDecisionPlan: graph, diagnosticGraph: diagnosticGraph)
   }

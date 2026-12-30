@@ -97,6 +97,25 @@ struct SchemaCache: Sendable {
   }
 
   private let state = LockIsolated(State())
+  let preparedLocationIdentity: PreparedLocationIdentity?
+
+  init(preparesLocations: Bool = false) {
+    preparedLocationIdentity = preparesLocations ? PreparedLocationIdentity() : nil
+  }
+
+  /// Outer nil means the prepared location table is absent or lacks this key.
+  /// Inner nil is the already-computed absence of an absolute location.
+  func frozenKeywordLocation(named name: String) -> URL?? {
+    guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
+    else { return nil }
+    return graph.keywordLocation(for: id, name: name)
+  }
+
+  func frozenSelfLocation() -> URL?? {
+    guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
+    else { return nil }
+    return graph.selfLocation(for: id)
+  }
 
   func keywordLocation(named name: String, compute: () -> URL?) -> URL? {
     if let cached = state.read({ $0.keywordLocations[name] }) { return cached }

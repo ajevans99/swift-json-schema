@@ -124,8 +124,54 @@ public final class Context: Sendable {
     Self.preparedDiagnostics?.target(for: url)
   }
 
-  func diagnosticCatalogSnapshot() -> ResourceCatalog {
-    registry.read { $0.catalog }
+  @TaskLocal private static var indexingDefinitions = false
+
+  var preparesDiagnosticLocations: Bool {
+    storage.preparesDiagnosticLocations && !Self.indexingDefinitions
+  }
+
+  /// Indexing a definition constructs a temporary schema just to discover its
+  /// resource declarations. Its diagnostic locations must not be retained;
+  /// a referenced definition receives its own locations when bound.
+  func whileIndexingDefinitions<Result>(_ operation: () -> Result) -> Result {
+    guard preparesDiagnosticLocations else { return operation() }
+    return Self.$indexingDefinitions.withValue(true, operation: operation)
+  }
+
+  func resetDiagnosticLocationRequests() {
+    guard preparesDiagnosticLocations else { return }
+    registry.withLock { $0.diagnosticLocationRequests = [] }
+  }
+
+  func registerDiagnosticLocations(
+    cache: SchemaCache,
+    location: JSONPointer,
+    baseURI: URL,
+    keywordNames: @autoclosure () -> [String]
+  ) {
+    guard let identity = cache.preparedLocationIdentity else { return }
+    let request = PreparedLocationRequest(
+      identity: identity,
+      location: location,
+      baseURI: baseURI,
+      keywordNames: keywordNames()
+    )
+    registry.withLock { $0.diagnosticLocationRequests?.append(request) }
+  }
+
+  /// Preparation consumes the temporary requests exactly once. URL rendering
+  /// happens on the returned value, outside the registry lock.
+  func takeDiagnosticSnapshot() -> (ResourceCatalog, [PreparedLocationRequest]) {
+    registry.withLock { registry in
+      let requests = registry.diagnosticLocationRequests ?? []
+      registry.diagnosticLocationRequests = nil
+      return (registry.catalog, requests)
+    }
+  }
+
+  func discardDiagnosticLocationRequests() {
+    guard preparesDiagnosticLocations else { return }
+    registry.withLock { $0.diagnosticLocationRequests = nil }
   }
 
   /// Runs `operation` with `target` recorded as an active reference, or returns `nil`
@@ -234,6 +280,7 @@ public final class Context: Sendable {
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
     var dynamicTargets: [DynamicTargetKey: Schema] = [:]
+    var diagnosticLocationRequests: [PreparedLocationRequest]?
   }
 
   /// Explicitly prepared validators own a frozen copy-on-write configuration.
@@ -278,16 +325,22 @@ public final class Context: Sendable {
     let formats: ConfigurationCell<[String: any FormatValidator]>
     let preparesDecisionPlan: Bool
     let preparedResourceIdentity: PreparedResourceIdentity?
+    let preparesDiagnosticLocations: Bool
 
     init(
       remotes: [String: JSONValue],
       formats: [any FormatValidator],
       preparesDecisionPlan: Bool,
-      collectsResourceIdentities: Bool
+      collectsResourceIdentities: Bool,
+      preparesDiagnosticLocations: Bool
     ) {
       self.preparesDecisionPlan = preparesDecisionPlan
+      self.preparesDiagnosticLocations = preparesDecisionPlan || preparesDiagnosticLocations
       self.registry = LockIsolated(
-        Registry(catalog: ResourceCatalog(collectsResourceIdentities: collectsResourceIdentities))
+        Registry(
+          catalog: ResourceCatalog(collectsResourceIdentities: collectsResourceIdentities),
+          diagnosticLocationRequests: self.preparesDiagnosticLocations ? [] : nil
+        )
       )
       let frozen = preparesDecisionPlan || collectsResourceIdentities
       self.preparedResourceIdentity = frozen ? PreparedResourceIdentity() : nil
@@ -497,13 +550,15 @@ public final class Context: Sendable {
     remoteSchema: [String: JSONValue],
     formatValidators: [any FormatValidator],
     preparesDecisionPlan: Bool,
-    collectsResourceIdentities: Bool = false
+    collectsResourceIdentities: Bool = false,
+    preparesDiagnosticLocations: Bool = false
   ) {
     let storage = Storage(
       remotes: remoteSchema,
       formats: formatValidators,
       preparesDecisionPlan: preparesDecisionPlan,
-      collectsResourceIdentities: collectsResourceIdentities
+      collectsResourceIdentities: collectsResourceIdentities,
+      preparesDiagnosticLocations: preparesDiagnosticLocations
     )
     self.storage = storage
     self.retainedStorage = storage
