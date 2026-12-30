@@ -87,6 +87,24 @@ struct StaticReferenceDecisionPlanTests {
     #expect(!validator.validate(bad).isValid)
   }
 
+  @Test func directAndEncodedReferencesHaveConsistentURLIdentity() throws {
+    let validator = try Validator.compile(
+      schemaText: ##"""
+        {"$defs":{"a":{"type":"string"},"b":{"type":"integer"}},
+         "properties":{"a":{"$ref":"#/$defs/a"},"b":{"$ref":"#/$defs/%62"},
+         "alias":{"$ref":"#/$defs/%61"},"last":{"$ref":"#/$defs/b"}}}
+        """##
+    )
+    #expect(validator.hasPreparedDecisionPlan)
+    for (value, valid) in [
+      (["a": "x", "b": 1, "alias": "y", "last": 2] as JSONValue, true),
+      (["a": "x", "b": 1, "alias": 3, "last": 2] as JSONValue, false),
+    ] {
+      #expect(validator.isValid(value) == valid)
+      #expect(validator.validate(value).isValid == valid)
+    }
+  }
+
   @Test func preparedGraphIsShareableAcrossTasks() async throws {
     let validator = try Validator.compile(
       schemaText:

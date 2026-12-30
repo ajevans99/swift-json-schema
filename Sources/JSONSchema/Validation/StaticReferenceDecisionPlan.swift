@@ -19,29 +19,75 @@ struct StaticReferenceDecisionPlan: Sendable {
     else { return nil }
 
     let names = Array(values.keys)
-    var indices: [JSONPointer: Int] = [:]
-    indices.reserveCapacity(names.count)
-    for (index, name) in names.enumerated() {
-      let pointer = JSONPointer(tokens: ["$defs", name.rawValue])
-      guard indices.updateValue(index, forKey: pointer) == nil else { return nil }
-    }
-    // Mirror the full resolver's URL/fragment decoding, but accept only a
-    // direct pointer to a definition in this resource. JSONPointer's keys are
-    // scalar-exact, unlike Swift String equality. Keep the URL cache identity
-    // consistent too; ambiguous aliases must use the established evaluator.
-    var resolvedURLs: [URL: Int] = [:]
-    func resolve(_ reference: String) -> Int? {
-      guard reference.hasPrefix("#/"),
-        let url = URL(string: reference, relativeTo: baseURI)?.absoluteURL,
-        url.withoutFragment == baseURI,
-        let fragment = url.fragment(percentEncoded: false),
-        let index = indices[JSONPointer(from: fragment)],
-        resolvedURLs[url].map({ $0 == index }) ?? true
-      else { return nil }
-      resolvedURLs[url] = index
-      return index
+    let prefix = "#/$defs/"
+    let plainNames = names.map(\.rawValue)
+
+    if plainNames.allSatisfy(Self.isSimpleName) {
+      // Keep the original cheap lookup for the common ASCII case. Only retry
+      // with URL decoding when an encoded fragment was actually encountered.
+      let indices = Dictionary(uniqueKeysWithValues: plainNames.enumerated().map { ($1, $0) })
+      var needsDecodedLookup = false
+      if let plan = Self(
+        schema: schema,
+        baseURI: baseURI,
+        values: values,
+        names: names,
+        resolve: { reference in
+          if reference.hasPrefix(prefix),
+            let index = indices[String(reference.dropFirst(prefix.count))]
+          {
+            return index
+          }
+          if reference.hasPrefix("#/"), reference.contains("%") {
+            needsDecodedLookup = true
+          }
+          return nil
+        }
+      ) {
+        self = plan
+        return
+      }
+      guard needsDecodedLookup else { return nil }
     }
 
+    let indices = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, $0) })
+    var resolvedURLs: [URL: Int] = [:]
+    self.init(
+      schema: schema,
+      baseURI: baseURI,
+      values: values,
+      names: names,
+      resolve: { reference in
+        // Mirror the complete resolver's fragment decoding. Extract the exact
+        // JSONKey (or an unambiguous numeric token), never a canonicalized String.
+        guard reference.hasPrefix("#/"),
+          let url = URL(string: reference, relativeTo: baseURI)?.absoluteURL,
+          url.withoutFragment == baseURI,
+          let fragment = url.fragment(percentEncoded: false)
+        else { return nil }
+        let path = JSONPointer(from: fragment).path
+        guard path.count == 2, path[0] == .key("$defs") else { return nil }
+        let key: JSONKey
+        switch path[1] {
+        case .key(let value): key = value
+        case .index(let value): key = JSONKey(String(value))
+        }
+        guard let index = indices[key], resolvedURLs[url].map({ $0 == index }) ?? true else {
+          return nil
+        }
+        resolvedURLs[url] = index
+        return index
+      }
+    )
+  }
+
+  private init?(
+    schema: Schema,
+    baseURI: URL,
+    values: JSONValue.Object,
+    names: [JSONKey],
+    resolve: @escaping (String) -> Int?
+  ) {
     func prepare(_ schema: Schema, depth: Int, isRoot: Bool = false) -> DecisionPlan? {
       guard depth <= 32 else { return nil }
       if let plan = schema.preparedDecisionPlan { return plan }
@@ -111,5 +157,13 @@ struct StaticReferenceDecisionPlan: Sendable {
 
   func accepts(_ instance: JSONValue) -> Bool {
     root.accepts(instance, definitions: definitions)
+  }
+
+  private static func isSimpleName(_ name: String) -> Bool {
+    !name.isEmpty
+      && name.utf8.allSatisfy {
+        (65 ... 90).contains($0) || (97 ... 122).contains($0) || (48 ... 57).contains($0)
+          || $0 == 45 || $0 == 46 || $0 == 95
+      }
   }
 }
