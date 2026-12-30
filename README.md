@@ -217,3 +217,16 @@ let validator = try await Validator.compile(
   try await myDocumentStore.load(url)
 }
 ```
+
+Typed schema builders can also prepare a caller-owned definition once:
+
+```swift
+let names = try JSONString().minLength(2).compile()
+let first = try names.parseAndValidate("Ada")
+let second = try names.parseAndValidate("Grace")
+```
+
+The compiled component retains its component and reference context for its own
+lifetime, not in a global cache. It is `Sendable` only when the underlying
+component is `Sendable`; compiler checks still apply to captured custom parser
+state. Do not mutate a reference-type component's schema after compiling it.

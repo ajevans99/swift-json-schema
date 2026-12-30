@@ -852,7 +852,7 @@ revision. Build once, then invoke the executable in a fresh process per case:
 ```sh
 swift build --package-path Benchmarks -c release --product SchemaPerformanceProbe
 probe="$(swift build --package-path Benchmarks -c release --show-bin-path)/SchemaPerformanceProbe"
-for mode in flag details retained typed decision; do
+for mode in flag details retained typed decision compiledTyped; do
   for workers in 1 6 32; do
     "$probe" "$mode" 10000 "$workers"
   done
@@ -867,7 +867,8 @@ discard; allocator caching means RSS after discard is not a leak measurement.
 The decision case exercises the new prepared validator and compares directly
 with the flag case on the same fixtures. The retained case isolates result lifetime from diagnostics; the details case
 forces verbose rendering and accesses annotations. The typed case covers a
-small builder conversion; supplement with real Bracket editor fixtures and
+small builder conversion; compiledTyped repeats the same conversion using a
+caller-owned compiled component. Supplement with real Bracket editor fixtures and
 typed MCP tools before attributing end-to-end speedups. These measurements do
 not replace official-suite correctness, sanitizer runs or same-engine A/B
 measurements of keyword representations.

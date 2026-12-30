@@ -1,7 +1,7 @@
 import JSONSchema
 
 /// A JSON string schema component for use in ``JSONSchemaBuilder``.
-public struct JSONString: JSONSchemaComponent {
+public struct JSONString: JSONSchemaComponent, Sendable {
   public var schemaValue = SchemaValue.object([:])
 
   public init() {
