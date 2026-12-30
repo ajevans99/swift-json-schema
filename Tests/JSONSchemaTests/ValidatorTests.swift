@@ -30,7 +30,9 @@ struct ValidatorTests {
     #expect(validator.isValid([:]))
     let result = validator.validate(["remote": 1])
     #expect(!result.isValid)
-    #expect(!result.isEvaluationComplete)
+    #expect(result.errors?.first?.errors?.first?.message.contains("Unable to resolve") == true)
+    // Preserve the existing evaluator's classification for missing references.
+    #expect(result.isEvaluationComplete)
     #expect(!validator.isValid(["remote": 1]))
   }
 

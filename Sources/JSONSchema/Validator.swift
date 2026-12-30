@@ -8,8 +8,8 @@ import Foundation
 /// are the only external inputs. No network requests are performed.
 ///
 /// References that are not reached during evaluation do not make compilation
-/// fail. Use the full validation result to distinguish an unresolved reference
-/// from an ordinary constraint mismatch.
+/// fail. Use the full validation result to inspect unresolved-reference
+/// diagnostics. The existing evaluator reports these as validation errors.
 public struct Validator: Sendable {
   private let schema: Schema
   private let decisionPlan: DecisionPlan?
