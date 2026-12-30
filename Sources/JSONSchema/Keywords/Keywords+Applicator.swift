@@ -1165,11 +1165,11 @@ struct ValidationResultBuilder {
 // child that the legacy evaluator substitutes or discards must remain on the
 // full evaluator path.
 extension Keywords.Properties {
-  var decisionPlans: [JSONKey: DecisionPlan]? {
+  func decisionPlans(_ prepare: (Schema) -> DecisionPlan?) -> [JSONKey: DecisionPlan]? {
     guard let values = value.object, values.count == schemaMap.count else { return nil }
     var result: [JSONKey: DecisionPlan] = [:]
     for (key, schema) in schemaMap {
-      guard schema.rawSchema == values[key], let plan = schema.preparedDecisionPlan
+      guard schema.rawSchema == values[key], let plan = prepare(schema)
       else { return nil }
       result[key] = plan
     }
@@ -1178,40 +1178,50 @@ extension Keywords.Properties {
 }
 
 extension Keywords.Items {
-  var decisionPlan: DecisionPlan? {
-    subschema.rawSchema == value ? subschema.preparedDecisionPlan : nil
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
   }
 }
 
 extension Keywords.AdditionalProperties {
-  var decisionPlan: DecisionPlan? {
-    subschema.rawSchema == value ? subschema.preparedDecisionPlan : nil
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
   }
 }
 
 extension Keywords.Not {
-  var decisionPlan: DecisionPlan? {
-    subschema.rawSchema == value ? subschema.preparedDecisionPlan : nil
+  func decisionPlan(_ prepare: (Schema) -> DecisionPlan?) -> DecisionPlan? {
+    subschema.rawSchema == value ? prepare(subschema) : nil
   }
 }
 
 extension Keywords.AllOf {
-  var decisionPlans: [DecisionPlan]? { preparedPlans(from: subschemas, values: value.array) }
+  func decisionPlans(_ prepare: (Schema) -> DecisionPlan?) -> [DecisionPlan]? {
+    preparedPlans(from: subschemas, values: value.array, prepare: prepare)
+  }
 }
 
 extension Keywords.AnyOf {
-  var decisionPlans: [DecisionPlan]? { preparedPlans(from: subschemas, values: value.array) }
+  func decisionPlans(_ prepare: (Schema) -> DecisionPlan?) -> [DecisionPlan]? {
+    preparedPlans(from: subschemas, values: value.array, prepare: prepare)
+  }
 }
 
 extension Keywords.OneOf {
-  var decisionPlans: [DecisionPlan]? { preparedPlans(from: subschemas, values: value.array) }
+  func decisionPlans(_ prepare: (Schema) -> DecisionPlan?) -> [DecisionPlan]? {
+    preparedPlans(from: subschemas, values: value.array, prepare: prepare)
+  }
 }
 
-private func preparedPlans(from schemas: [Schema], values: [JSONValue]?) -> [DecisionPlan]? {
+private func preparedPlans(
+  from schemas: [Schema],
+  values: [JSONValue]?,
+  prepare: (Schema) -> DecisionPlan?
+) -> [DecisionPlan]? {
   guard let values, values.count == schemas.count else { return nil }
   var plans: [DecisionPlan] = []
   for (schema, value) in zip(schemas, values) {
-    guard schema.rawSchema == value, let plan = schema.preparedDecisionPlan else { return nil }
+    guard schema.rawSchema == value, let plan = prepare(schema) else { return nil }
     plans.append(plan)
   }
   return plans

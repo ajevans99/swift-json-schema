@@ -12,7 +12,10 @@ import Foundation
 /// diagnostics. The existing evaluator reports these as validation errors.
 public struct Validator: Sendable {
   private let schema: Schema
-  var hasPreparedDecisionPlan: Bool { schema.preparedDecisionPlan != nil }
+  private let referenceDecisionPlan: StaticReferenceDecisionPlan?
+  var hasPreparedDecisionPlan: Bool {
+    schema.preparedDecisionPlan != nil || referenceDecisionPlan != nil
+  }
 
   /// Prepares a reusable validator without borrowing a caller's mutable context.
   public static func compile(
@@ -32,7 +35,10 @@ public struct Validator: Sendable {
       ),
       baseURI: baseURI
     )
-    return Self(schema: schema)
+    let graph =
+      dialect == .draft2020_12 && remoteSchemas.isEmpty && formatValidators.isEmpty
+      ? StaticReferenceDecisionPlan(schema: schema, baseURI: baseURI) : nil
+    return Self(schema: schema, referenceDecisionPlan: graph)
   }
 
   /// Parses lossless JSON text and prepares a reusable validator.
@@ -55,7 +61,9 @@ public struct Validator: Sendable {
   /// Returns false for both constraint mismatches and incomplete evaluations.
   /// Use `validate(_:at:)` when you need to distinguish them or read diagnostics.
   public func isValid(_ instance: JSONValue) -> Bool {
-    schema.preparedDecisionPlan?.accepts(instance) ?? validate(instance).isValid
+    schema.preparedDecisionPlan?.accepts(instance)
+      ?? referenceDecisionPlan?.accepts(instance)
+      ?? validate(instance).isValid
   }
 
   /// Computes a result containing the errors and annotations for this evaluation.

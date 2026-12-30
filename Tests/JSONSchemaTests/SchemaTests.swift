@@ -76,6 +76,21 @@ struct SchemaTests {
     #expect(rawSchema.object?.keys.count == schema.keywords.count)
   }
 
+  @Test func classifiedStoragePreservesSerializationOnlyKeywords() throws {
+    let raw: JSONValue = [
+      "$id": "https://example.test/schema",
+      "$defs": ["positive": ["type": "integer", "minimum": 1]],
+      "$comment": "not a validation step",
+      "type": "integer",
+      "minimum": 1,
+      "title": "a number",
+    ]
+    let schema = try Schema(rawSchema: raw, context: .init(dialect: .draft2020_12))
+    #expect(schema.jsonValue == raw)
+    #expect(schema.validate(2).isValid)
+    #expect(!schema.validate(0).isValid)
+  }
+
   @Test func defsAndRefs() throws {
     let rawSchema: JSONValue = [
       "$defs": [
