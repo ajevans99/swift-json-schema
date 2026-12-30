@@ -219,7 +219,7 @@ package struct BooleanSchema: ValidatableSchema {
 
   package func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
     let absoluteLocation = cache.selfLocation {
-      self.location.absoluteLocation(relativeTo: documentURL)
+      context.absoluteLocation(for: self.location, relativeTo: documentURL)
     }
     return ValidationResult(
       valid: schemaValue,
@@ -306,7 +306,7 @@ package struct ObjectSchema: ValidatableSchema {
     self.uri = processedURI
     self.preparedAbsoluteLocation =
       context.preparesDecisionPlan
-      ? location.absoluteLocation(relativeTo: processedURI ?? documentURL)
+      ? context.absoluteLocation(for: location, relativeTo: processedURI ?? documentURL)
       : nil
     self.dynamicAnchorInfo = dynamicAnchorInfo
     self.cache = cache
@@ -612,7 +612,7 @@ package struct ObjectSchema: ValidatableSchema {
       absoluteKeywordLocation: context.preparesDecisionPlan
         ? preparedAbsoluteLocation
         : cache.selfLocation {
-          self.location.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
+          context.absoluteLocation(for: self.location, relativeTo: baseURIForAbsoluteLocation())
         },
       instanceLocation: location,
       errors: errors.isEmpty ? nil : errors,
@@ -636,6 +636,6 @@ package struct ObjectSchema: ValidatableSchema {
   }
 
   private func absoluteKeywordLocation(forPointer pointer: JSONPointer) -> URL? {
-    pointer.absoluteLocation(relativeTo: baseURIForAbsoluteLocation())
+    context.absoluteLocation(for: pointer, relativeTo: baseURIForAbsoluteLocation())
   }
 }

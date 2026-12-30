@@ -63,8 +63,16 @@ extension KeywordContext {
   }
 
   private func computeAbsoluteKeywordLocation(for pointer: JSONPointer) -> URL? {
-    let resource = uri.withoutFragment ?? uri
-    let resourceRoot = context.identifierRegistry[resource]?.pointer ?? .init()
+    context.absoluteLocation(for: pointer, relativeTo: uri)
+  }
+}
+
+extension Context {
+  /// Absolute diagnostic and annotation URIs identify the location within the
+  /// resource, while keywordLocation retains the physical document pointer.
+  func absoluteLocation(for pointer: JSONPointer, relativeTo baseURI: URL) -> URL? {
+    let resource = baseURI.withoutFragment ?? baseURI
+    let resourceRoot = pointer.isRoot ? .init() : identifierRegistry[resource]?.pointer ?? .init()
     return pointer.relative(toBase: resourceRoot).absoluteLocation(relativeTo: resource)
   }
 }
