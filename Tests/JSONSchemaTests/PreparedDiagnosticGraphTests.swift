@@ -204,6 +204,49 @@ struct PreparedDiagnosticGraphTests {
     }
   }
 
+  @Test(arguments: [
+    ["é", "e\u{301}", "a/b", "~"],
+    ["é", "e\u{301}", "a/b", "~", "title", "minimum"],
+  ])
+  func compactAndHashedKeywordTablesPreserveExactLocations(names: [String]) throws {
+    let base = try #require(URL(string: "https://example.test/root"))
+    let document = try #require(URL(string: "https://example.test/document"))
+    let resourceRoot = JSONPointer(from: "/$defs/resource")
+    let location = JSONPointer(from: "/$defs/resource/properties/child")
+    var catalog = ResourceCatalog()
+    catalog.registerIdentifier(
+      base,
+      location: .init(document: document, pointer: resourceRoot, dialect: .draft2020_12)
+    )
+    let prepared = PreparedLocations(
+      request: .init(
+        identity: PreparedLocationIdentity(),
+        location: location,
+        baseURI: base,
+        documentURL: document,
+        dynamicAnchorInfo: nil,
+        keywordNames: names
+      ),
+      catalog: catalog
+    )
+    try withoutPackageLocks {
+      #expect(prepared.selfLocation == catalog.absoluteLocation(for: location, relativeTo: base))
+      for name in names {
+        let expected = catalog.absoluteLocation(
+          for: location.appending(.key(name)),
+          relativeTo: base
+        )
+        let found = try #require(prepared.keyword(named: name))
+        #expect(found == expected)
+        #expect(
+          found?.fragment(percentEncoded: false)?.unicodeScalars.map(\.value)
+            == expected?.fragment(percentEncoded: false)?.unicodeScalars.map(\.value)
+        )
+      }
+      #expect(prepared.keyword(named: "missing") == nil)
+    }
+  }
+
   @Test func scalarDistinctUnknownKeywordLocationsRemainDistinct() throws {
     let validator = try Validator.compile(schemaText: #"{"é":1,"e\u0301":2}"#)
     let result = withoutPackageLocks { validator.validate(0) }

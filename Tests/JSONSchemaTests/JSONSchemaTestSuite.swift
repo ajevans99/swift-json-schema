@@ -97,6 +97,14 @@ struct JSONSchemaTestSuite {
       remoteSchemas: Self.remotes.get()
     )
 
+    // The pinned official Draft 7 and 2020-12 fixture groups are an
+    // admission contract for the frozen diagnostic path. Do not silently
+    // turn a regression into a passing legacy-only validation.
+    #expect(
+      validator.hasLockFreeDiagnostics,
+      "Frozen diagnostics did not admit \(schemaTest.description) at \(pathFile)"
+    )
+
     // The production compiler only prepares a local-reference DAG with no
     // external documents. The official fixture API supplies its remote corpus
     // even to local-only tests, so exercise that additional eligible entry

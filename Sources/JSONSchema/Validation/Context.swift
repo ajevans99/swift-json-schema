@@ -115,7 +115,7 @@ public final class Context: Sendable {
   // borrowing a catalog that does not belong to its resource graph.
   @TaskLocal static var preparedDiagnostics: PreparedDiagnosticGraph?
 
-  var preparedResourceIdentity: PreparedResourceIdentity? { storage.preparedResourceIdentity }
+  let preparedResourceIdentity: PreparedResourceIdentity?
 
   var frozenDiagnosticCatalog: ResourceCatalog? {
     guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
@@ -440,6 +440,7 @@ public final class Context: Sendable {
 
   private init(storage: Storage, retaining: Bool, dialect: Dialect, defaultDialect: Dialect) {
     self.storage = storage
+    self.preparedResourceIdentity = storage.preparedResourceIdentity
     self.retainedStorage = retaining ? storage : nil
     self.dialect = dialect
     self.defaultDialect = defaultDialect
@@ -651,6 +652,7 @@ public final class Context: Sendable {
       preparesDiagnosticLocations: preparesDiagnosticLocations
     )
     self.storage = storage
+    self.preparedResourceIdentity = storage.preparedResourceIdentity
     self.retainedStorage = storage
     self.dialect = dialect
     self.defaultDialect = dialect

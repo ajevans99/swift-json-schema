@@ -202,6 +202,18 @@ enum PreparedResourceReferenceGraph {
                 (target.schema as? ObjectSchema)?.uri?.withoutFragment == resourceURI
               {
                 bundledRoots[targetIdentity] = target
+                // A freshly loaded bundled root is already the physical root
+                // the resolver would compile for a local pointer. Publish it
+                // only in this isolated preparation registry (which is drained
+                // at graph freeze), instead of compiling the entire root again.
+                if let rootResource = target.context.resourceLocation(for: resourceURI),
+                  rootResource.identifier.pointer.isRoot,
+                  rootResource.identifier.document == target.documentURL,
+                  rootResource.identifier.dialect == target.context.dialect,
+                  rootResource.document?.rawSchema == target.rawSchema
+                {
+                  target.context.cacheSchema(target, at: resourceURI.absoluteString)
+                }
               }
               bindings[targetIdentity] = .init()
             }

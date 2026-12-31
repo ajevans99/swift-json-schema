@@ -34,7 +34,33 @@ struct PreparedLocationRequest: Sendable {
 /// absent sibling annotation) can still be derived from the frozen catalog.
 struct PreparedLocations: Sendable {
   let selfLocation: URL?
-  let keywords: [JSONKey: URL?]
+  private struct Entry: Sendable {
+    let key: JSONKey
+    let location: URL?
+  }
+
+  /// Small schemas need only a handful of locations. Avoid a hash table for
+  /// them, while preserving bounded lookup for larger schemas.
+  private enum Keywords: Sendable {
+    case small([Entry])
+    case large([JSONKey: URL?])
+
+    subscript(key: JSONKey) -> URL?? {
+      switch self {
+      case .small(let entries):
+        guard let entry = entries.first(where: { $0.key == key }) else { return nil }
+        return .some(entry.location)
+      case .large(let locations):
+        return locations[key]
+      }
+    }
+  }
+
+  private let keywords: Keywords
+
+  func keyword(named name: String) -> URL?? {
+    keywords[JSONKey(name)]
+  }
 
   init(request: PreparedLocationRequest, catalog: ResourceCatalog) {
     let resource = request.baseURI.withoutFragment ?? request.baseURI
@@ -44,24 +70,30 @@ struct PreparedLocations: Sendable {
     components?.fragment = relative
     selfLocation = components?.url
 
-    var keywords: [JSONKey: URL?] = [:]
-    keywords.reserveCapacity(request.keywordNames.count)
-    for name in request.keywordNames {
+    func absoluteLocation(for name: String) -> URL? {
       // A resource root deeper than the schema's pointer can only be a
       // pathological alias. Preserve the exact general pointer rule for it.
-      let absolute: URL?
       if resourceRoot.path.count > request.location.path.count {
-        absolute = catalog.absoluteLocation(
+        return catalog.absoluteLocation(
           for: request.location.appending(.key(name)),
           relativeTo: request.baseURI
         )
-      } else {
-        components?.fragment = relative + "/" + JSONPointer.escapeToken(name)
-        absolute = components?.url
       }
-      keywords.updateValue(absolute, forKey: JSONKey(name))
+      components?.fragment = relative + "/" + JSONPointer.escapeToken(name)
+      return components?.url
     }
-    self.keywords = keywords
+    if request.keywordNames.count <= 4 {
+      self.keywords = .small(
+        request.keywordNames.map { .init(key: JSONKey($0), location: absoluteLocation(for: $0)) }
+      )
+    } else {
+      var locations: [JSONKey: URL?] = [:]
+      locations.reserveCapacity(request.keywordNames.count)
+      for name in request.keywordNames {
+        locations.updateValue(absoluteLocation(for: name), forKey: JSONKey(name))
+      }
+      self.keywords = .large(locations)
+    }
   }
 }
 
@@ -85,11 +117,32 @@ struct PreparedDiagnosticGraph: Sendable {
     let document: URL
   }
 
-  private struct BoundContext: Sendable {
-    let edges: PreparedDiagnosticBindings
+  /// Resolve preparation-only integer IDs at the freeze boundary. One URL lookup
+  /// in the source context now retrieves either the target or its deferred issue.
+  private final class BoundContext: Sendable {
+    let references: [URL: Result<Schema, ValidationIssue>]
+    let dynamicTargets: [Context.DynamicTargetKey: Schema]
     let bookends: [URL: String]
 
-    var hasReferences: Bool { !edges.referenceIDs.isEmpty || !edges.failures.isEmpty }
+    init(
+      edges: PreparedDiagnosticBindings,
+      targets: [Int: Schema],
+      bookends: [URL: String]
+    ) {
+      var references: [URL: Result<Schema, ValidationIssue>] = [:]
+      references.reserveCapacity(edges.referenceIDs.count + edges.failures.count)
+      for (url, id) in edges.referenceIDs {
+        if let target = targets[id] { references[url] = .success(target) }
+      }
+      for (url, issue) in edges.failures {
+        references[url] = .failure(issue)
+      }
+      self.references = references
+      self.dynamicTargets = edges.dynamicTargets
+      self.bookends = bookends
+    }
+
+    var hasReferences: Bool { !references.isEmpty }
   }
 
   /// Most validators have one context. Preserve their simple hot-path
@@ -118,7 +171,6 @@ struct PreparedDiagnosticGraph: Sendable {
   private final class Storage: Sendable {
     let root: Schema
     let catalogs: [PreparedResourceIdentity: ResourceCatalog]
-    let targets: [Int: Schema]
     let bindings: BoundContexts
     let dynamicScopes: [PreparedLocationIdentity: [Context.DynamicScope]]
     let locations: [PreparedLocationIdentity: PreparedLocations]
@@ -134,12 +186,12 @@ struct PreparedDiagnosticGraph: Sendable {
     ) {
       self.root = root
       self.catalogs = catalogs
-      self.targets = targets
       if bindings.count == 1, let entry = bindings.first {
         self.bindings = .single(
           entry.key,
           .init(
             edges: entry.value,
+            targets: targets,
             bookends: dynamicBookends[entry.key] ?? [:]
           )
         )
@@ -147,7 +199,7 @@ struct PreparedDiagnosticGraph: Sendable {
         self.bindings = .multiple(
           Dictionary(
             uniqueKeysWithValues: bindings.map { key, value in
-              (key, .init(edges: value, bookends: dynamicBookends[key] ?? [:]))
+              (key, .init(edges: value, targets: targets, bookends: dynamicBookends[key] ?? [:]))
             }
           )
         )
@@ -276,7 +328,7 @@ struct PreparedDiagnosticGraph: Sendable {
 
   func keywordLocation(for id: PreparedLocationIdentity, name: String) -> URL?? {
     guard let locations = storage.locations[id] else { return nil }
-    return locations.keywords[JSONKey(name)]
+    return locations.keyword(named: name)
   }
 
   func selfLocation(for id: PreparedLocationIdentity) -> URL?? {
@@ -300,7 +352,7 @@ struct PreparedDiagnosticGraph: Sendable {
     for key: Context.DynamicTargetKey,
     in identity: PreparedResourceIdentity
   ) -> Schema? {
-    storage.bindings.value(for: identity)?.edges.dynamicTargets[key]
+    storage.bindings.value(for: identity)?.dynamicTargets[key]
   }
 
   var hasBoundReferences: Bool {
@@ -309,11 +361,9 @@ struct PreparedDiagnosticGraph: Sendable {
 
   func target(for url: URL, in identity: PreparedResourceIdentity) throws(ValidationIssue) -> Schema
   {
-    let binding = storage.bindings.value(for: identity)
-    if let failure = binding?.edges.failures[url] { throw failure }
-    guard let id = binding?.edges.referenceIDs[url], let target = storage.targets[id]
+    guard let reference = storage.bindings.value(for: identity)?.references[url]
     else { throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description) }
-    return target
+    return try reference.get()
   }
 
   /// Walk the actual evaluator's children, not arbitrary JSON values.
