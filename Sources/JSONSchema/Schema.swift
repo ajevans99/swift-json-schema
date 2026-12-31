@@ -203,7 +203,7 @@ package struct BooleanSchema: ValidatableSchema {
   let location: JSONPointer
   let context: Context
   let documentURL: URL
-  private let cache = SchemaCache()
+  private let cache: SchemaCache
 
   package init(
     schemaValue: Bool,
@@ -215,11 +215,29 @@ package struct BooleanSchema: ValidatableSchema {
     self.location = location
     self.context = context
     self.documentURL = documentURL
+    cache = SchemaCache(
+      preparesLocations: context.preparesDiagnosticLocations,
+      retainsLegacyCache: !context.isIsolatedDiagnosticPreparation
+    )
+    context.registerDiagnosticLocations(
+      cache: cache,
+      location: location,
+      baseURI: documentURL,
+      documentURL: documentURL,
+      keywordNames: []
+    )
   }
 
   package func validate(_ instance: JSONValue, at location: JSONPointer) -> ValidationResult {
-    let absoluteLocation = cache.selfLocation {
-      context.absoluteLocation(for: self.location, relativeTo: documentURL)
+    let absoluteLocation: URL?
+    if let prepared = cache.frozenSelfLocation() {
+      absoluteLocation = prepared
+    } else if context.isFrozenDiagnosticEvaluation {
+      absoluteLocation = context.absoluteLocation(for: self.location, relativeTo: documentURL)
+    } else {
+      absoluteLocation = cache.selfLocation {
+        context.absoluteLocation(for: self.location, relativeTo: documentURL)
+      }
     }
     return ValidationResult(
       valid: schemaValue,
@@ -289,7 +307,8 @@ package struct ObjectSchema: ValidatableSchema {
       context: context,
       dialect: dialect,
       referenceOverridesSiblings: referenceOverridesSiblings,
-      baseURI: baseURI
+      baseURI: baseURI,
+      documentURL: documentURL
     )
     self.plan = plan
     self.decisionPlan =
@@ -331,7 +350,12 @@ package struct ObjectSchema: ValidatableSchema {
     schemaValue: JSONValue.Object,
     location: JSONPointer,
     context: Context,
-    processedURI: URL?
+    processedURI: URL?,
+    supportsResourceURI: (URL) -> Bool = { uri in
+      (uri.scheme == "http" || uri.scheme == "https")
+        && uri.host != nil && uri.fragment == nil && uri.query == nil
+        && Dialect(uri: uri.absoluteString) == nil
+    }
   ) -> Bool {
     guard location.isRoot else { return false }
     if let declaration = schemaValue["$schema"] {
@@ -341,9 +365,7 @@ package struct ObjectSchema: ValidatableSchema {
     }
     guard let identifier = schemaValue["$id"] else { return true }
     guard let id = identifier.string, !id.isEmpty, !id.hasPrefix("#"),
-      let uri = processedURI, uri.scheme == "http" || uri.scheme == "https",
-      uri.host != nil, uri.fragment == nil, uri.query == nil,
-      Dialect(uri: uri.absoluteString) == nil,
+      let uri = processedURI, supportsResourceURI(uri),
       !context.isAmbiguousResource(uri),
       let resource = context.resourceLocation(for: uri),
       resource.identifier.pointer.isRoot,
@@ -375,7 +397,8 @@ package struct ObjectSchema: ValidatableSchema {
     context: Context,
     dialect: Dialect,
     referenceOverridesSiblings: Bool,
-    baseURI: URL
+    baseURI: URL,
+    documentURL: URL
   ) throws(SchemaIssue) -> (
     processedURI: URL?,
     plan: KeywordPlan,
@@ -389,7 +412,10 @@ package struct ObjectSchema: ValidatableSchema {
 
     var didProcessIdentiferKeyword = false
     // Keywords created under the same base URI share memoized absolute locations.
-    var locations = SchemaCache()
+    var locations = SchemaCache(
+      preparesLocations: context.preparesDiagnosticLocations,
+      retainsLegacyCache: !context.isIsolatedDiagnosticPreparation
+    )
 
     var activeVocabularies = dialect.hasVocabularies ? context.activeVocabularies : nil
 
@@ -454,9 +480,28 @@ package struct ObjectSchema: ValidatableSchema {
           identifier.processIdentifier()
 
           if let resourceURI = identifier.processSubschema(baseURI: baseURI) {
+            // Both supported dialects put the ignored core keywords before
+            // the resource identifier. They never produce runtime diagnostic
+            // locations. Avoid retaining a second table for those keys; if a
+            // dialect ever adds an evaluating keyword here, keep its table.
+            if plan.steps.contains(where: {
+              if case .ignored = $0.invocation { return false }
+              return true
+            }) {
+              context.registerDiagnosticLocations(
+                cache: locations,
+                location: location,
+                baseURI: processedURI,
+                documentURL: documentURL,
+                keywordNames: schemaValue.keys.map(\.rawValue)
+              )
+            }
             processedURI = resourceURI
             didProcessIdentiferKeyword = true
-            locations = SchemaCache()
+            locations = SchemaCache(
+              preparesLocations: context.preparesDiagnosticLocations,
+              retainsLegacyCache: !context.isIsolatedDiagnosticPreparation
+            )
           }
           if let dynamic = identifier as? Keywords.DynamicAnchor, let name = dynamic.value.string {
             dynamicAnchorInfo = (name, processedURI)
@@ -472,8 +517,55 @@ package struct ObjectSchema: ValidatableSchema {
         )
       }
 
+      context.registerDiagnosticLocations(
+        cache: locations,
+        location: location,
+        baseURI: processedURI,
+        documentURL: documentURL,
+        dynamicAnchorInfo: dynamicAnchorInfo,
+        keywordNames: diagnosticLocationNames(
+          schemaValue,
+          plan: plan,
+          dialect: dialect,
+          referenceOverridesSiblings: referenceOverridesSiblings
+        )
+      )
       return (processedURI, plan, dynamicAnchorInfo, locations)
     }
+  }
+
+  /// Adjacent annotation lookups use the same resource pointer even when
+  /// the producer keyword is absent. Prepare those common misses as well.
+  private static func diagnosticLocationNames(
+    _ schema: JSONValue.Object,
+    plan: KeywordPlan,
+    dialect: Dialect,
+    referenceOverridesSiblings: Bool
+  ) -> [String] {
+    if referenceOverridesSiblings { return [Keywords.Reference.name] }
+    let ignored = Set(
+      plan.steps.compactMap { step -> JSONKey? in
+        if case .ignored = step.invocation { return JSONKey(step.name) }
+        return nil
+      }
+    )
+    var names = schema.keys.filter { !ignored.contains($0) }.map(\.rawValue)
+    func include(_ name: String) {
+      if schema[name] == nil { names.append(name) }
+    }
+    if schema[Keywords.AdditionalProperties.name] != nil {
+      include(Keywords.Properties.name)
+      include(Keywords.PatternProperties.name)
+    }
+    if dialect == .draft2020_12 {
+      if schema[Keywords.Items.name] != nil { include(Keywords.PrefixItems.name) }
+      if schema[Keywords.MinContains.name] != nil || schema[Keywords.MaxContains.name] != nil {
+        include(Keywords.Contains.name)
+      }
+    } else if schema[Keywords.Draft7.AdditionalItems.name] != nil {
+      include(Keywords.Draft7.Items.name)
+    }
+    return names
   }
 
   /// Visits each keyword to serialize, in registration order. This includes the siblings a draft 7
@@ -504,6 +596,17 @@ package struct ObjectSchema: ValidatableSchema {
     if decisionPlan != nil {
       return validateKeywords(instance, at: location, annotations: &annotations)
     }
+    if let scopes = cache.frozenDynamicScopes() {
+      if scopes.isEmpty {
+        return validateKeywords(instance, at: location, annotations: &annotations)
+      }
+      return context.withFrozenDynamicScopes(scopes) {
+        validateKeywords(instance, at: location, annotations: &annotations)
+      }
+    }
+    if context.isFrozenDiagnosticEvaluation && !context.frozenGraphUsesDynamicScopes {
+      return validateKeywords(instance, at: location, annotations: &annotations)
+    }
 
     // Push the dynamic anchors registered for THIS schema's resource (the
     // resource it lives in, identified by its `$id`-resolved `uri`, falling
@@ -520,12 +623,21 @@ package struct ObjectSchema: ValidatableSchema {
     // We deliberately do NOT fall back to a fragment-bearing `uri`, because
     // `documentDynamicAnchors` is keyed on resource URLs without fragments
     // and a fragment-bearing key would silently miss every anchor.
-    let resourceScope = cache.resourceAnchorScope(version: context.dynamicAnchorVersion) {
+    let resourceScope: Context.DynamicScope
+    if let catalog = context.frozenDiagnosticCatalog {
       let resourceURL = uri?.withoutFragment ?? documentURL
-      return (context.documentDynamicAnchors[resourceURL] ?? [:])
+      resourceScope = (catalog.dynamicAnchors[resourceURL] ?? [:])
         .mapValues {
           (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
         }
+    } else {
+      resourceScope = cache.resourceAnchorScope(version: context.dynamicAnchorVersion) {
+        let resourceURL = uri?.withoutFragment ?? documentURL
+        return (context.documentDynamicAnchors[resourceURL] ?? [:])
+          .mapValues {
+            (document: documentURL, pointer: $0.pointer, baseURI: $0.baseURI)
+          }
+      }
     }
 
     // Empty scopes cannot satisfy a lookup, so they are not worth a frame.
@@ -652,9 +764,7 @@ package struct ObjectSchema: ValidatableSchema {
       keywordLocation: self.location,
       absoluteKeywordLocation: context.preparesDecisionPlan
         ? preparedAbsoluteLocation
-        : cache.selfLocation {
-          context.absoluteLocation(for: self.location, relativeTo: baseURIForAbsoluteLocation())
-        },
+        : selfAbsoluteLocation(),
       instanceLocation: location,
       errors: errors.isEmpty ? nil : errors,
       evaluationErrors: evaluationErrors.isEmpty ? nil : evaluationErrors,
@@ -670,8 +780,22 @@ package struct ObjectSchema: ValidatableSchema {
     uri ?? documentURL
   }
 
+  private func selfAbsoluteLocation() -> URL? {
+    if let prepared = cache.frozenSelfLocation() { return prepared }
+    if context.isFrozenDiagnosticEvaluation {
+      return context.absoluteLocation(for: location, relativeTo: baseURIForAbsoluteLocation())
+    }
+    return cache.selfLocation {
+      context.absoluteLocation(for: location, relativeTo: baseURIForAbsoluteLocation())
+    }
+  }
+
   private func absoluteKeywordLocation(for keywordName: String) -> URL? {
-    cache.errorLocation(named: keywordName) {
+    if let prepared = cache.frozenKeywordLocation(named: keywordName) { return prepared }
+    if context.isFrozenDiagnosticEvaluation {
+      return absoluteKeywordLocation(forPointer: location.appending(.key(keywordName)))
+    }
+    return cache.errorLocation(named: keywordName) {
       absoluteKeywordLocation(forPointer: self.location.appending(.key(keywordName)))
     }
   }

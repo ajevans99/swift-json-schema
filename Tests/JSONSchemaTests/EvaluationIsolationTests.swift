@@ -65,6 +65,41 @@ struct EvaluationIsolationTests {
     }
   }
 
+  @Test func frozenScopesEliminateShadowedFramesWithoutChangingLookup() throws {
+    let context = Context(dialect: .draft2020_12)
+    let other = Context(dialect: .draft2020_12)
+    let url = try #require(URL(string: "https://example.com/frozen-scopes"))
+    func scope(_ name: String, _ token: String) -> Context.DynamicScope {
+      [name: (document: url, pointer: JSONPointer(tokens: [token]), baseURI: url)]
+    }
+    Context.withFreshEvaluation {
+      context.withFrozenDynamicScopes([scope("item", "outer"), scope("item", "schema")]) {
+        let outer = Context.evaluationScope
+        #expect(context.dynamicAnchor(named: "item")?.pointer.description == "#/outer")
+        context.withFrozenDynamicScopes([scope("item", "shadowed")]) {
+          #expect(Context.evaluationScope === outer)
+          #expect(context.dynamicAnchor(named: "item")?.pointer.description == "#/outer")
+        }
+        other.withFrozenDynamicScopes([scope("item", "other")]) {
+          #expect(other.dynamicAnchor(named: "item")?.pointer.description == "#/other")
+          context.withFrozenDynamicScopes([scope("allowed", "new"), scope("item", "inner")]) {
+            let inner = Context.evaluationScope
+            #expect(inner !== outer)
+            #expect(context.dynamicAnchor(named: "allowed")?.pointer.description == "#/new")
+            #expect(context.dynamicAnchor(named: "item")?.pointer.description == "#/outer")
+            Context.withFreshEvaluation {
+              #expect(context.dynamicAnchor(named: "item") == nil)
+            }
+            #expect(Context.evaluationScope === inner)
+          }
+          #expect(context.dynamicAnchor(named: "allowed") == nil)
+        }
+        #expect(Context.evaluationScope === outer)
+      }
+      #expect(Context.evaluationScope == nil)
+    }
+  }
+
   @Test(arguments: [true, false])
   func reentrantValidationStartsFreshAndRestoresOuterScope(validInstance: Bool) throws {
     let validator = ReentrantFormatValidator()

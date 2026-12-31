@@ -116,13 +116,15 @@ extension IdentifierKeyword {
   /// Compiles each named subschema so the identifiers it declares can be referenced.
   func registerDefinitions() {
     guard case .object(let object) = value else { return }
-    for (key, value) in object {
-      _ = try? Schema(
-        rawSchema: value,
-        location: context.location.appending(.key(key)),
-        context: context.context,
-        baseURI: context.uri
-      )
+    context.context.whileIndexingDefinitions {
+      for (key, value) in object {
+        _ = try? Schema(
+          rawSchema: value,
+          location: context.location.appending(.key(key)),
+          context: context.context,
+          baseURI: context.uri
+        )
+      }
     }
   }
 }

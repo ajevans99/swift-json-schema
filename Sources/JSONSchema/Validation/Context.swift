@@ -68,11 +68,20 @@ public final class Context: Sendable {
     let context: ObjectIdentifier
     let scopes: [DynamicScope]
     let parent: DynamicScopeFrame?
+    /// Present only for admitted frozen evaluation frames; first visible
+    /// anchor wins and repeated shadowed names require no new frame.
+    let effective: DynamicScope?
 
-    init(context: ObjectIdentifier, scopes: [DynamicScope], parent: DynamicScopeFrame?) {
+    init(
+      context: ObjectIdentifier,
+      scopes: [DynamicScope],
+      parent: DynamicScopeFrame?,
+      effective: DynamicScope? = nil
+    ) {
       self.context = context
       self.scopes = scopes
       self.parent = parent
+      self.effective = effective
     }
   }
 
@@ -100,6 +109,106 @@ public final class Context: Sendable {
   }
 
   @TaskLocal private static var activeReference: ReferenceFrame?
+
+  // Only immutable values are bound to this synchronous evaluation. The
+  // identity check prevents a nested legacy or unrelated validator call from
+  // borrowing a catalog that does not belong to its resource graph.
+  @TaskLocal static var preparedDiagnostics: PreparedDiagnosticGraph?
+
+  let preparedResourceIdentity: PreparedResourceIdentity?
+
+  var frozenDiagnosticCatalog: ResourceCatalog? {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
+    else { return nil }
+    return graph.catalog(for: identity)
+  }
+
+  var isFrozenDiagnosticEvaluation: Bool {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity
+    else { return false }
+    return graph.contains(identity)
+  }
+
+  var frozenGraphUsesDynamicScopes: Bool {
+    Self.preparedDiagnostics?.usesDynamicScopes == true
+  }
+
+  func frozenDynamicBookend(for url: URL) -> String? {
+    guard let identity = preparedResourceIdentity else { return nil }
+    return Self.preparedDiagnostics?.dynamicBookend(for: url, in: identity)
+  }
+
+  func frozenDynamicTarget(for key: DynamicTargetKey) -> Schema? {
+    guard let identity = preparedResourceIdentity else { return nil }
+    return Self.preparedDiagnostics?.dynamicTarget(for: key, in: identity)
+  }
+
+  func frozenReference(for url: URL) throws(ValidationIssue) -> Schema {
+    guard let graph = Self.preparedDiagnostics, let identity = preparedResourceIdentity else {
+      throw .invalidReference(ReferenceResolverError.unresolvedReference(url).description)
+    }
+    return try graph.target(for: url, in: identity)
+  }
+
+  @TaskLocal private static var indexingDefinitions = false
+
+  var preparesDiagnosticLocations: Bool {
+    storage.preparesDiagnosticLocations && !Self.indexingDefinitions
+  }
+
+  /// An isolated binder's schemas never escape unless the immutable graph
+  /// is admitted. They need no per-node legacy memoization storage.
+  var isIsolatedDiagnosticPreparation: Bool {
+    storage.preparesDiagnosticLocations && !storage.preparesDecisionPlan
+  }
+
+  /// Indexing a definition constructs a temporary schema just to discover its
+  /// resource declarations. Its diagnostic locations must not be retained;
+  /// a referenced definition receives its own locations when bound.
+  func whileIndexingDefinitions<Result>(_ operation: () -> Result) -> Result {
+    guard preparesDiagnosticLocations else { return operation() }
+    return Self.$indexingDefinitions.withValue(true, operation: operation)
+  }
+
+  func registerDiagnosticLocations(
+    cache: SchemaCache,
+    location: JSONPointer,
+    baseURI: URL,
+    documentURL: URL,
+    dynamicAnchorInfo: (name: String, baseURI: URL)? = nil,
+    keywordNames: @autoclosure () -> [String]
+  ) {
+    guard let identity = cache.preparedLocationIdentity else { return }
+    let request = PreparedLocationRequest(
+      identity: identity,
+      location: location,
+      baseURI: baseURI,
+      documentURL: documentURL,
+      dynamicAnchorInfo: dynamicAnchorInfo,
+      keywordNames: keywordNames()
+    )
+    registry.withLock { $0.diagnosticLocationRequests?.append(request) }
+  }
+
+  /// Preparation consumes the temporary requests exactly once. URL rendering
+  /// happens on the returned value, outside the registry lock.
+  func takeDiagnosticSnapshot() -> (ResourceCatalog, [PreparedLocationRequest]) {
+    registry.withLock { registry in
+      let requests = registry.diagnosticLocationRequests ?? []
+      registry.diagnosticLocationRequests = nil
+      // An admitted graph owns its bound targets separately. None of its
+      // resolvers will read or mutate these legacy publication caches.
+      registry.schemas.removeAll()
+      registry.referenceTargets.removeAll()
+      registry.dynamicTargets.removeAll()
+      return (registry.catalog, requests)
+    }
+  }
+
+  func discardDiagnosticLocationRequests() {
+    guard preparesDiagnosticLocations else { return }
+    registry.withLock { $0.diagnosticLocationRequests = nil }
+  }
 
   /// Runs `operation` with `target` recorded as an active reference, or returns `nil`
   /// if following it would repeat an evaluation that is still in progress.
@@ -139,7 +248,10 @@ public final class Context: Sendable {
   }
 
   private func dynamicAnchorNames(in scope: DynamicScopeFrame?) -> Set<String> {
-    Set(dynamicScopes(in: scope).flatMap(\.keys))
+    if let scope, scope.context == ObjectIdentifier(storage), let effective = scope.effective {
+      return Set(effective.keys)
+    }
+    return Set(dynamicScopes(in: scope).flatMap(\.keys))
   }
 
   var dynamicScopes: [DynamicScope] { dynamicScopes(in: Self.evaluationScope) }
@@ -156,6 +268,49 @@ public final class Context: Sendable {
       frame = current.parent
     }
     return reversedScopes.reversed()
+  }
+
+  /// Outer frames have priority, then the first scope on that frame.
+  /// The frozen path folds that rule at entry, making repeated recursion
+  /// constant-time when it introduces no new anchor names.
+  func withFrozenDynamicScopes<Result>(
+    _ scopes: [DynamicScope],
+    operation: () -> Result
+  ) -> Result {
+    let identifier = ObjectIdentifier(storage)
+    let parent = Self.evaluationScope
+    if let parent, parent.context == identifier, let effective = parent.effective,
+      scopes.allSatisfy({ $0.keys.allSatisfy { effective[$0] != nil } })
+    {
+      return operation()
+    }
+    var effective: DynamicScope = [:]
+    if let parent, parent.context == identifier, let existing = parent.effective {
+      effective = existing
+    } else {
+      for scope in dynamicScopes { effective.merge(scope) { first, _ in first } }
+    }
+    for scope in scopes { effective.merge(scope) { first, _ in first } }
+    let frame = DynamicScopeFrame(
+      context: identifier,
+      scopes: scopes,
+      parent: parent,
+      effective: effective
+    )
+    return Self.$evaluationScope.withValue(frame, operation: operation)
+  }
+
+  func dynamicAnchor(named name: String) -> DynamicScope.Value? {
+    if let frame = Self.evaluationScope, frame.context == ObjectIdentifier(storage),
+      let effective = frame.effective
+    {
+      return effective[name]
+    }
+    // A legacy or mixed frame chain can still use the established semantics.
+    for scope in dynamicScopes {
+      if let entry = scope[name] { return entry }
+    }
+    return nil
   }
 
   static func withFreshEvaluation<Result>(_ operation: () -> Result) -> Result {
@@ -207,6 +362,7 @@ public final class Context: Sendable {
     var schemas: [String: Schema] = [:]
     var referenceTargets: [URL: Schema] = [:]
     var dynamicTargets: [DynamicTargetKey: Schema] = [:]
+    var diagnosticLocationRequests: [PreparedLocationRequest]?
   }
 
   /// Explicitly prepared validators own a frozen copy-on-write configuration.
@@ -250,18 +406,26 @@ public final class Context: Sendable {
     let remotes: ConfigurationCell<[String: JSONValue]>
     let formats: ConfigurationCell<[String: any FormatValidator]>
     let preparesDecisionPlan: Bool
+    let preparedResourceIdentity: PreparedResourceIdentity?
+    let preparesDiagnosticLocations: Bool
 
     init(
       remotes: [String: JSONValue],
       formats: [any FormatValidator],
       preparesDecisionPlan: Bool,
-      collectsResourceIdentities: Bool
+      collectsResourceIdentities: Bool,
+      preparesDiagnosticLocations: Bool
     ) {
       self.preparesDecisionPlan = preparesDecisionPlan
+      self.preparesDiagnosticLocations = preparesDecisionPlan || preparesDiagnosticLocations
       self.registry = LockIsolated(
-        Registry(catalog: ResourceCatalog(collectsResourceIdentities: collectsResourceIdentities))
+        Registry(
+          catalog: ResourceCatalog(collectsResourceIdentities: collectsResourceIdentities),
+          diagnosticLocationRequests: self.preparesDiagnosticLocations ? [] : nil
+        )
       )
       let frozen = preparesDecisionPlan || collectsResourceIdentities
+      self.preparedResourceIdentity = frozen ? PreparedResourceIdentity() : nil
       self.remotes = ConfigurationCell(remotes, frozen: frozen)
       self.formats = ConfigurationCell(
         Dictionary(uniqueKeysWithValues: formats.map { ($0.formatName, $0) }),
@@ -276,6 +440,7 @@ public final class Context: Sendable {
 
   private init(storage: Storage, retaining: Bool, dialect: Dialect, defaultDialect: Dialect) {
     self.storage = storage
+    self.preparedResourceIdentity = storage.preparedResourceIdentity
     self.retainedStorage = retaining ? storage : nil
     self.dialect = dialect
     self.defaultDialect = defaultDialect
@@ -441,7 +606,15 @@ public final class Context: Sendable {
     finishCollectingResourceIdentities()
   }
 
-  private func finishCollectingResourceIdentities() {
+  /// Transfer the already discovered documents and identities without
+  /// retaining the source context, or compiling every supplied document twice.
+  /// The isolated recipient continues collision checking during edge binding.
+  func importPreparedResourceCatalog(from source: Context) {
+    let discovered = source.registry.read { $0.catalog }
+    registry.withLock { $0.catalog.merge(discovered) }
+  }
+
+  func finishCollectingResourceIdentities() {
     registry.withLock { $0.catalog.finishCollectingResourceIdentities() }
   }
 
@@ -468,15 +641,18 @@ public final class Context: Sendable {
     remoteSchema: [String: JSONValue],
     formatValidators: [any FormatValidator],
     preparesDecisionPlan: Bool,
-    collectsResourceIdentities: Bool = false
+    collectsResourceIdentities: Bool = false,
+    preparesDiagnosticLocations: Bool = false
   ) {
     let storage = Storage(
       remotes: remoteSchema,
       formats: formatValidators,
       preparesDecisionPlan: preparesDecisionPlan,
-      collectsResourceIdentities: collectsResourceIdentities
+      collectsResourceIdentities: collectsResourceIdentities,
+      preparesDiagnosticLocations: preparesDiagnosticLocations
     )
     self.storage = storage
+    self.preparedResourceIdentity = storage.preparedResourceIdentity
     self.retainedStorage = storage
     self.dialect = dialect
     self.defaultDialect = dialect

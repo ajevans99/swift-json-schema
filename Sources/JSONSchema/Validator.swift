@@ -15,6 +15,20 @@ import Foundation
 public struct Validator: Sendable {
   private let schema: Schema
   private let referenceDecisionPlan: StaticReferenceDecisionPlan?
+  private let diagnosticGraph: PreparedDiagnosticGraph?
+
+  /// Internal admission observation, not a promise about executor internals
+  /// or caller-provided code.
+  var hasLockFreeDiagnostics: Bool { diagnosticGraph != nil }
+
+  var hasBoundReferenceDiagnostics: Bool { diagnosticGraph?.hasBoundReferences == true }
+
+  #if DEBUG
+    var preparedRootIdentityForTests: PreparedResourceIdentity? {
+      schema.context.preparedResourceIdentity
+    }
+  #endif
+
   var hasPreparedDecisionPlan: Bool {
     schema.preparedDecisionPlan != nil || referenceDecisionPlan != nil
   }
@@ -50,7 +64,34 @@ public struct Validator: Sendable {
     let graph =
       schema.preparedDecisionPlan == nil && remoteSchemas.isEmpty && formatValidators.isEmpty
       ? StaticReferenceDecisionPlan(schema: schema, baseURI: baseURI) : nil
-    return Self(schema: schema, referenceDecisionPlan: graph)
+    let diagnosticGraph: PreparedDiagnosticGraph?
+    if let graph {
+      diagnosticGraph = graph.diagnostics
+    } else if schema.preparedDecisionPlan != nil
+      || PreparedDiagnosticGraph.isReferenceFree(schema)
+    {
+      diagnosticGraph = PreparedDiagnosticGraph(root: schema)
+    } else if remoteSchemas.isEmpty && formatValidators.isEmpty,
+      let localGraph = PreparedLocalReferenceGraph.prepare(schema: schema, baseURI: baseURI)
+    {
+      diagnosticGraph = localGraph
+    } else if formatValidators.isEmpty,
+      let resourceGraph = PreparedResourceReferenceGraph.prepare(
+        schema: schema,
+        baseURI: baseURI,
+        remoteSchemas: remoteSchemas
+      )
+    {
+      diagnosticGraph = resourceGraph
+    } else {
+      diagnosticGraph = nil
+      schema.context.discardDiagnosticLocationRequests()
+    }
+    return Self(
+      schema: diagnosticGraph?.rootSchema ?? schema,
+      referenceDecisionPlan: graph,
+      diagnosticGraph: diagnosticGraph
+    )
   }
 
   /// Parses lossless JSON text and prepares a reusable validator.
@@ -113,7 +154,12 @@ public struct Validator: Sendable {
     _ instance: JSONValue,
     at location: JSONPointer = .init()
   ) -> ValidationResult {
-    schema.validate(instance, at: location)
+    if diagnosticGraph == nil && Context.preparedDiagnostics == nil {
+      return schema.validate(instance, at: location)
+    }
+    return Context.$preparedDiagnostics.withValue(diagnosticGraph) {
+      schema.validate(instance, at: location)
+    }
   }
 
   /// Parses an instance as lossless JSON text before computing diagnostics.

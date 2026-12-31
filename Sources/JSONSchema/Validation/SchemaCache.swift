@@ -15,6 +15,17 @@ enum KeywordInvocation: Sendable {
   case content(any ContentKeyword, annotates: Bool)
   case ignored(any Keyword)
 
+  var diagnosticChildren: [Schema] {
+    switch self {
+    case .condition(let value): value.diagnosticChildren
+    case .then(let value): value.diagnosticChildren
+    case .otherwise(let value): value.diagnosticChildren
+    case .contains(let value): value.diagnosticChildren
+    case .applicator(let value): value.diagnosticChildren
+    case .reference, .format, .assertion, .metadata, .content, .ignored: []
+    }
+  }
+
   var keyword: any Keyword {
     switch self {
     case .condition(let value): value
@@ -96,9 +107,36 @@ struct SchemaCache: Sendable {
     var anchorScope: (version: Int, scope: Context.DynamicScope)?
   }
 
-  private let state = LockIsolated(State())
+  private let state: LockIsolated<State>?
+  let preparedLocationIdentity: PreparedLocationIdentity?
+
+  init(preparesLocations: Bool = false, retainsLegacyCache: Bool = true) {
+    state = retainsLegacyCache ? LockIsolated(State()) : nil
+    preparedLocationIdentity = preparesLocations ? PreparedLocationIdentity() : nil
+  }
+
+  /// Outer nil means the prepared location table is absent or lacks this key.
+  /// Inner nil is the already-computed absence of an absolute location.
+  func frozenKeywordLocation(named name: String) -> URL?? {
+    guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
+    else { return nil }
+    return graph.keywordLocation(for: id, name: name)
+  }
+
+  func frozenDynamicScopes() -> [Context.DynamicScope]? {
+    guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
+    else { return nil }
+    return graph.dynamicScopes(for: id)
+  }
+
+  func frozenSelfLocation() -> URL?? {
+    guard let id = preparedLocationIdentity, let graph = Context.preparedDiagnostics
+    else { return nil }
+    return graph.selfLocation(for: id)
+  }
 
   func keywordLocation(named name: String, compute: () -> URL?) -> URL? {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.keywordLocations[name] }) { return cached }
 
     let location = compute()
@@ -111,6 +149,7 @@ struct SchemaCache: Sendable {
 
   /// Locations attached to errors are derived from the full pointer, not the resource root.
   func errorLocation(named name: String, compute: () -> URL?) -> URL? {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.errorLocations[name] }) { return cached }
 
     let location = compute()
@@ -122,6 +161,7 @@ struct SchemaCache: Sendable {
   }
 
   func selfLocation(compute: () -> URL?) -> URL? {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.selfLocation }) { return cached }
 
     let location = compute()
@@ -137,6 +177,7 @@ struct SchemaCache: Sendable {
     version: Int,
     compute: () -> Context.DynamicScope
   ) -> Context.DynamicScope {
+    guard let state else { return compute() }
     if let cached = state.read({ $0.anchorScope }), cached.version == version {
       return cached.scope
     }

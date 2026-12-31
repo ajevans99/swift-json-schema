@@ -43,6 +43,8 @@ extension KeywordContext {
     guard let locations, case .key(let name)? = location.path.last else {
       return computeAbsoluteKeywordLocation(for: location)
     }
+    if let prepared = locations.frozenKeywordLocation(named: name.rawValue) { return prepared }
+    if context.isFrozenDiagnosticEvaluation { return computeAbsoluteKeywordLocation(for: location) }
     return locations.keywordLocation(named: name.rawValue) {
       computeAbsoluteKeywordLocation(for: location)
     }
@@ -51,6 +53,10 @@ extension KeywordContext {
   /// The absolute location of another keyword in the same schema object.
   func absoluteSiblingKeywordLocation(named name: String) -> URL? {
     guard let locations else {
+      return computeAbsoluteKeywordLocation(for: siblingLocation(named: name))
+    }
+    if let prepared = locations.frozenKeywordLocation(named: name) { return prepared }
+    if context.isFrozenDiagnosticEvaluation {
       return computeAbsoluteKeywordLocation(for: siblingLocation(named: name))
     }
     return locations.keywordLocation(named: name) {
@@ -71,6 +77,9 @@ extension Context {
   /// Absolute diagnostic and annotation URIs identify the location within the
   /// resource, while keywordLocation retains the physical document pointer.
   func absoluteLocation(for pointer: JSONPointer, relativeTo baseURI: URL) -> URL? {
+    if let frozenDiagnosticCatalog {
+      return frozenDiagnosticCatalog.absoluteLocation(for: pointer, relativeTo: baseURI)
+    }
     let resource = baseURI.withoutFragment ?? baseURI
     let resourceRoot = pointer.isRoot ? .init() : identifierRegistry[resource]?.pointer ?? .init()
     return pointer.relative(toBase: resourceRoot).absoluteLocation(relativeTo: resource)

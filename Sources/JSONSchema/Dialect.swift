@@ -237,6 +237,12 @@ public enum Dialect: String, Hashable, Sendable {
   /// - Returns: A `Schema` representing the meta-schema for this dialect.
   /// - Throws: `MetaSchemaError` if the meta-schema cannot be loaded.
   public func loadMetaSchema() throws -> Schema {
+    try loadMetaSchema(preparingDiagnostics: false)
+  }
+
+  /// The diagnostic binder owns a fresh context for bundled raw resources.
+  /// Do not freeze a legacy meta-schema context that escaped to a caller.
+  func loadMetaSchema(preparingDiagnostics: Bool) throws -> Schema {
     let resources: MetaSchemaResources
     switch self {
     case .draft2020_12:
@@ -246,7 +252,14 @@ public enum Dialect: String, Hashable, Sendable {
     }
     return try Schema(
       rawSchema: resources.schema,
-      context: .init(dialect: self, remoteSchema: resources.remotes),
+      context: .init(
+        dialect: self,
+        remoteSchema: resources.remotes,
+        formatValidators: [],
+        preparesDecisionPlan: false,
+        collectsResourceIdentities: preparingDiagnostics,
+        preparesDiagnosticLocations: preparingDiagnostics
+      ),
       baseURI: resources.baseURI
     )
   }

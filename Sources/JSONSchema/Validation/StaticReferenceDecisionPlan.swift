@@ -7,6 +7,7 @@ import Foundation
 struct StaticReferenceDecisionPlan: Sendable {
   private let root: DecisionPlan
   private let definitions: [DecisionPlan]
+  let diagnostics: PreparedDiagnosticGraph
 
   init?(schema: Schema, baseURI: URL) {
     guard let rootObject = schema.schema as? ObjectSchema,
@@ -57,7 +58,8 @@ struct StaticReferenceDecisionPlan: Sendable {
             remoteSchema: [:],
             formatValidators: [],
             preparesDecisionPlan: false,
-            collectsResourceIdentities: true
+            collectsResourceIdentities: true,
+            preparesDiagnosticLocations: true
           ),
           baseURI: baseURI
         )
@@ -69,6 +71,10 @@ struct StaticReferenceDecisionPlan: Sendable {
         resource.identifier.pointer.isRoot, resource.identifier.dialect == dialect,
         resource.document?.rawSchema == schema.rawSchema
       else { return nil }
+      // The verified resource is already compiled. Seed the isolated
+      // resolver's base lookup rather than recompiling the root to bind each
+      // local pointer. This is also the retained diagnostic evaluation root.
+      isolated.context.cacheSchema(isolated, at: resourceURI.absoluteString)
       isolatedRoot = isolated
       return isolated
     }
@@ -161,8 +167,17 @@ struct StaticReferenceDecisionPlan: Sendable {
     }
     for index in rootEdges where prepareDefinition(index) == nil { return nil }
 
+    guard
+      let isolatedRoot,
+      let diagnostics = PreparedDiagnosticGraph(
+        root: isolatedRoot,
+        targets: targets,
+        referenceIDs: resolvedURLs
+      )
+    else { return nil }
     self.root = root
     self.definitions = definitions
+    self.diagnostics = diagnostics
   }
 
   func accepts(_ instance: JSONValue) -> Bool {

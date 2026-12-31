@@ -218,14 +218,23 @@ struct ReferenceResolver {
     var target: InitialTarget?
   }
 
-  private let state = LockIsolated(State())
+  private let state: LockIsolated<State>?
   private let urlPreparation: URLPreparation
+  private let preparesExternalMetaSchemas: Bool
 
-  init(context: Context, referenceURI: String, location: JSONPointer, baseURI: URL) {
+  init(
+    context: Context,
+    referenceURI: String,
+    location: JSONPointer,
+    baseURI: URL,
+    preparesExternalMetaSchemas: Bool = false
+  ) {
     self.context = context
+    self.state = context.isIsolatedDiagnosticPreparation ? nil : LockIsolated(State())
     self.referenceURI = referenceURI
     self.location = location
     self.baseURI = baseURI
+    self.preparesExternalMetaSchemas = preparesExternalMetaSchemas
     // Explicit compilation pays for immutable URI resolution once and can
     // validate without URL-cache reads. Legacy Schema preserves its cheap
     // construction: unused references need no Foundation URL allocation.
@@ -242,11 +251,11 @@ struct ReferenceResolver {
       guard let url else { throw ReferenceResolverError.invalidReferenceURI(referenceURI) }
       return url
     case .deferred:
-      if let cached = state.read({ $0.deferredURL }) { return cached }
+      if let cached = state?.read({ $0.deferredURL }) { return cached }
       guard let url = URL(string: referenceURI, relativeTo: baseURI)?.absoluteURL else {
         throw ReferenceResolverError.invalidReferenceURI(referenceURI)
       }
-      state.withLock { $0.deferredURL = url }
+      state?.withLock { $0.deferredURL = url }
       return url
     }
   }
@@ -257,8 +266,30 @@ struct ReferenceResolver {
   func resolveSchema(isDynamic: Bool, escaping: Bool = true) throws -> Schema {
     let refURL = try referenceURL()
 
-    // Share only the static target; dynamic overrides depend on the current evaluation.
-    let schema = try initialTarget(for: refURL, escaping: escaping)
+    // A certified reference graph binds initial targets during preparation.
+    // Dynamic overrides below still depend on this invocation's scope.
+    let frozen = context.isFrozenDiagnosticEvaluation
+    let schema =
+      try frozen
+      ? context.frozenReference(for: refURL)
+      : initialTarget(for: refURL, escaping: escaping)
+
+    if frozen {
+      // Bookending is an immutable relationship between the initially bound
+      // reference and its target resource. Do not normalize URLs at runtime.
+      guard isDynamic, let fragment = context.frozenDynamicBookend(for: refURL),
+        let entry = context.dynamicAnchor(named: fragment)
+      else { return schema }
+      let key = Context.DynamicTargetKey(
+        document: entry.document,
+        pointer: entry.pointer,
+        baseURI: entry.baseURI
+      )
+      guard let target = context.frozenDynamicTarget(for: key) else {
+        throw ReferenceResolverError.unresolvedReference(refURL)
+      }
+      return target
+    }
 
     if isDynamic, let fragment = refURL.fragment, !fragment.isEmpty {
       // Per JSON Schema 2020-12 §8.2.3.2, a `$dynamicRef` only triggers
@@ -272,8 +303,7 @@ struct ReferenceResolver {
       // canonical `$dynamicAnchor` registrations too.
       let targetResourceURL =
         (schema.schema as? ObjectSchema)?.uri?.withoutFragment ?? refURL.withoutFragment ?? refURL
-      let isBookended =
-        context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
+      let isBookended = context.documentDynamicAnchors[targetResourceURL]?[fragment] != nil
       if isBookended {
         for scope in context.dynamicScopes {
           if let entry = scope[fragment] {
@@ -308,7 +338,7 @@ struct ReferenceResolver {
   }
 
   private func initialTarget(for refURL: URL, escaping: Bool) throws -> Schema {
-    if let target = state.read({ $0.target }) {
+    if let target = state?.read({ $0.target }) {
       return schema(resolving: target, escaping: escaping)
     }
 
@@ -317,6 +347,9 @@ struct ReferenceResolver {
     let fresh = try context.referenceTarget(for: refURL) ?? self.schema(for: refURL)
     let isLocal = fresh.context.sharesStorage(with: context)
     let initial: Schema = isLocal ? context.cacheReferenceTarget(fresh, for: refURL) : fresh
+    // An isolated graph binder resolves edges before the schema can escape.
+    // It uses the preparation catalog but allocates no mutable resolver cache.
+    guard let state else { return escaping ? initial.retainingContext() : initial }
     let target: InitialTarget = isLocal ? .local(refURL) : .external(initial)
     let published = state.withLock { (state) -> InitialTarget? in
       if let existing = state.target { return existing }
@@ -395,7 +428,7 @@ struct ReferenceResolver {
 
   private func loadMetaSchema(_ dialect: Dialect) throws -> Schema {
     do {
-      return try dialect.loadMetaSchema()
+      return try dialect.loadMetaSchema(preparingDiagnostics: preparesExternalMetaSchemas)
     } catch {
       throw ReferenceResolverError.metaSchemaLoadFailed(error)
     }

@@ -1,6 +1,10 @@
 import OrderedCollections
 
 package protocol ApplicatorKeyword: AnnotationProducingKeyword {
+  /// Actual compiled children that this applicator can evaluate, including
+  /// dormant branches. Preparation never guesses schema positions in raw JSON.
+  var diagnosticChildren: [Schema] { get }
+
   func validate(
     _ input: JSONValue,
     at instanceLocation: JSONPointer,
@@ -1159,6 +1163,78 @@ struct ValidationResultBuilder {
       throw .keywordFailure(keyword: type(of: keyword).name, errors: errors)
     }
   }
+}
+
+// MARK: - Complete diagnostic graph children
+
+extension Keywords.PrefixItems {
+  package var diagnosticChildren: [Schema] { subschemas }
+}
+
+extension Keywords.Items {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.Contains {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.Properties {
+  package var diagnosticChildren: [Schema] {
+    schemaMap.keys.sorted().compactMap { schemaMap[$0] }
+  }
+}
+
+extension Keywords.PatternProperties {
+  package var diagnosticChildren: [Schema] { patterns.map(\.1) }
+}
+
+extension Keywords.AdditionalProperties {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.PropertyNames {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.AllOf {
+  package var diagnosticChildren: [Schema] { subschemas }
+}
+
+extension Keywords.AnyOf {
+  package var diagnosticChildren: [Schema] { subschemas }
+}
+
+extension Keywords.OneOf {
+  package var diagnosticChildren: [Schema] { subschemas }
+}
+
+extension Keywords.Not {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.If {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.Then {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.Else {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.DependentSchemas {
+  package var diagnosticChildren: [Schema] { Array(schemaMap.values) }
+}
+
+extension Keywords.UnevaluatedItems {
+  package var diagnosticChildren: [Schema] { [subschema] }
+}
+
+extension Keywords.UnevaluatedProperties {
+  package var diagnosticChildren: [Schema] { [subschema] }
 }
 
 // MARK: - Prepared decision instructions

@@ -4,6 +4,13 @@
   import Synchronization
 #endif
 
+#if DEBUG
+  /// Test-only acquisition observation, with no release-path cost.
+  enum LockAcquisitionProbe {
+    @TaskLocal static var observe: (@Sendable () -> Void)?
+  }
+#endif
+
 /// A value that may be read and mutated from any thread, one thread at a time.
 ///
 /// This is the package's only primitive for shared mutable state. It is `Sendable` without any
@@ -31,6 +38,9 @@ package struct LockIsolated<Value: Sendable>: Sendable {
     package func withLock<Result: Sendable, Failure: Error>(
       _ body: (inout Value) throws(Failure) -> Result
     ) throws(Failure) -> Result {
+      #if DEBUG
+        LockAcquisitionProbe.observe?()
+      #endif
       // The checked `withLock` demands a `@Sendable` closure, which would forbid capturing
       // the caller's locals even though the closure never outlives this call.
       let result: Swift.Result<Result, Failure> = lock.withLockUnchecked { value in
@@ -51,7 +61,11 @@ package struct LockIsolated<Value: Sendable>: Sendable {
     package func withLock<Result: Sendable, Failure: Error>(
       _ body: (inout Value) throws(Failure) -> Result
     ) throws(Failure) -> Result {
-      try storage.mutex.withLock { (value: inout sending Value) throws(Failure) -> sending Result in
+      #if DEBUG
+        LockAcquisitionProbe.observe?()
+      #endif
+      return try storage.mutex.withLock {
+        (value: inout sending Value) throws(Failure) -> sending Result in
         try body(&value)
       }
     }
